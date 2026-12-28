@@ -44,6 +44,42 @@ class InvariantChecker
     }
 
     /**
+     * Tells whether a value is an object whose class invariants every method keeps: its class declares some and is
+     * trusted, and it is not the object under construction.
+     *
+     * @param ExpressionData $value Value of any type.
+     * @return bool True when code not running on the object leaves its invariants intact.
+     */
+    public function guarantees(ExpressionData $value): bool
+    {
+        $type = ObjectType::of($value->sort);
+
+        return $type !== null && $this->applies($value) && !$this->constructs($value) && $this->compiler->heaps()->trusts($type->model());
+    }
+
+    /**
+     * Tells whether a value is the object under construction, which need not satisfy its class invariants yet.
+     *
+     * @param ExpressionData $value Value of any type.
+     * @return bool True in a constructor for the object it creates.
+     */
+    public function constructs(ExpressionData $value): bool
+    {
+        return $this->compiler->heaps()->constructing() === $value->term;
+    }
+
+    /**
+     * Tells whether a value is an object of a class that declares transitions.
+     *
+     * @param ExpressionData $value Value of any type.
+     * @return bool True when transitions apply to it.
+     */
+    public function restricts(ExpressionData $value): bool
+    {
+        return (ObjectType::of($value->sort)?->model()->transitions ?? []) !== [];
+    }
+
+    /**
      * Builds the condition that a value, if an object, satisfies its class invariants in an object state.
      *
      * @param ExpressionData $value Value of any type; null and values of other types satisfy it trivially.
