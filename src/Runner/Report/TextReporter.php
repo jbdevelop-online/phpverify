@@ -7,6 +7,7 @@ namespace PHPVerify\Runner\Report;
 use PHPVerify\Runner\Data\ReportData;
 use PHPVerify\Runner\Output\ReportOutputInterface;
 use PHPVerify\VerificationResult;
+use PHPVerify\VerificationStatus;
 
 /**
  * Writes one line per declaration for people, and problems to the error output.
@@ -25,6 +26,22 @@ final readonly class TextReporter implements ReporterInterface
         foreach ($report->problems as $problem) {
             $output->writeError(($problem->path === null ? '' : "{$problem->path}: ") . "{$problem->message}\n");
         }
+        if ($report->results() !== []) {
+            $output->write($this->summary($report));
+        }
+    }
+
+    /**
+     * Counts the outcomes.
+     *
+     * @param ReportData $report Report with results.
+     * @return string One line.
+     */
+    private function summary(ReportData $report): string
+    {
+        $counts = array_map(static fn (VerificationStatus $status): string => "{$report->count($status)} {$status->value}", VerificationStatus::cases());
+
+        return 'Declarations: ' . count($report->results()) . ' (' . implode(', ', $counts) . '). Problems: ' . count($report->problems) . ".\n";
     }
 
     /**

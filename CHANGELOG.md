@@ -9,7 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Help and version of the standalone command: `phpverify help [<command>]`, `--help` and `-h`, also after a command, and `--version` and `-V`. Help shows the options, examples and exit statuses. Both need no configuration, sources or Z3.
-- Mistyped commands and options are named with the correct form.
+- Mistyped commands and options are named with the correct form. With `--format=json`, the standalone command reports invalid arguments as the JSON document too.
+- Text reports end with a line counting the declarations by outcome, or the generated tests and files, and the problems.
 
 ### Fixed
 

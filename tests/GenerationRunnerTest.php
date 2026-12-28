@@ -306,6 +306,7 @@ final class GenerationRunnerTest extends TestCase
     {
         yield 'generated' => [['generate-tests'], 0, 'tests/Contracts/Shop/StockContractTest.php [created] The file was created.', ''];
         yield 'reasons' => [['generate-tests'], 0, "src/functions.php:5 Shop\\weak [tests: 0]\n  Skipped inputs: 7, because the contract does not determine the result.\n", ''];
+        yield 'summary' => [['generate-tests', 'src/functions.php'], 0, "Declarations: 2. Tests: 9. Files: 1. Problems: 0.\n", ''];
         yield 'checked' => [['generate-tests', '--check', 'src/Stock.php'], 1, 'StockContractTest.php [missing]', ''];
         yield 'json' => [['generate-tests', '--format=json', '--check'], 1, '"exitCode": 1', ''];
         yield 'unknown format' => [['generate-tests', '--format=xml'], 2, '', 'Unknown report format "xml"'];

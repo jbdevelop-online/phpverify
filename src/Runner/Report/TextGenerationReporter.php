@@ -25,6 +25,9 @@ final readonly class TextGenerationReporter implements GenerationReporterInterfa
         foreach ($report->problems as $problem) {
             $output->writeError(($problem->path === null ? '' : "{$problem->path}: ") . "{$problem->message}\n");
         }
+        if ($report->declarations !== []) {
+            $output->write('Declarations: ' . count($report->declarations) . ". Tests: {$report->tests()}. Files: " . count($report->files) . '. Problems: ' . count($report->problems) . ".\n");
+        }
     }
 
     /**

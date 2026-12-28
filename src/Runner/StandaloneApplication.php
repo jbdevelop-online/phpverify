@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 namespace PHPVerify\Runner;
 
+use PHPVerify\Runner\Data\GenerationReportData;
+use PHPVerify\Runner\Data\ProblemData;
+use PHPVerify\Runner\Data\ReportData;
+use PHPVerify\Runner\Enum\ReportFormat;
 use PHPVerify\Runner\Enum\RunnerCommandEnum;
 use PHPVerify\Runner\Exception\ConfigurationException;
 use PHPVerify\Runner\Output\ReportOutputInterface;
@@ -61,10 +65,44 @@ final readonly class StandaloneApplication
                 null => throw new ConfigurationException("Unknown command {$topic}; use " . implode(', ', array_column(RunnerCommandEnum::cases(), 'value')) . ' or help.'),
             };
         } catch (ConfigurationException $exception) {
+            if ($this->wantsJson($options)) {
+                return $this->reportJson($command, $exception->getMessage(), $output);
+            }
             $output->writeError("{$exception->getMessage()}\n" . $this->help->usage($command) . 'Run "phpverify help' . ($command === null ? '' : " {$command->value}") . "\" for details.\n");
 
             return VerificationStatus::Unknown->exitCode();
         }
+    }
+
+    /**
+     * Tells whether the last report format among the options is JSON.
+     *
+     * @param list<string> $options Arguments that may be options.
+     * @return bool True when even invalid arguments must be reported as JSON.
+     */
+    private function wantsJson(array $options): bool
+    {
+        $formats = array_filter($options, static fn (string $option): bool => str_starts_with($option, '--format='));
+
+        return array_pop($formats) === '--format=' . ReportFormat::Json->value;
+    }
+
+    /**
+     * Reports invalid arguments as the document of the command.
+     *
+     * @param RunnerCommandEnum|null $command Command, or null when it is unknown, which gives the document of `verify`.
+     * @param string $message What is wrong with the arguments.
+     * @param ReportOutputInterface $output Receives the document.
+     * @return int Exit code.
+     */
+    private function reportJson(?RunnerCommandEnum $command, string $message, ReportOutputInterface $output): int
+    {
+        $problems = [new ProblemData($message)];
+        $command === RunnerCommandEnum::GenerateTests
+            ? ReportFormat::Json->generationReporter()->report(new GenerationReportData([], [], $problems), $output)
+            : ReportFormat::Json->reporter()->report(new ReportData([], $problems), $output);
+
+        return VerificationStatus::Unknown->exitCode();
     }
 
     /**

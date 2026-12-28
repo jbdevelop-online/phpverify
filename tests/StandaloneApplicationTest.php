@@ -89,6 +89,38 @@ final class StandaloneApplicationTest extends TestCase
         yield 'single dash' => [['verify', '-format=json'], 'Unknown option -format=json; a path starting with a dash follows --.', 'phpverify help verify'];
     }
 
+    /**
+     * @param list<string> $arguments
+     * @param list<string> $keys
+     */
+    #[DataProvider('jsonMistakes')]
+    public function testMistakesAreReportedAsTheRequestedDocument(array $arguments, array $keys, string $message): void
+    {
+        [$exit, $output, $errors] = $this->execute($arguments);
+        $report = json_decode($output, true, flags: JSON_THROW_ON_ERROR);
+
+        self::assertSame([2, ''], [$exit, $errors]);
+        self::assertSame($keys, array_keys($report));
+        self::assertSame([1, 2, [['file' => null, 'message' => $message]]], [$report['version'], $report['exitCode'], $report['problems']]);
+    }
+
+    /** @return iterable<string, array{list<string>, list<string>, string}> */
+    public static function jsonMistakes(): iterable
+    {
+        $verify = ['version', 'status', 'exitCode', 'summary', 'results', 'problems'];
+        $option = 'Unknown option --chek; a path starting with a dash follows --.';
+
+        yield 'verify' => [['verify', '--chek', '--format=json'], $verify, $option];
+        yield 'generate-tests' => [['generate-tests', '--format=json', '--chek'], ['version', 'exitCode', 'summary', 'declarations', 'files', 'problems'], $option];
+        yield 'unknown command' => [['verfy', '--format=json'], $verify, 'Unknown command verfy; use verify, generate-tests or help.'];
+    }
+
+    public function testLastFormatCountsAndPathsDoNot(): void
+    {
+        self::assertSame('', $this->execute(['verify', '--format=json', '--format=text', '--chek'])[1]);
+        self::assertSame('', $this->execute(['verify', '--chek', '--', '--format=json'])[1]);
+    }
+
     public function testMissingCommandNeverPasses(): void
     {
         [$exit, $output, $errors] = $this->execute([]);
@@ -113,9 +145,9 @@ final class StandaloneApplicationTest extends TestCase
      * @param list<string> $arguments
      * @return array{int, string, string} Exit code, output and error output.
      */
-    private function execute(array $arguments): array
+    private function execute(array $arguments, string $directory = '.'): array
     {
-        $process = proc_open([PHP_BINARY, __DIR__ . '/../bin/phpverify', ...$arguments], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes, $this->directory, ['PHPVERIFY_Z3' => '/nonexistent/z3'] + getenv());
+        $process = proc_open([PHP_BINARY, __DIR__ . '/../bin/phpverify', ...$arguments], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes, "{$this->directory}/{$directory}", ['PHPVERIFY_Z3' => '/nonexistent/z3'] + getenv());
         [$output, $errors] = [stream_get_contents($pipes[1]), stream_get_contents($pipes[2])];
 
         return [proc_close($process), $output, $errors];
