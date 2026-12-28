@@ -53,6 +53,18 @@ class PropertyWriteScanner
     }
 
     /**
+     * Tells whether code may pass the properties of an object to a callback by reference, which reaches private
+     * properties from any code, inside or outside the object's class.
+     *
+     * @param list<Node> $nodes Statements or expressions to inspect, including their descendants.
+     * @return bool True when some node may call array_walk() or array_walk_recursive() on an object.
+     */
+    public function walksObjects(array $nodes): bool
+    {
+        return (new NodeFinder())->findFirst($nodes, $this->walks(...)) !== null;
+    }
+
+    /**
      * Tells whether a node assigns a value to a property of `$this` or to an element of one.
      *
      * @param Node $node Writing node.
@@ -75,7 +87,7 @@ class PropertyWriteScanner
      * Override to recognise further writing constructs.
      *
      * @param Node $node Node of the body.
-     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, array_walk, closures, eval, include and require.
+     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may call array_walk() on an object, closures, eval, include and require.
      */
     protected function isWrite(Node $node): bool
     {
@@ -84,7 +96,7 @@ class PropertyWriteScanner
             $node instanceof Expr\PreInc, $node instanceof Expr\PostInc, $node instanceof Expr\PreDec, $node instanceof Expr\PostDec => $this->targetsProperty($node->var),
             $node instanceof Stmt\Unset_ => array_filter($node->vars, $this->targetsProperty(...)) !== [],
             $node instanceof Stmt\Foreach_ => $this->targetsProperty($node->valueVar) || ($node->keyVar !== null && $this->targetsProperty($node->keyVar)) || $node->byRef || $this->bindsReference($node->valueVar),
-            $node instanceof Expr\FuncCall && $this->walks($node) => true,
+            $this->walks($node) => true,
             $node instanceof Expr\CallLike => !$node->isFirstClassCallable() && array_filter($node->getArgs(), fn (Node\Arg $argument): bool => $this->targetsProperty($argument->value)) !== [],
             $node instanceof Node\ArrayItem => $node->byRef && $this->targetsProperty($node->value),
             $node instanceof Expr\Closure, $node instanceof Expr\ArrowFunction, $node instanceof Expr\Eval_, $node instanceof Expr\Include_ => true,
@@ -118,14 +130,65 @@ class PropertyWriteScanner
     }
 
     /**
-     * Tells whether a call passes the properties of an object to a callback by reference.
+     * Tells whether a node may pass the properties of an object to a callback by reference: it calls array_walk() or
+     * array_walk_recursive() or names it in a string, or calls a function whose name is computed with such arguments.
      *
-     * @param Expr\FuncCall $call Function call.
-     * @return bool True for array_walk() and array_walk_recursive(), whose argument may be an object.
+     * @param Node $node Any node.
+     * @return bool True when the walked value may be an object.
      */
-    private function walks(Expr\FuncCall $call): bool
+    private function walks(Node $node): bool
     {
-        return $call->name instanceof Node\Name && in_array(strtolower($call->name->getLast()), ['array_walk', 'array_walk_recursive'], true);
+        if ($node instanceof Node\Scalar\String_) {
+            return $this->namesWalk($node->value);
+        }
+
+        $function = $node instanceof Expr\FuncCall && $node->name instanceof Node\Name ? $node->name->getLast() : '';
+        if (!$node instanceof Expr\FuncCall || $node->isFirstClassCallable() || $this->namesWalk($function)) {
+            return $this->namesWalk($function);
+        }
+
+        $arguments = array_values($node->getArgs());
+        $uncertain = array_filter($arguments, static fn (Node\Arg $argument): bool => $argument->unpack || $argument->name !== null) !== [];
+
+        return match (strtolower($function)) {
+            '' => $this->mayDenoteWalk($node->name) && ($uncertain || $this->passesObject($arguments)),
+            'call_user_func', 'forward_static_call' => $uncertain || ($this->mayDenoteWalk($arguments[0]->value ?? null) && $this->passesObject(array_slice($arguments, 1))),
+            'call_user_func_array', 'forward_static_call_array' => $uncertain || $this->mayDenoteWalk($arguments[0]->value ?? null),
+            default => false,
+        };
+    }
+
+    /**
+     * Tells whether a name is that of a function walking arrays and objects.
+     *
+     * @param string $name Function name in any case, with or without a leading backslash.
+     * @return bool True for array_walk() and array_walk_recursive().
+     */
+    private function namesWalk(string $name): bool
+    {
+        return in_array(strtolower(ltrim($name, '\\')), ['array_walk', 'array_walk_recursive'], true);
+    }
+
+    /**
+     * Tells whether a callable may denote a function walking objects. A literal string naming one is found on its own.
+     *
+     * @param Node|null $callable Called expression, or null when none is passed.
+     * @return bool False for literal strings, closures and methods.
+     */
+    private function mayDenoteWalk(?Node $callable): bool
+    {
+        return !($callable === null || $callable instanceof Node\Scalar\String_ || $callable instanceof Expr\Closure || $callable instanceof Expr\ArrowFunction || $callable instanceof Expr\Array_);
+    }
+
+    /**
+     * Tells whether positional arguments suffice to walk an object: a value that may be one, and a callback.
+     *
+     * @param list<Node\Arg> $arguments Arguments of the call.
+     * @return bool False for fewer than two arguments and where the first is certainly no object.
+     */
+    private function passesObject(array $arguments): bool
+    {
+        return count($arguments) >= 2 && !($arguments[0]->value instanceof Node\Scalar || $arguments[0]->value instanceof Expr\Array_);
     }
 
     /**
