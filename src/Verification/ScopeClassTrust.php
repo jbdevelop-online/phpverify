@@ -17,8 +17,9 @@ use PHPVerify\VerificationStatus;
  *
  * A class is trusted when its constructor is verified, or when it has none and every property has a default
  * without a refinement, and every other method of the class that may write properties declares a contract that is
- * verified. While a source is being verified, a writer not yet verified is presumed verified; SourceVerifier settles
- * the presumption once every result is known.
+ * verified. No class is trusted when code of the source may walk an object with array_walk(), which writes private
+ * properties from anywhere. While a source is being verified, a writer not yet verified is presumed verified;
+ * SourceVerifier settles the presumption once every result is known.
  */
 class ScopeClassTrust implements ClassTrustInterface
 {
@@ -65,6 +66,7 @@ class ScopeClassTrust implements ClassTrustInterface
         $defaulted = array_filter($class->properties, static fn (PropertyModelData $property): bool => $property->default !== null && $property->refinements === []);
 
         return match (true) {
+            $this->scope->walksObjects() => 'code of the analysed source may change its properties through array_walk()',
             $unverified !== [] => 'method ' . $unverified[0]->name->toString() . ' may write properties and is not verified',
             $constructor === null && $class->invariants !== [] => 'it has no constructor establishing its invariant',
             $constructor === null => count($defaulted) === count($class->properties) ? null : 'it has no constructor initializing every property',

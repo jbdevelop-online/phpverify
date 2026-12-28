@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - `ObligationEnum` and `ContractKindEnum` have further cases, `ClassTransition` and `Transition`. Migration: a `match` over all cases of its own needs an arm for them.
+- `PropertyWriteScanner` has `walksObjects()` and `VerificationScope` `walksObjects()`; `VerificationScope` takes whether the source may walk objects last, optional. Migration: code that creates a `VerificationScope` itself, instead of with `FunctionVerifier::scope()`, passes it, or classes stay trusted.
 - `ContractReader::attributeKinds()` maps the `Transition` attribute. Migration: an override that replaces the map instead of extending the parent's must add it, or transitions are not read.
 - `InvariantChecker` has `transitions()`, `ContractReader` `transitions()` and `hasTransitions()`, `ClassRegistry` `declaresTransitions()`, `assertTransitionsChecked()` and `assertTransitionSupported()`, `FunctionVerifier` `escapesTransitions()`, `PropertyWriteScanner` `writesOthers()` and `ProofObligationCollector` `subjects()`. Migration: a subclass that already has a method of such a name must rename it. New constructor and method arguments are optional and last.
 - In a class that declares transitions, methods without a contract that may break one are reported as unknown, also methods that only read where the transitions do not permit unchanged state. Migration: give them a contract. Classes without transitions are not affected.
@@ -32,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Generation could wait for the solver to write out the state of objects until each query timed out.
 - A class was trusted although a method without a contract could change its properties through a reference: by returning or yielding a property by reference, iterating over an object or into elements by reference, destructuring a property by reference, or calling `array_walk()` or `array_walk_recursive()`. Results relying on such a class are now unknown. Since the scan does not know what a variable holds, any iteration by reference counts. Migration: give such methods a verified contract or iterate by value.
+- A class was trusted although code outside it, or code calling a function by a computed name, could write its private properties with `array_walk()` or `array_walk_recursive()`, so a result relying on an invariant could be verified wrongly. All releases from 0.6.0 are affected. While analysed code may walk an object, no class is trusted and results relying on one are unknown. Since the scan has no types, any `array_walk()` counts, also of an array, and any call of a computed function name with at least two arguments whose first is not a literal. Migration: use `foreach` instead of `array_walk()`, and exclude files with such calls from the run or call a named function.
 
 ### Known limitations
 

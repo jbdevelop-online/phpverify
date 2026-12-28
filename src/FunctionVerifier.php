@@ -203,7 +203,7 @@ readonly class FunctionVerifier
      */
     public function scope(array $nodes): VerificationScope
     {
-        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes));
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes), (new PropertyWriteScanner())->walksObjects($nodes));
     }
 
     /**

@@ -13,6 +13,7 @@ use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Heap\ClassTrustInterface;
 use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\FunctionVerifier;
+use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\Verification\VerificationScope;
 use PHPVerify\SourceVerifier;
@@ -31,6 +32,18 @@ final class ConstructorTest extends TestCase
             #[\PHPVerify\Requires('$amount >= 0')]
             #[\PHPVerify\Ensures('$this->amount === $amount')]
             public function __construct(public readonly int $amount) {}
+        }
+        PHP;
+
+    private const string POSITIVE = <<<'PHP'
+        #[\PHPVerify\Invariant('$this->n >= 0')]
+        final class Positive
+        {
+            #[\PHPVerify\Requires('$n >= 0')]
+            #[\PHPVerify\Ensures('true')]
+            public function __construct(private int $n) {}
+            #[\PHPVerify\Ensures('$result >= 0')]
+            public function get(): int { return $this->n; }
         }
         PHP;
 
@@ -592,7 +605,7 @@ final class ConstructorTest extends TestCase
     #[DataProvider('referenceReturningMethods')]
     public function testClassHandingOutReferencesIsNotTrusted(string $member, bool $trusted): void
     {
-        $source = "#[\\PHPVerify\\Invariant('\$this->n >= 0')] final class Positive { #[\\PHPVerify\\Requires('\$n >= 0')] #[\\PHPVerify\\Ensures('true')] public function __construct(private int \$n) {} #[\\PHPVerify\\Ensures('\$result >= 0')] public function get(): int { return \$this->n; } {$member} }";
+        $source = substr(self::POSITIVE, 0, -1) . "{$member} }";
 
         self::assertSame($trusted ? VerificationStatus::Verified : VerificationStatus::Unknown, $this->resultOf($source, 'get')->status);
     }
@@ -606,6 +619,64 @@ final class ConstructorTest extends TestCase
         yield 'reference' => ['public function &run(): int { return $this->n; }', false];
         yield 'yielded reference' => ['public function &run(): iterable { yield $this->n; }', false];
         yield 'reference to a copy' => ['public function &run(): int { $n = $this->n; return $n; }', true];
+    }
+
+    #[DataProvider('codeOutsideTheClass')]
+    public function testNoClassIsTrustedWhereCodeMayWalkObjects(string $code, bool $trusted): void
+    {
+        $result = $this->resultOf(self::POSITIVE . " function set(mixed &\$v): void { \$v = -1; } {$code}", 'get');
+
+        self::assertSame($trusted ? VerificationStatus::Verified : VerificationStatus::Unknown, $result->status, $result->message);
+    }
+
+    /**
+     * @return iterable<string, array{string, bool}>
+     */
+    public static function codeOutsideTheClass(): iterable
+    {
+        yield 'function' => ['function tamper(Positive $p): void { \array_walk($p, "set"); }', false];
+        yield 'recursive walk' => ['function tamper(Positive $p): void { \array_walk_recursive($p, "set"); }', false];
+        yield 'imported under another name' => ['use function array_walk as each; function tamper(Positive $p): void { each($p, "set"); }', false];
+        yield 'top-level code' => ['$p = new Positive(1); \array_walk($p, "set");', false];
+        yield 'method of another class' => ['class Other { public static function tamper(Positive $p): void { array_walk($p, "set"); } }', false];
+        yield 'anonymous class' => ['$o = new class { public function tamper(Positive $p): void { array_walk($p, "set"); } };', false];
+        yield 'computed name' => ['function tamper(Positive $p, string $f): void { $f($p, "set"); }', false];
+        yield 'computed name with unpacked arguments' => ['function tamper(array $a, string $f): void { $f(...$a); }', false];
+        yield 'computed name with named arguments' => ['function tamper(Positive $p, string $f): void { $f(callback: "set", array: $p); }', false];
+        yield 'first-class callable' => ['function walker(): \Closure { return \array_walk(...); }', false];
+        yield 'callable string' => ['function tamper(Positive $p): void { \array_map("\\\\ARRAY_WALK", [$p], ["set"]); }', false];
+        yield 'call_user_func' => ['function tamper(Positive $p, string $f): void { \call_user_func($f, $p, "set"); }', false];
+        yield 'call_user_func with unpacked arguments' => ['function tamper(array $a): void { \call_user_func(...$a); }', false];
+        yield 'call_user_func_array' => ['function tamper(array $a, string $f): void { \call_user_func_array($f, $a); }', false];
+        yield 'call_user_func_array with named arguments' => ['function tamper(Positive $p, string $f): void { \call_user_func_array(args: [$p, "set"], callback: $f); }', false];
+        yield 'computed name with one argument' => ['function apply(Positive $p, string $f): void { $f($p); }', true];
+        yield 'computed name with a literal first argument' => ['function apply(string $f, Positive $p): void { $f([1], $p); $f(1, $p); }', true];
+        yield 'closure called at once' => ['function apply(Positive $p): void { (function ($a, $b) {})($p, 1); (fn ($a, $b) => 1)($p, 1); }', true];
+        yield 'callable of a method' => ['function apply(Positive $p): void { [$p, "get"]($p, 1); \call_user_func([$p, "get"], $p, 1); \call_user_func_array([$p, "get"], [$p]); }', true];
+        yield 'callable naming another function' => ['function apply(Positive $p): void { \call_user_func("set", $p, 1); \call_user_func_array("set", [$p]); }', true];
+        yield 'callable without arguments' => ['function apply(string $f): void { \call_user_func($f); \call_user_func($f, 1, 2); $f(); }', true];
+        yield 'other functions' => ['function apply(Positive $p): void { \var_dump($p, 1); }', true];
+    }
+
+    public function testWalkInAnotherFileLeavesClassesUntrusted(): void
+    {
+        $verifier = new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'));
+        $class = new SourceFileData('Positive.php', '<?php ' . self::POSITIVE);
+        $walk = new SourceFileData('walk.php', '<?php function tamper(Positive $p): void { array_walk($p, "settype", "string"); }');
+
+        self::assertSame(VerificationStatus::Verified, $verifier->verifyProject([$class])[0]->results[1]->status);
+        self::assertSame(VerificationStatus::Unknown, $verifier->verifyProject([$class, $walk])[0]->results[1]->status);
+    }
+
+    public function testPhpWalksPrivatePropertiesFromAnyCode(): void
+    {
+        $namespace = 'PHPVerify\Tests\Walked';
+        eval("namespace {$namespace}; " . self::POSITIVE);
+        $positive = new ("{$namespace}\\Positive")(1);
+        $function = 'array_walk';
+        $function($positive, static function (mixed &$value): void { $value = -1; });
+
+        self::assertSame(-1, $positive->get());
     }
 
     #[DataProvider('writingMethods')]
@@ -647,6 +718,9 @@ final class ConstructorTest extends TestCase
         yield 'destructuring by value' => ['[$value] = $this->items;', false];
         yield 'object passed to array_walk' => ['array_walk($o, "f");', true];
         yield 'object passed to array_walk_recursive' => ['\ARRAY_WALK_RECURSIVE($o, "f");', true];
+        yield 'object passed to a computed function' => ['$f = "f"; $f($o, "g");', true];
+        yield 'object passed to a callable naming array_walk' => ['usort($o, "array_walk");', true];
+        yield 'scalar passed to a computed function' => ['$f = "f"; $f(1, "g");', false];
         yield 'variable referenced in an array' => ['$x = 1; $r = [&$x];', false];
     }
 
