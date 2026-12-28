@@ -158,7 +158,7 @@ final class TransitionTest extends TestCase
         $once = '$this->n <= \PHPVerify\old($this->n) + 1';
         $contract = "#[\\PHPVerify\\Requires('\$this->n < 9')] #[\\PHPVerify\\Modifies('\$this')]";
         $step = "{$contract} #[\\PHPVerify\\Ensures('\$this->n < 99')] public function step(): int { \$this->n = \$this->n + 1; return 1; } ";
-        $fail = "{$contract} #[\\PHPVerify\\Ensures('true')] #[\\PHPVerify\\Throws(\\RuntimeException::class)] public function fail(int \$k): int { \$this->n = \$this->n + 1; if (\$k > 0) { throw new \\RuntimeException(); } return 1; } ";
+        $fail = "{$contract} #[\\PHPVerify\\Ensures('\$k <= 0')] #[\\PHPVerify\\Throws(\\RuntimeException::class)] public function fail(int \$k): int { \$this->n = \$this->n + 1; if (\$k > 0) { throw new \\RuntimeException(); } return 1; } ";
         $other = "#[\\PHPVerify\\Requires('\$other->n < 5')] #[\\PHPVerify\\Requires('\$other !== \$this')] #[\\PHPVerify\\Modifies('\$other')] #[\\PHPVerify\\Ensures('true')] public function push(Counter \$other): int { \$other->step(); \$other->step(); return 1; } ";
         $static = "#[\\PHPVerify\\Requires('\$c->n < 5')] #[\\PHPVerify\\Modifies('\$c')] #[\\PHPVerify\\Ensures('true')] public static function twice(Counter \$c): int { \$c->step(); \$c->step(); return 1; } ";
         $run = static fn (string $members, string $ensures, string $body, string $requires = '$c->n === 3'): string => self::counter($members, self::GROWS, $once) . " #[\\PHPVerify\\Requires('{$requires}')] #[\\PHPVerify\\Modifies('\$c')] #[\\PHPVerify\\Ensures('{$ensures}')] function run(Counter \$c, Counter \$d): int { {$body} return 1; }";
@@ -172,6 +172,7 @@ final class TransitionTest extends TestCase
         yield 'two calls are not one' => [$run($step, '$c->n <= 4', '$c->step(); $c->step();'), 'run', $unknown, $open];
         yield 'entry state of the caller survives the call' => [$run($step, '$c->n >= \PHPVerify\old($c->n)', '$c->step();', '$c->n < 9'), 'run', $verified];
         yield 'transition holds where a call throws' => [$run($fail, '$c->n === 3 || $c->n === 4', 'try { $c->fail(1); } catch (\RuntimeException $e) {}'), 'run', $verified];
+        yield 'two calls that throw are not one' => [$run($fail, '$c->n <= 4', 'try { $c->fail(1); } catch (\RuntimeException $e) {} try { $c->fail(1); } catch (\RuntimeException $e) {}'), 'run', $unknown, $open];
         yield 'nothing more is known where a call throws' => [$run($fail, '$c->n === 4', 'try { $c->fail(1); } catch (\RuntimeException $e) {}'), 'run', $unknown, $open];
         yield 'transition of an unverified method is not used' => [$run(str_replace('$this->n + 1', '$this->n + 2', $step), 'true', '$c->step();', 'true'), 'run', $unknown, 'not verified'];
         yield 'method changing another object verifies' => [$run($step . $other, 'true', ''), 'push', $verified];
@@ -293,7 +294,91 @@ final class TransitionTest extends TestCase
         yield 'static method writing an object' => ['public static function run(Counter $c): void { $c->n = 0; }', true];
         yield 'static method running a constructor again' => ['public static function run(Counter $c): void { $c->__construct(0); }', true];
         yield 'static method calling a method by a computed name' => ['public static function run(Counter $c, string $m): void { $c->{$m}(0); }', true];
+        yield 'static method calling a constructor callable' => ['public static function run(Counter $c): void { [$c, "__CONSTRUCT"](0); }', true];
+        yield 'static method passing a constructor callable' => ['public static function run(Counter $c): void { \call_user_func([$c, "__construct"], 0); }', true];
+        yield 'method passing a constructor callable' => ['public function run(): void { \call_user_func([$this, "__construct"], 0); }', true];
+        yield 'static method passing a constructor callable in another case' => ['public static function run(Counter $c): void { \call_user_func([$c, "__Construct"], 0); }', true];
+        yield 'static method calling a computed function' => ['public static function run(callable $f): void { $f(0); }', true];
+        yield 'method returning a reference' => ['public function &run(): int { return $this->n; }', true];
+        yield 'static method returning a reference' => ['public static function &run(Counter $c): int { return $c->n; }', true];
+        yield 'generator yielding a reference' => ['public function &run(): iterable { yield $this->n; }', true];
+        yield 'method returning a reference to a local variable' => ['public function &run(): int { $n = $this->n; return $n; }', false];
+        yield 'method iterating over its object by reference' => ['public function run(): void { foreach ($this as &$value) { $value = 0; } }', true];
+        yield 'static method iterating over an object by reference' => ['public static function run(Counter $c): void { foreach ($c as &$value) { $value = 0; } }', true];
+        yield 'method walking its object' => ['public function run(): void { \array_walk($this, "settype", "string"); }', true];
         yield 'static method creating an object' => ['public static function run(): Counter { return new Counter(0); }', false];
+    }
+
+    #[DataProvider('unchangedStates')]
+    public function testMethodsWithoutContractMustPermitUnchangedState(string $transition, bool $reported): void
+    {
+        $source = self::counter('public function run(): int { return $this->n; } public function idle(): void {} public static function make(): Counter { return new Counter(0); }', self::GROWS, $transition);
+        $results = $this->verify($source);
+
+        self::assertSame($reported ? ['__construct', 'run', 'idle'] : ['__construct'], array_map(static fn (VerificationResult $result): string => $result->name, $results));
+        self::assertSame($reported ? [VerificationStatus::Unknown, VerificationStatus::Unknown] : [], array_map(static fn (VerificationResult $result): VerificationStatus => $result->status, array_slice($results, 1)));
+    }
+
+    /**
+     * @return iterable<string, array{string, bool}>
+     */
+    public static function unchangedStates(): iterable
+    {
+        yield 'permitted' => ['$this->n <= \PHPVerify\old($this->n) + 1', false];
+        yield 'permitted from a final state' => ['\PHPVerify\old($this->n) !== 7 || $this->n === 7', false];
+        yield 'every call must change the state' => ['$this->n > \PHPVerify\old($this->n)', true];
+        yield 'one state must be left' => ['\PHPVerify\old($this->n) !== 7 || $this->n !== 7', true];
+        yield 'undefined for some state' => ['$this->n % \PHPVerify\old($this->n) === 0', true];
+        yield 'unsupported' => ['$this->missing >= \PHPVerify\old($this->n)', true];
+    }
+
+    public function testUnchangedStateIsDecidedOncePerClassAndUndecidedIsReported(): void
+    {
+        $source = '<?php ' . self::counter('public function run(): int { return $this->n; } public function idle(): void {}', '$this->n + 777 >= \PHPVerify\old($this->n)');
+        $counting = new class ($this->solver()) implements Solver {
+            public int $calls = 0;
+
+            public ?SolverResult $answer = null;
+
+            public function __construct(private readonly Solver $solver) {}
+
+            public function check(array $symbols, string $condition): SolverResult
+            {
+                if (!str_contains($condition, '777')) {
+                    return $this->solver->check($symbols, $condition);
+                }
+                $this->calls++;
+
+                return $this->answer ?? $this->solver->check($symbols, $condition);
+            }
+        };
+
+        self::assertCount(1, (new SourceVerifier($counting, $this->parser()))->verify($source));
+        self::assertSame(1, $counting->calls);
+
+        $counting->answer = new SolverResult(SolverStatus::Unknown, null, 'timeout');
+        self::assertCount(3, (new SourceVerifier($counting, $this->parser()))->verify($source));
+        self::assertSame(2, $counting->calls);
+    }
+
+    public function testUnchangedStateIsJudgedForTheValuesATypeHas(): void
+    {
+        $source = static fn (string $cases): string => <<<PHP
+            enum Status { case Draft; case Paid; case Shipped; }
+            #[\\PHPVerify\\Transition('\\PHPVerify\\old(\$this->status) === \\Status::Draft || {$cases}')]
+            final class Order { private Status \$status = Status::Draft; public function run(): Status { return \$this->status; } }
+            PHP;
+
+        self::assertCount(0, $this->verify($source('$this->status === \Status::Paid || $this->status === \Status::Shipped')));
+        self::assertCount(1, $this->verify($source('$this->status === \Status::Paid')));
+    }
+
+    public function testConstructorReturningAReferenceToItsPropertyIsReported(): void
+    {
+        $source = static fn (string $reference): string => "#[\\PHPVerify\\Transition('" . self::GROWS . "')] final class Counter { private int \$n = 0; public function {$reference}__construct() { return \$this->n; } }";
+
+        self::assertCount(1, $this->verify($source('&')));
+        self::assertCount(0, $this->verify($source('')));
     }
 
     #[DataProvider('constructorsWithoutContract')]
@@ -315,6 +400,8 @@ final class TransitionTest extends TestCase
         yield 'existing object inside an own assignment' => ['$this->n = $other->n = 0;', true];
         yield 'reference to an own property' => ['$other->list[] = &$this->n;', true];
         yield 'own property bound to an existing object' => ['$this->n = &$other->n;', true];
+        yield 'constructor callable of an existing object' => ['[$other, "__construct"](null);', true];
+        yield 'elements bound by destructuring' => ['[&$item] = $this->list;', true];
         yield 'constructor of an existing object' => ['$other?->__construct(null);', true];
     }
 

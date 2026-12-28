@@ -10,8 +10,8 @@ use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 
 /**
- * Finds code that may write, unset or take a reference to an object property, so that a class's writers can be
- * identified before trusting its objects.
+ * Finds code that may write, unset or take or hand out a reference to an object property, so that a class's writers can
+ * be identified before trusting its objects.
  *
  * The scan is syntactic and conservative: any property passed to a call may be passed by reference, closures may
  * be bound to the class, and code run by eval, include or require may write anything the method could.
@@ -26,7 +26,7 @@ class PropertyWriteScanner
      */
     public function writes(Stmt\ClassMethod|Stmt\Function_ $function): bool
     {
-        return (new NodeFinder())->findFirst($function->stmts ?? [], $this->isWrite(...)) !== null;
+        return $this->writesIn([$function]);
     }
 
     /**
@@ -49,7 +49,7 @@ class PropertyWriteScanner
      */
     public function writesOthers(Stmt\ClassMethod $constructor): bool
     {
-        return (new NodeFinder())->findFirst($constructor->stmts ?? [], fn (Node $node): bool => $this->isWrite($node) && !$this->assignsOwn($node)) !== null;
+        return (new NodeFinder())->findFirst([$constructor], fn (Node $node): bool => $this->isWrite($node) && !$this->assignsOwn($node)) !== null;
     }
 
     /**
@@ -75,20 +75,57 @@ class PropertyWriteScanner
      * Override to recognise further writing constructs.
      *
      * @param Node $node Node of the body.
-     * @return bool True for property writes, unsets, references, by-reference iteration and array elements, properties passed to calls, closures, eval, include and require.
+     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, array_walk, closures, eval, include and require.
      */
     protected function isWrite(Node $node): bool
     {
         return match (true) {
-            $node instanceof Expr\Assign, $node instanceof Expr\AssignOp, $node instanceof Expr\AssignRef => $this->targetsProperty($node->var) || ($node instanceof Expr\AssignRef && $this->targetsProperty($node->expr)),
+            $node instanceof Expr\Assign, $node instanceof Expr\AssignOp, $node instanceof Expr\AssignRef => $this->targetsProperty($node->var) || (($node instanceof Expr\AssignRef || $this->bindsReference($node->var)) && $this->targetsProperty($node->expr)),
             $node instanceof Expr\PreInc, $node instanceof Expr\PostInc, $node instanceof Expr\PreDec, $node instanceof Expr\PostDec => $this->targetsProperty($node->var),
             $node instanceof Stmt\Unset_ => array_filter($node->vars, $this->targetsProperty(...)) !== [],
-            $node instanceof Stmt\Foreach_ => $this->targetsProperty($node->valueVar) || ($node->keyVar !== null && $this->targetsProperty($node->keyVar)) || ($node->byRef && $this->targetsProperty($node->expr)),
+            $node instanceof Stmt\Foreach_ => $this->targetsProperty($node->valueVar) || ($node->keyVar !== null && $this->targetsProperty($node->keyVar)) || $node->byRef || $this->bindsReference($node->valueVar),
+            $node instanceof Expr\FuncCall && $this->walks($node) => true,
             $node instanceof Expr\CallLike => !$node->isFirstClassCallable() && array_filter($node->getArgs(), fn (Node\Arg $argument): bool => $this->targetsProperty($argument->value)) !== [],
             $node instanceof Node\ArrayItem => $node->byRef && $this->targetsProperty($node->value),
             $node instanceof Expr\Closure, $node instanceof Expr\ArrowFunction, $node instanceof Expr\Eval_, $node instanceof Expr\Include_ => true,
+            $node instanceof Node\FunctionLike => $node->returnsByRef() && $this->exposesProperty($node),
             default => false,
         };
+    }
+
+    /**
+     * Tells whether a function returning by reference may hand out a reference to a property.
+     *
+     * @param Node\FunctionLike $function Function declared with `&`.
+     * @return bool True when it returns or yields a property or a part of one.
+     */
+    private function exposesProperty(Node\FunctionLike $function): bool
+    {
+        return (new NodeFinder())->findFirst($function->getStmts() ?? [], fn (Node $node): bool => ($node instanceof Stmt\Return_ && $this->targetsProperty($node->expr))
+            || ($node instanceof Expr\Yield_ && $this->targetsProperty($node->value))) !== null;
+    }
+
+    /**
+     * Tells whether a destructuring target takes a reference to an element of the destructured value.
+     *
+     * @param Node $target Assignment or iteration target.
+     * @return bool True for a list containing a by-reference item at any depth.
+     */
+    private function bindsReference(Node $target): bool
+    {
+        return ($target instanceof Expr\List_ || $target instanceof Expr\Array_)
+            && array_filter($target->items, fn (?Node\ArrayItem $item): bool => $item !== null && ($item->byRef || $this->bindsReference($item->value))) !== [];
+    }
+
+    /**
+     * Tells whether a call passes the properties of an object to a callback by reference.
+     *
+     * @param Expr\FuncCall $call Function call.
+     * @return bool True for array_walk() and array_walk_recursive(), whose argument may be an object.
+     */
+    private function walks(Expr\FuncCall $call): bool
+    {
+        return $call->name instanceof Node\Name && in_array(strtolower($call->name->getLast()), ['array_walk', 'array_walk_recursive'], true);
     }
 
     /**

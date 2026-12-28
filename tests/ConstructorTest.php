@@ -589,6 +589,25 @@ final class ConstructorTest extends TestCase
         self::assertStringContainsString('Cannot establish operation safety.', $custom[1]->message);
     }
 
+    #[DataProvider('referenceReturningMethods')]
+    public function testClassHandingOutReferencesIsNotTrusted(string $member, bool $trusted): void
+    {
+        $source = "#[\\PHPVerify\\Invariant('\$this->n >= 0')] final class Positive { #[\\PHPVerify\\Requires('\$n >= 0')] #[\\PHPVerify\\Ensures('true')] public function __construct(private int \$n) {} #[\\PHPVerify\\Ensures('\$result >= 0')] public function get(): int { return \$this->n; } {$member} }";
+
+        self::assertSame($trusted ? VerificationStatus::Verified : VerificationStatus::Unknown, $this->resultOf($source, 'get')->status);
+    }
+
+    /**
+     * @return iterable<string, array{string, bool}>
+     */
+    public static function referenceReturningMethods(): iterable
+    {
+        yield 'value' => ['public function run(): int { return $this->n; }', true];
+        yield 'reference' => ['public function &run(): int { return $this->n; }', false];
+        yield 'yielded reference' => ['public function &run(): iterable { yield $this->n; }', false];
+        yield 'reference to a copy' => ['public function &run(): int { $n = $this->n; return $n; }', true];
+    }
+
     #[DataProvider('writingMethods')]
     public function testWriteScannerFindsPropertyWrites(string $body, bool $writes): void
     {
@@ -620,6 +639,14 @@ final class ConstructorTest extends TestCase
         yield 'include' => ['include \'state.php\';', true];
         yield 'require' => ['require_once \'state.php\';', true];
         yield 'property referenced in an array' => ['$r = [&$this->a]; $r[0] = 1;', true];
+        yield 'by-reference iteration over an object' => ['foreach ($o as &$value) {}', true];
+        yield 'iteration binding elements by reference' => ['foreach ($o as [[&$value]]) {}', true];
+        yield 'iteration by value' => ['foreach ($o as [$value]) {}', false];
+        yield 'destructuring binding elements by reference' => ['[[&$value]] = $this->items;', true];
+        yield 'destructuring a variable by reference' => ['[&$value] = $o;', false];
+        yield 'destructuring by value' => ['[$value] = $this->items;', false];
+        yield 'object passed to array_walk' => ['array_walk($o, "f");', true];
+        yield 'object passed to array_walk_recursive' => ['\ARRAY_WALK_RECURSIVE($o, "f");', true];
         yield 'variable referenced in an array' => ['$x = 1; $r = [&$x];', false];
     }
 

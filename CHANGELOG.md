@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `ObligationEnum` and `ContractKindEnum` have further cases, `ClassTransition` and `Transition`. Migration: a `match` over all cases of its own needs an arm for them.
 - `ContractReader::attributeKinds()` maps the `Transition` attribute. Migration: an override that replaces the map instead of extending the parent's must add it, or transitions are not read.
 - `InvariantChecker` has `transitions()`, `ContractReader` `transitions()` and `hasTransitions()`, `ClassRegistry` `declaresTransitions()`, `assertTransitionsChecked()` and `assertTransitionSupported()`, `FunctionVerifier` `escapesTransitions()`, `PropertyWriteScanner` `writesOthers()` and `ProofObligationCollector` `subjects()`. Migration: a subclass that already has a method of such a name must rename it. New constructor and method arguments are optional and last.
-- In a class that declares transitions, methods without a contract that may break one are reported as unknown. Migration: give them a contract. Classes without transitions are not affected.
+- In a class that declares transitions, methods without a contract that may break one are reported as unknown, also methods that only read where the transitions do not permit unchanged state. Migration: give them a contract. Classes without transitions are not affected.
 - `generate-tests --check` exits with 1 instead of 0 when it retains tests whose outcomes were not established, since it cannot confirm that they are current. A run without `--check` still keeps them and exits with 0. Migration: where a check now fails for this reason, verify the declaration again or let the solver decide it, for instance on a faster machine, or approve new tests with `--overwrite`.
 - More tests are generated, and more is compared, for classes with state-changing methods and for functions returning objects, so existing generated files of these are outdated until `generate-tests` runs again.
 - `GenerationReportData` takes `check` last, optional. `TestFileStateEnum::isConfirmed()` tells whether a file is known to be current.
@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Generation could wait for the solver to write out the state of objects until each query timed out.
+- A class was trusted although a method without a contract could change its properties through a reference: by returning or yielding a property by reference, iterating over an object or into elements by reference, destructuring a property by reference, or calling `array_walk()` or `array_walk_recursive()`. Results relying on such a class are now unknown. Since the scan does not know what a variable holds, any iteration by reference counts. Migration: give such methods a verified contract or iterate by value.
 
 ### Known limitations
 

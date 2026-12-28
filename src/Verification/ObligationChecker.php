@@ -8,6 +8,7 @@ use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Execution\ProofObligationCollector;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Solver\Solver;
+use PHPVerify\Solver\SolverResult;
 use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Verification\Data\ObligationViolationData;
 
@@ -61,29 +62,39 @@ class ObligationChecker
 
         return match ($result->status) {
             SolverStatus::Unsatisfiable => null,
-            SolverStatus::Satisfiable => $this->violatedSubject($symbols, $precondition, $obligation, $obligations) ?? new ObligationViolationData($obligation, $result),
+            SolverStatus::Satisfiable => $this->violation($symbols, $precondition, $obligation, $obligations, $result),
             SolverStatus::Unknown => new ObligationViolationData($obligation, $result),
         };
     }
 
     /**
-     * Finds the first subject whose own violation is reachable, so that a violated property can name it.
+     * Names the first subject whose own violation is reachable by halving the candidates, which takes at most the binary
+     * logarithm of their number of further queries. The first undecided query ends the search without a name.
      *
      * @param array<string, string> $symbols Solver constant mapped to its SMT sort.
      * @param string $precondition SMT precondition.
      * @param ObligationEnum $obligation Violated property.
      * @param ProofObligationCollector $obligations Collected violation conditions.
-     * @return ObligationViolationData|null Violation naming its subject, or null when none is identified.
+     * @param SolverResult $result Outcome showing that some condition is reachable.
+     * @return ObligationViolationData Violation, naming its subject when every condition has one and it is identified.
      */
-    private function violatedSubject(array $symbols, string $precondition, ObligationEnum $obligation, ProofObligationCollector $obligations): ?ObligationViolationData
+    private function violation(array $symbols, string $precondition, ObligationEnum $obligation, ProofObligationCollector $obligations, SolverResult $result): ObligationViolationData
     {
-        foreach ($obligations->subjects($obligation) as $subject => $conditions) {
-            $result = $this->solver->check($symbols, SmtBuilder::and($precondition, SmtBuilder::or(...$conditions)));
-            if ($result->status === SolverStatus::Satisfiable) {
-                return new ObligationViolationData($obligation, $result, (string) $subject);
-            }
+        $unnamed = new ObligationViolationData($obligation, $result);
+        $subjects = $obligations->subjects($obligation);
+        if (array_sum(array_map(count(...), $subjects)) !== count($obligations->conditions($obligation))) {
+            return $unnamed;
         }
 
-        return null;
+        while (count($subjects) > 1) {
+            $first = array_slice($subjects, 0, intdiv(count($subjects), 2), true);
+            $check = $this->solver->check($symbols, SmtBuilder::and($precondition, SmtBuilder::or(...array_merge(...array_values($first)))));
+            if ($check->status === SolverStatus::Unknown) {
+                return $unnamed;
+            }
+            [$subjects, $result] = $check->status === SolverStatus::Satisfiable ? [$first, $check] : [array_slice($subjects, count($first), null, true), $result];
+        }
+
+        return new ObligationViolationData($obligation, $result, (string) array_key_first($subjects));
     }
 }
