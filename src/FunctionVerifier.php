@@ -980,7 +980,7 @@ readonly class FunctionVerifier
      */
     protected function compatibility(SignatureReader $signatures): ContractCompatibility
     {
-        return new ContractCompatibility($signatures, $this->contracts, $this->engine->integers(), $this->contractCompiler->heaps(), $this->clauses(...), $this->frameResolver());
+        return new ContractCompatibility($signatures, $this->contracts, $this->engine->integers(), $this->contractCompiler->heaps(), $this->clauses(...), $this->frameResolver(), $this->contractCompiler->queries());
     }
 
     /**

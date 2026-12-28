@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Verification;
 
 use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Compiler\QueryScope;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\FrameData;
 use PHPVerify\Analysis\Data\FrameEntryData;
@@ -38,6 +39,7 @@ class ContractCompatibility
      * @param HeapScope $heaps Heap services of contract compilation.
      * @param \Closure(list<string>, array<string, ExpressionData>): ExpressionData $clauses Compiles a conjunction of contract expressions.
      * @param FrameResolver $frames Resolves modification targets.
+     * @param QueryScope $queries Queries contracts may call, told whose contract is compiled.
      */
     public function __construct(
         private readonly SignatureReader $signatures,
@@ -46,6 +48,7 @@ class ContractCompatibility
         private readonly HeapScope $heaps,
         private readonly \Closure $clauses,
         private readonly FrameResolver $frames,
+        private readonly QueryScope $queries = new QueryScope(),
     ) {}
 
     /**
@@ -86,7 +89,7 @@ class ContractCompatibility
     {
         [$scope, $signature] = $this->bind($abstract, $implementation);
         $result = $this->converted($return->value, $signature->returnSort, $abstract);
-        $ensures = $this->heaps->within($return->heap, fn (): ExpressionData => ($this->clauses)($this->contracts->read($abstract)->ensures, $signature->withResult($scope, $this->signatures->naming()->resultVariable(), $result)), $return->path);
+        $ensures = $this->heaps->within($return->heap, fn (): ExpressionData => $this->contract($abstract, $this->contracts->read($abstract)->ensures, $signature->withResult($scope, $this->signatures->naming()->resultVariable(), $result)), $return->path);
         $ensured = SmtBuilder::and($signature->returnRefinement($result->term), $ensures->safe, $ensures->term);
 
         return SmtBuilder::and($return->path, $this->precondition($abstract, $implementation, $entry), SmtBuilder::not($ensured));
@@ -111,9 +114,24 @@ class ContractCompatibility
             return $called;
         }
 
-        $ensured = $permitted->ensured($throw, $this->bind($abstract, $implementation)[0]);
+        $ensured = $this->queries->ownedBy($abstract, fn (): ExpressionData => $permitted->ensured($throw, $this->bind($abstract, $implementation)[0]));
 
         return SmtBuilder::and($called, SmtBuilder::not(SmtBuilder::and($ensured->safe, $ensured->term)));
+    }
+
+    /**
+     * Compiles contract expressions of an interface method, whose queries may call only what the interface may call, not
+     * the private methods of the implementation.
+     *
+     * @param Stmt\ClassMethod $abstract Interface method.
+     * @param list<string> $expressions Contract expressions.
+     * @param array<string, ExpressionData> $scope Variables visible to them.
+     * @return ExpressionData Conjunction.
+     * @throws UnsupportedException When an expression is unsupported.
+     */
+    private function contract(Stmt\ClassMethod $abstract, array $expressions, array $scope): ExpressionData
+    {
+        return $this->queries->ownedBy($abstract, fn (): ExpressionData => ($this->clauses)($expressions, $scope));
     }
 
     /**
@@ -127,7 +145,7 @@ class ContractCompatibility
     private function precondition(Stmt\ClassMethod $abstract, SignatureData $implementation, HeapData $entry): string
     {
         [$scope, $signature] = $this->bind($abstract, $implementation);
-        $requires = $this->heaps->within($entry, fn (): ExpressionData => ($this->clauses)($this->contracts->read($abstract)->requires, $scope));
+        $requires = $this->heaps->within($entry, fn (): ExpressionData => $this->contract($abstract, $this->contracts->read($abstract)->requires, $scope));
 
         return SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term);
     }

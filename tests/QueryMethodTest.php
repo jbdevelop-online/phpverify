@@ -203,6 +203,16 @@ final class QueryMethodTest extends ProjectTestCase
         yield 'private query from outside' => ["#[\\PHPVerify\\Ensures('\$a->hidden() >= 0')] function run(Account \$a): int { return 1; }", 'run', $unknown, 'accessible instance method'];
         yield 'private query from outside after a public one that uses it' => ["#[\\PHPVerify\\Ensures('\$a->shown() >= 0 && \$a->hidden() >= 0')] function run(Account \$a): int { return 1; }", 'run', $unknown, 'accessible instance method'];
         yield 'private query inside the contract of a callee' => ["#[\\PHPVerify\\Ensures('\$result === \$a->balance()')] function run(Account \$a): int { return \$a->shown(); }", 'run', $verified];
+        $implements = static fn (string $visibility, string $contract): string => "interface Counts { {$contract} public function n(): int; } final class Two implements Counts { #[\\PHPVerify\\Ensures('\$result === 2')] {$visibility} function two(): int { return 2; } #[\\PHPVerify\\Throws(\\DomainException::class)] #[\\PHPVerify\\Ensures('\$result === 2')] public function n(): int { if (\$this->two() === 3) { throw new \\DomainException(); } return 2; } }";
+        $clauses = [
+            'postcondition' => "#[\\PHPVerify\\Throws(\\DomainException::class)] #[\\PHPVerify\\Ensures('\$result === \$this->two()')]",
+            'precondition' => "#[\\PHPVerify\\Throws(\\DomainException::class)] #[\\PHPVerify\\Requires('\$this->two() === 2')] #[\\PHPVerify\\Ensures('true')]",
+            'condition of an exception' => "#[\\PHPVerify\\Throws(\\DomainException::class, '\$this->two() === 3')] #[\\PHPVerify\\Ensures('true')]",
+        ];
+        foreach ($clauses as $clause => $contract) {
+            yield "public query in the {$clause} of an interface" => [$implements('public', $contract), 'Two::n', $verified];
+            yield "private query in the {$clause} of an interface" => [$implements('private', $contract), 'Two::n', $unknown, 'accessible instance method'];
+        }
         yield 'constructor relying on a query that relies on it' => ["final class Late { #[\\PHPVerify\\Ensures('\$this->n() === \$n')] public function __construct(private int \$n) {} #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }", 'Late::__construct', $unknown, 'not verified'];
         $refined = static fn (string $first): string => "final class L { /** @var non-empty-list<int> */ private array \$n = [1]; #[\\PHPVerify\\Ensures('true')] public function __construct() { \$this->n = [1]; } #[\\PHPVerify\\Ensures('\$result === true')] public function filled(): bool { return \\count(\$this->n) > 0; } #[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('true')] public function mid(): int { \$this->n = {$first}; /** @invariant \$this->filled() && \$i >= 0 @variant 2 - \$i */ for (\$i = 0; \$i < 2; \$i++) {} \$this->n = [1]; return 1; } }";
         yield 'property satisfying its PHPDoc type' => [$refined('[2]'), 'L::mid', $verified];
