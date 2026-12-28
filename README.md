@@ -20,12 +20,14 @@ composer test
 
 ## Installation
 
-The package is not yet published on Packagist. Install a tagged release from GitHub through a VCS repository:
+The package is not yet published on Packagist. Install a tagged release from its Git repository, in the directory of your `composer.json`:
 
 ```sh
-composer config repositories.phpverify vcs https://github.com/jbumaniss/phpverify
+composer config repositories.phpverify git https://github.com/jbumaniss/phpverify.git
 composer require --dev jbumaniss/phpverify:^0.11
 ```
+
+This needs the `git` executable but no GitHub account or token. With the repository type `vcs` instead of `git`, Composer reads every tag and branch through the GitHub API, whose limit for anonymous requests one installation can exhaust; use it only with a [GitHub token](https://getcomposer.org/doc/articles/authentication-for-private-packages.md#github-oauth) configured in Composer.
 
 Before 1.0, `^0.11` accepts patch releases of 0.11 only; a new minor release must be required explicitly.
 

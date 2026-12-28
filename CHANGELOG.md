@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- The installation instructions work without a GitHub token: they use the repository type `git`, which does not use the GitHub API.
+
 ## [0.11.0] - 2026-12-28
 
 Eleventh experimental release: application state. Classes declare which changes of state are permitted, contracts may call queries, loops keep class invariants, and generated tests reach object states through real calls and compare the state after a call. It contains the corrections of 0.10.3 and breaking changes for extensions; each entry under Changed states its migration where one is needed. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
