@@ -17,6 +17,8 @@ enum ObligationEnum
     case FrameCondition;
     /** Every object a call receives or passes, and every object a function returns or received, satisfies its class invariants. */
     case ClassInvariant;
+    /** Every return and exception of an instance method leaves its receiver in a state its class transitions permit from the entry state. */
+    case ClassTransition;
     /** Every return and exception of an implementation satisfies the contracts of the interface methods it implements. */
     case ContractCompatibility;
     case LoopInvariantInitialization;
@@ -44,6 +46,7 @@ enum ObligationEnum
             self::CalleePrecondition => 'callee precondition',
             self::FrameCondition => 'frame condition',
             self::ClassInvariant => 'class invariant',
+            self::ClassTransition => 'class transition',
             self::ContractCompatibility => 'contract compatibility',
             self::LoopInvariantInitialization => 'loop invariant initialization',
             self::LoopInvariantPreservation => 'loop invariant preservation',

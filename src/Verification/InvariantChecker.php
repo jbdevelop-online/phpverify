@@ -4,25 +4,31 @@ declare(strict_types=1);
 
 namespace PHPVerify\Verification;
 
+use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
+use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 
 /**
- * Compiles class invariants of objects in a given object state.
+ * Compiles class invariants and transitions of objects in a given object state.
  *
  * Invariants hold in visible states: a function assumes them of its receiver and object parameters on entry and of
  * the objects a call receives, passes and returns once it returns; it must establish them for those objects before
  * every call and at every return. Objects read from properties are never assumed to satisfy them, since a method
  * further up the call stack may be changing them.
+ *
+ * Transitions relate the state in which one method call on an object began to the state in which it ends. A method must
+ * establish them for its receiver and never assumes them of itself.
  */
 class InvariantChecker
 {
     /**
-     * @param ExpressionCompiler $compiler Contract compiler, whose heap services evaluate the invariants.
+     * @param ExpressionCompiler $compiler Contract compiler, whose heap services evaluate the expressions.
      */
     public function __construct(private readonly ExpressionCompiler $compiler) {}
 
@@ -62,6 +68,27 @@ class InvariantChecker
         $holds = SmtBuilder::and(...$terms);
 
         return $value->sort instanceof NullableType ? SmtBuilder::or($value->sort->nullness($value->term), $holds) : $holds;
+    }
+
+    /**
+     * Builds the conditions that a method call changed its receiver only as the transitions of its class permit.
+     *
+     * @param ExpressionData $receiver Receiver of the call.
+     * @param HeapData $heap Object state where the call ends, whose entry state is the one where it began.
+     * @param string $path Path condition under which the transitions are evaluated.
+     * @return array<string, string> Boolean SMT term per transition text, including its well-definedness; empty without transitions.
+     * @throws UnsupportedException When a transition is unsupported or not Boolean.
+     */
+    public function transitions(ExpressionData $receiver, HeapData $heap, string $path = 'true'): array
+    {
+        $type = ObjectType::of($receiver->sort);
+        $object = $type === null ? $receiver : new ExpressionData($type, $receiver->term);
+
+        return array_map(fn (Expr $transition): string => $this->compiler->heaps()->within($heap, function () use ($transition, $object): string {
+            $compiled = $this->compiler->compileSideEffectFree($transition, ['this' => $object])->requireSort(SortEnum::Bool);
+
+            return SmtBuilder::and($compiled->safe, $compiled->term);
+        }, $path), $type?->model()->transitions ?? []);
     }
 
     /**

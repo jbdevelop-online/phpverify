@@ -24,6 +24,8 @@ use PHPVerify\Analysis\Execution\ExecutionEngine;
 use PHPVerify\Analysis\Heap\ClassTrustInterface;
 use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
+use PHPVerify\Analysis\Heap\LoopHeapEffects;
+use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
@@ -110,6 +112,31 @@ readonly class FunctionVerifier
     }
 
     /**
+     * Tells whether a method without a contract may change an existing object in a way the transitions of its class do
+     * not permit, so that it must be reported: an instance method that may change any object or calls code that may, or a
+     * static method or constructor that writes an existing object itself or runs its constructor again.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param VerificationScope $scope Source declarations.
+     * @return bool True when the function is such a method.
+     */
+    public function escapesTransitions(Stmt\Function_|Stmt\ClassMethod $function, VerificationScope $scope): bool
+    {
+        if (!$function instanceof Stmt\ClassMethod || $this->hasContract($function) || !$scope->classes()->declaresTransitions($function)) {
+            return false;
+        }
+
+        $isReconstruction = static fn (Node $node): bool => ($node instanceof Node\Expr\MethodCall || $node instanceof Node\Expr\NullsafeMethodCall)
+            && (!$node->name instanceof Node\Identifier || $node->name->toLowerString() === '__construct');
+
+        return match (true) {
+            SignatureReader::isConstructor($function) => (new PropertyWriteScanner())->writesOthers($function) || (new NodeFinder())->findFirst($function->stmts ?? [], $isReconstruction) !== null,
+            $function->isStatic() => (new PropertyWriteScanner())->writes($function) || (new NodeFinder())->findFirst($function->stmts ?? [], $isReconstruction) !== null,
+            default => (new LoopHeapEffects())->changes($function),
+        };
+    }
+
+    /**
      * Creates the scope in which declarations analysed together may call each other.
      *
      * @param list<Node> $nodes Name-resolved top-level nodes of the analysed source, of one file or several.
@@ -144,6 +171,10 @@ readonly class FunctionVerifier
     {
         if ($function instanceof Stmt\ClassMethod && $function->stmts === null) {
             return $this->result($function, VerificationStatus::Unknown, 'Abstract method: its contract is not verified on its own; each implementation in the analysed source is checked against it.');
+        }
+
+        if ($scope !== null && $this->escapesTransitions($function, $scope)) {
+            return $this->result($function, VerificationStatus::Unknown, 'Cannot establish class transition: the method has no contract and may change objects.');
         }
 
         try {
@@ -260,6 +291,9 @@ readonly class FunctionVerifier
             $this->constant($default)->convertTo($signature->parameters[$name]->sort);
         }
         $contracts = $this->contracts->read($function);
+        if ($function instanceof Stmt\ClassMethod) {
+            $scope?->classes()->assertTransitionsChecked($function);
+        }
         $this->restrictFrame($contracts, $signature, $entry);
         $precondition = $this->precondition($signature, $contracts, $entry);
         $abstracts = $this->implementedContracts($function, $scope);
@@ -276,6 +310,7 @@ readonly class FunctionVerifier
         $thrown = $this->thrown($signature, $exceptional, $execution);
         $this->recordExceptions($execution, $exceptional, $thrown);
         $this->recordInvariants($execution, $signature, $construction?->object);
+        $this->recordTransitions($execution, $signature);
         $this->recordCompatibility($compatibility, $execution, $abstracts, $signature, $entry, $scope);
         if ($construction !== null) {
             $this->recordConstruction($execution, $construction);
@@ -462,6 +497,34 @@ readonly class FunctionVerifier
         foreach ($receiver === null ? [] : $execution->throws as $throw) {
             $holds = $throw->heap === null ? SmtBuilder::true() : $checker->holds($receiver, $throw->heap, $throw->path);
             $execution->obligations->add(ObligationEnum::ClassInvariant, SmtBuilder::and($throw->path, SmtBuilder::not($holds)));
+        }
+    }
+
+    /**
+     * Records at each return and at each exception leaving an instance method that its receiver changed from the entry
+     * state only as the transitions of its class permit. The method never assumes them of itself.
+     *
+     * No other object needs a condition: only a method running on an object writes the properties its transitions read,
+     * and that method records its own. A constructor has no receiver, since its object has no previous state.
+     *
+     * @param ExecutionResultData $execution Explored body whose obligations receive the conditions.
+     * @param SignatureData $signature Signature, including `this` for instance methods.
+     * @throws UnsupportedException When a transition is unsupported or object state is not available.
+     */
+    private function recordTransitions(ExecutionResultData $execution, SignatureData $signature): void
+    {
+        $receiver = $signature->parameters['this'] ?? null;
+        if ($receiver === null || (ObjectType::of($receiver->sort)?->model()->transitions ?? []) === []) {
+            return;
+        }
+
+        $checker = $this->invariants();
+        foreach ([...$execution->returns, ...$execution->throws] as $exit) {
+            $heap = $exit->heap ?? throw new UnsupportedException('Unsupported transition: object state is not available.');
+            foreach ($checker->transitions($receiver, $heap, $exit->path) as $expression => $permitted) {
+                $where = $exit instanceof ThrowPointData ? 'where an exception leaves' : 'at a return';
+                $execution->obligations->add(ObligationEnum::ClassTransition, SmtBuilder::and($exit->path, SmtBuilder::not($permitted)), "{$expression} {$where}");
+            }
         }
     }
 
@@ -787,7 +850,8 @@ readonly class FunctionVerifier
      */
     private function violationResult(Stmt\Function_|Stmt\ClassMethod $function, ObligationViolationData $violation): VerificationResult
     {
-        $message = "Cannot establish {$violation->obligation->description()}. " . $violation->result->diagnostic;
+        $subject = $violation->subject === null ? '' : ": {$violation->subject}";
+        $message = "Cannot establish {$violation->obligation->description()}{$subject}. " . $violation->result->diagnostic;
 
         return $this->result($function, VerificationStatus::Unknown, $message, $violation->result->model);
     }

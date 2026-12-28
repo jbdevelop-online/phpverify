@@ -22,6 +22,7 @@ final readonly class ClassModelData
      * @param array<string, PropertyModelData> $properties Instance properties by name.
      * @param array<string, Stmt\ClassMethod> $methods Methods by lower-case name.
      * @param list<Expr> $invariants Validated invariant expressions over `$this`.
+     * @param array<string, Expr> $transitions Validated transition expressions over `$this` and its entry state, by their text.
      */
     public function __construct(
         public string $key,
@@ -31,17 +32,18 @@ final readonly class ClassModelData
         public array $properties,
         public array $methods,
         public array $invariants = [],
+        public array $transitions = [],
     ) {}
 
     /**
-     * Tells whether an invariant of the class reads a property, so that only the object's own methods may write it.
+     * Tells whether an invariant or transition of the class reads a property, so that only the object's own methods may write it.
      *
      * @param string $name Property name.
-     * @return bool True when some invariant reads `$this->name`.
+     * @return bool True when some invariant or transition reads `$this->name`.
      */
     public function constrains(string $name): bool
     {
-        $reads = (new NodeFinder())->findFirst($this->invariants, static fn (Node $node): bool => $node instanceof Expr\PropertyFetch
+        $reads = (new NodeFinder())->findFirst([...$this->invariants, ...array_values($this->transitions)], static fn (Node $node): bool => $node instanceof Expr\PropertyFetch
             && $node->name instanceof Node\Identifier && $node->name->toString() === $name);
 
         return $reads !== null;

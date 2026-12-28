@@ -347,7 +347,10 @@ class ClassRegistry implements ClassModelsInterface
             $invariants = $this->contracts?->invariants($declaration) ?? [];
             array_map(fn (Node\Expr $invariant) => $this->assertInvariantSupported($invariant, $properties), $invariants);
 
-            return new ClassModelData($key, $type->className, $this->ids[$key], $declaration, $properties, $methods, $invariants);
+            $transitions = $this->contracts?->transitions($declaration) ?? [];
+            array_map(fn (Node\Expr $transition) => $this->assertTransitionSupported($transition, $properties), $transitions);
+
+            return new ClassModelData($key, $type->className, $this->ids[$key], $declaration, $properties, $methods, $invariants, $transitions);
         } catch (UnsupportedException $exception) {
             return $exception;
         }
@@ -363,11 +366,59 @@ class ClassRegistry implements ClassModelsInterface
      */
     protected function assertInvariantSupported(Node\Expr $invariant, array $properties): void
     {
+        if ($this->oldReads($invariant) !== [] || !$this->readsOwnState($invariant, $properties)) {
+            throw new UnsupportedException('Unsupported invariant: it may read only private, protected or readonly properties of $this that hold no objects.');
+        }
+    }
+
+    /**
+     * Requires a transition to relate the entry state to the resulting one, reading only what an invariant may read,
+     * so that only the object's own methods can break it.
+     *
+     * @param Node\Expr $transition Transition expression.
+     * @param array<string, PropertyModelData> $properties Properties of the class.
+     * @throws UnsupportedException For other variables, properties or calls of user code, or when only one state is read.
+     */
+    protected function assertTransitionSupported(Node\Expr $transition, array $properties): void
+    {
+        if (!$this->readsOwnState($transition, $properties)) {
+            throw new UnsupportedException('Unsupported transition: it may read only private, protected or readonly properties of $this that hold no objects.');
+        }
+
+        $isFetch = static fn (Node $node): bool => $node instanceof Node\Expr\PropertyFetch;
         $finder = new NodeFinder();
-        $variables = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\Variable && $node->name !== 'this');
-        $calls = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\CallLike && !$node instanceof Node\Expr\FuncCall);
-        $old = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\FuncCall && $node->name instanceof Name && $node->name->toLowerString() === 'phpverify\\old');
-        $fetches = $finder->find([$invariant], static fn (Node $node): bool => $node instanceof Node\Expr\PropertyFetch || $node instanceof Node\Expr\NullsafePropertyFetch);
+        $previous = $finder->find($this->oldReads($transition), $isFetch);
+        $resulting = array_filter($finder->find([$transition], $isFetch), static fn (Node $fetch): bool => !in_array($fetch, $previous, true));
+        if ($previous === [] || $resulting === []) {
+            throw new UnsupportedException('Unsupported transition: it must relate \PHPVerify\old() of a property to the resulting state of a property.');
+        }
+    }
+
+    /**
+     * Lists the calls of `old()` in a contract expression.
+     *
+     * @param Node\Expr $expression Contract expression.
+     * @return list<Node> Calls reading the entry state.
+     */
+    private function oldReads(Node\Expr $expression): array
+    {
+        return (new NodeFinder())->find([$expression], static fn (Node $node): bool => $node instanceof Node\Expr\FuncCall && $node->name instanceof Name && $node->name->toLowerString() === 'phpverify\\old');
+    }
+
+    /**
+     * Tells whether an expression reads only `$this` and only properties no outside code changes and that hold no
+     * objects. Constants of an enum case such a property holds may be read.
+     *
+     * @param Node\Expr $expression Contract expression.
+     * @param array<string, PropertyModelData> $properties Properties of the class.
+     * @return bool False when it reads other variables or properties, or calls user code.
+     */
+    private function readsOwnState(Node\Expr $expression, array $properties): bool
+    {
+        $finder = new NodeFinder();
+        $variables = $finder->find([$expression], static fn (Node $node): bool => $node instanceof Node\Expr\Variable && $node->name !== 'this');
+        $calls = $finder->find([$expression], static fn (Node $node): bool => $node instanceof Node\Expr\CallLike && !$node instanceof Node\Expr\FuncCall);
+        $fetches = $finder->find([$expression], static fn (Node $node): bool => $node instanceof Node\Expr\PropertyFetch || $node instanceof Node\Expr\NullsafePropertyFetch);
         $own = static fn (Node $fetch): ?PropertyModelData => $fetch instanceof Node\Expr\PropertyFetch && $fetch->var instanceof Node\Expr\Variable && $fetch->var->name === 'this' && $fetch->name instanceof Node\Identifier
             ? $properties[$fetch->name->toString()] ?? null
             : null;
@@ -380,9 +431,8 @@ class ClassRegistry implements ClassModelsInterface
 
             return $property === null || $property->externallyMutable || ObjectType::of($property->type) !== null;
         });
-        if ($variables !== [] || $calls !== [] || $old !== [] || $unsupported !== []) {
-            throw new UnsupportedException('Unsupported invariant: it may read only private, protected or readonly properties of $this that hold no objects.');
-        }
+
+        return $variables === [] && $calls === [] && $unsupported === [];
     }
 
     /**
@@ -500,11 +550,54 @@ class ClassRegistry implements ClassModelsInterface
      */
     public function implemented(Stmt\ClassMethod $method): array
     {
+        $abstract = array_map(static fn (Stmt\Interface_ $interface): ?Stmt\ClassMethod => $interface->getMethod($method->name->toString()), $this->interfacesOf($method));
+
+        return array_values(array_filter($abstract));
+    }
+
+    /**
+     * Tells whether the class of a method declares transitions, whether or not its objects can be modelled.
+     *
+     * @param Stmt\ClassMethod $method Method declaration.
+     * @return bool True when they restrict the class's methods.
+     */
+    public function declaresTransitions(Stmt\ClassMethod $method): bool
+    {
+        $class = $this->classDeclaring($method);
+
+        return $class !== null && $this->declarations[$class] !== null && $this->contracts?->hasTransitions($this->declarations[$class]) === true;
+    }
+
+    /**
+     * Requires every transition declared for a method to be one its class declares, since those of an enum, whose cases
+     * have no changing state, or of an implemented interface would not be checked.
+     *
+     * @param Stmt\ClassMethod $method Method of a class or enum.
+     * @throws UnsupportedException When its enum or an interface it implements declares transitions.
+     */
+    public function assertTransitionsChecked(Stmt\ClassMethod $method): void
+    {
+        $unchecked = array_filter([$this->enums->declarationOf($method), ...$this->interfacesOf($method)], fn (?Stmt\ClassLike $declaration): bool => $declaration !== null && $this->contracts?->hasTransitions($declaration) === true);
+        if ($unchecked !== []) {
+            throw new UnsupportedException('Unsupported transition on ' . (current($unchecked)->namespacedName?->toString() ?? 'an interface') . ': declare it on the final class whose objects it restricts.');
+        }
+    }
+
+    /**
+     * Lists the interfaces declared in the source that the class or enum of a method implements, directly or through
+     * the interfaces they extend.
+     *
+     * @param Stmt\ClassMethod $method Method of a class or enum.
+     * @return list<Stmt\Interface_> Distinct interfaces.
+     * @throws UnsupportedException When an interface is declared more than once, so that its contracts are not certain.
+     */
+    private function interfacesOf(Stmt\ClassMethod $method): array
+    {
         $class = $this->classDeclaring($method);
         $declaration = $class === null ? $this->enums->declarationOf($method) : $this->declarations[$class];
         $pending = array_map(static fn (Name $name): string => $name->toLowerString(), $declaration->implements ?? []);
         $seen = [];
-        $methods = [];
+        $interfaces = [];
         while ($pending !== []) {
             $key = array_pop($pending);
             if (isset($seen[$key]) || !array_key_exists($key, $this->interfaces)) {
@@ -512,12 +605,11 @@ class ClassRegistry implements ClassModelsInterface
             }
             $interface = $this->interfaces[$key] ?? throw new UnsupportedException("Unsupported implementation: interface {$key} is declared more than once.");
             $seen[$key] = true;
-            $abstract = $interface->getMethod($method->name->toString());
-            $methods = $abstract === null ? $methods : [...$methods, $abstract];
+            $interfaces[] = $interface;
             $pending = [...$pending, ...array_map(static fn (Name $name): string => $name->toLowerString(), $interface->extends)];
         }
 
-        return $methods;
+        return $interfaces;
     }
 
     /**

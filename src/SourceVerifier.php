@@ -138,7 +138,7 @@ readonly class SourceVerifier
     private function verifyNodes(array $nodes): VerificationScope
     {
         $scope = $this->functions->scope($nodes);
-        $annotated = $this->annotated($nodes);
+        $annotated = $this->annotated($nodes, $scope);
         $pending = $this->calleesFirst($annotated, $scope);
         while ($pending !== []) {
             foreach ($pending as $function) {
@@ -181,7 +181,7 @@ readonly class SourceVerifier
                     ->inClass(($classes[spl_object_id($function)] ?? null)?->namespacedName?->toString()),
                 isset($nested[spl_object_id($function)]),
             ),
-            $this->annotated($nodes),
+            $this->annotated($nodes, $scope),
         );
     }
 
@@ -242,16 +242,17 @@ readonly class SourceVerifier
     }
 
     /**
-     * Lists the functions and methods declaring contracts.
+     * Lists the functions and methods declaring contracts, and those without one that may break a transition of their class.
      *
      * @param list<Node> $nodes Name-resolved top-level nodes.
+     * @param VerificationScope $scope Scope resolving the classes of methods.
      * @return list<Stmt\Function_|Stmt\ClassMethod> Distinct declarations in source order.
      */
-    private function annotated(array $nodes): array
+    private function annotated(array $nodes, VerificationScope $scope): array
     {
         $declarations = (new NodeFinder())->find(
             $nodes,
-            fn (Node $node): bool => ($node instanceof Stmt\Function_ || $node instanceof Stmt\ClassMethod) && $this->functions->hasContract($node),
+            fn (Node $node): bool => ($node instanceof Stmt\Function_ || $node instanceof Stmt\ClassMethod) && ($this->functions->hasContract($node) || $this->functions->escapesTransitions($node, $scope)),
         );
 
         return array_values(array_column(array_map(static fn (Node $node): array => [spl_object_id($node), $node], $declarations), 1, 0));

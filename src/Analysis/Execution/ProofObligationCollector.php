@@ -17,6 +17,9 @@ final class ProofObligationCollector
     /** @var array<string, list<string>> */
     private array $conditions = [];
 
+    /** @var array<string, array<string, list<string>>> */
+    private array $subjects = [];
+
     /**
      * @param SymbolicSizeBudget $size Budget charged for every recorded condition.
      */
@@ -27,11 +30,15 @@ final class ProofObligationCollector
      *
      * @param ObligationEnum $obligation Violated property.
      * @param string $path SMT path condition reaching the violation.
+     * @param string|null $subject What the condition concerns, to name it when it is violated.
      */
-    public function add(ObligationEnum $obligation, string $path): void
+    public function add(ObligationEnum $obligation, string $path, ?string $subject = null): void
     {
         $this->size->reserve($path);
         $this->conditions[$obligation->name][] = $path;
+        if ($subject !== null) {
+            $this->subjects[$obligation->name][$subject][] = $path;
+        }
     }
 
     /**
@@ -119,5 +126,16 @@ final class ProofObligationCollector
     public function conditions(ObligationEnum $obligation): array
     {
         return $this->conditions[$obligation->name] ?? [];
+    }
+
+    /**
+     * Groups the violating path conditions of a property by the subject they were recorded with.
+     *
+     * @param ObligationEnum $obligation Property to look up.
+     * @return array<string, list<string>> SMT path conditions by subject; conditions without one are left out.
+     */
+    public function subjects(ObligationEnum $obligation): array
+    {
+        return $this->subjects[$obligation->name] ?? [];
     }
 }

@@ -41,6 +41,35 @@ class PropertyWriteScanner
     }
 
     /**
+     * Tells whether a constructor may change properties of objects other than the one it creates, whose own properties
+     * it may assign.
+     *
+     * @param Stmt\ClassMethod $constructor Constructor declaration.
+     * @return bool True when some node may write a property other than by assigning a property of `$this`.
+     */
+    public function writesOthers(Stmt\ClassMethod $constructor): bool
+    {
+        return (new NodeFinder())->findFirst($constructor->stmts ?? [], fn (Node $node): bool => $this->isWrite($node) && !$this->assignsOwn($node)) !== null;
+    }
+
+    /**
+     * Tells whether a node assigns a value to a property of `$this` or to an element of one.
+     *
+     * @param Node $node Writing node.
+     * @return bool True for assignments, compound assignments and increments, but not for references.
+     */
+    private function assignsOwn(Node $node): bool
+    {
+        $assigns = $node instanceof Expr\Assign || $node instanceof Expr\AssignOp || $node instanceof Expr\PreInc || $node instanceof Expr\PostInc || $node instanceof Expr\PreDec || $node instanceof Expr\PostDec;
+        $target = $assigns ? $node->var : null;
+        while ($target instanceof Expr\ArrayDimFetch) {
+            $target = $target->var;
+        }
+
+        return $target instanceof Expr\PropertyFetch && $target->var instanceof Expr\Variable && $target->var->name === 'this';
+    }
+
+    /**
      * Tells whether one node may change a property.
      *
      * Override to recognise further writing constructs.
