@@ -67,7 +67,7 @@ class ScopeClassTrust implements ClassTrustInterface
         $defaulted = array_filter($class->properties, static fn (PropertyModelData $property): bool => $property->default !== null && $property->refinements === []);
 
         return match (true) {
-            $this->scope->walksObjects() => 'code of the analysed source may change its properties through array_walk(), mb_convert_variables() or an ArrayObject',
+            $this->scope->walksObjects() => 'code of the analysed source may change its properties through array_walk(), mb_convert_variables() or an ArrayObject' . ($this->scope->walkLocation() === null ? '' : ", first at {$this->scope->walkLocation()}"),
             $unverified !== [] => 'method ' . $unverified[0]->name->toString() . ' may write properties and is not verified',
             $constructor === null && $class->invariants !== [] => 'it has no constructor establishing its invariant',
             $constructor === null => count($defaulted) === count($class->properties) ? null : 'it has no constructor initializing every property',

@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Help and version of the standalone command: `phpverify help [<command>]`, `--help` and `-h`, also after a command, and `--version` and `-V`. Help shows the options, examples and exit statuses. Both need no configuration, sources or Z3.
+- Mistyped commands and options are named with the correct form. With `--format=json`, the standalone command reports invalid arguments as the JSON document too.
+- A quick start, a table of exit statuses, Composer scripts and guidance for useful contracts in the [README](README.md#quick-start).
+- Results that are unknown because objects of a class are not assumed well-formed say why, and name the file and line of code that may change any object.
+- An unqualified call of a PHP function in a namespace suggests the leading backslash.
+- Text reports end with a line counting the declarations by outcome, or the generated tests and files, and the problems.
+
+### Changed
+
+- `generate-tests` and `generate-tests --check` exit with 2 instead of 0 when Z3 cannot be started and there are no generated tests yet, so that a broken setup never passes. They write nothing then.
+- When Z3 cannot be started, the commands report this once, with the executable tried and how to set it, instead of an unknown result for each declaration. The JSON report then lists the problem and no results.
+
+### Fixed
+
+- The installation instructions work without a GitHub token: they use the repository type `git`, which does not use the GitHub API.
+
 ## [0.11.0] - 2026-12-28
 
 Eleventh experimental release: application state. Classes declare which changes of state are permitted, contracts may call queries, loops keep class invariants, and generated tests reach object states through real calls and compare the state after a call. It contains the corrections of 0.10.3 and breaking changes for extensions; each entry under Changed states its migration where one is needed. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.

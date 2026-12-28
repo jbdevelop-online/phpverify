@@ -47,7 +47,8 @@ final class RunnerTest extends TestCase
         self::assertSame([
             0,
             "src/Money.php:5 Shop\\Money::__construct [verified] All postconditions hold within the supported model.\n"
-            . "src/deep/wallet.php:4 Shop\\worth [verified] All postconditions hold within the supported model.\n",
+            . "src/deep/wallet.php:4 Shop\\worth [verified] All postconditions hold within the supported model.\n"
+            . "Declarations: 2 (2 verified, 0 disproved, 0 unknown). Problems: 0.\n",
             '',
         ], $this->execute(['src']));
     }
@@ -126,7 +127,7 @@ final class RunnerTest extends TestCase
     {
         $this->files(['build/verify.json' => '{"paths": ["../src"]}', 'src/wrong.php' => self::WRONG]);
 
-        self::assertSame("build/../src/wrong.php:2 wrong [disproved] Postcondition violated.\n", preg_replace('/^  .*\n/m', '', $this->execute([], configuration: 'build/verify.json')[1]));
+        self::assertSame("build/../src/wrong.php:2 wrong [disproved] Postcondition violated.\nDeclarations: 1 (0 verified, 1 disproved, 0 unknown). Problems: 0.\n", preg_replace('/^  .*\n/m', '', $this->execute([], configuration: 'build/verify.json')[1]));
         self::assertSame(1, $this->execute([], configuration: "{$this->directory}/build/verify.json")[0]);
     }
 
@@ -165,6 +166,7 @@ final class RunnerTest extends TestCase
         self::assertSame(2, $exit);
         self::assertStringContainsString('Shop\Money::__construct [verified]', $output);
         self::assertStringContainsString("wrong [disproved] Postcondition violated.\n  ", $output);
+        self::assertStringEndsWith("\nDeclarations: 2 (1 verified, 1 disproved, 0 unknown). Problems: 2.\n", $output);
         self::assertMatchesRegularExpression('~^Unknown path: missing\nsrc/broken\.php: Syntax error.* on line 2\n$~', $errors);
     }
 
@@ -208,7 +210,34 @@ final class RunnerTest extends TestCase
     {
         $this->files(['odd.php' => self::UNSUPPORTED]);
 
-        self::assertMatchesRegularExpression('/^odd\.php:2 odd \[unknown\] .+ \(line 6\)\n$/', $this->execute(['odd.php'])[1]);
+        self::assertMatchesRegularExpression('/^odd\.php:2 odd \[unknown\] .+ \(line 6\)\nDeclarations: /', $this->execute(['odd.php'])[1]);
+    }
+
+    public function testLostClassTrustNamesItsCause(): void
+    {
+        $reader = "<?php\nnamespace Shop;\nuse PHPVerify\\Ensures;\nfinal class Purse {\n    private int \$n;\n    #[Ensures('\$this->n === 0')]\n    public function __construct() { \$this->n = 0; }\n    #[Ensures('\$result === \$this->n')]\n    public function n(): int { return \$this->n; }\n}\n";
+        $this->files(['src/Purse.php' => $reader, 'src/plain.php' => '<?php function plain(): void {}', 'src/zero/Dispatch.php' => "<?php\nnamespace Shop;\n\nfunction dispatch(callable \$f, object \$o): mixed\n{\n    return \$f(\$o);\n}\n"]);
+
+        self::assertSame(0, $this->execute(['src/Purse.php', 'src/plain.php'])[0]);
+        [$exit, $output] = $this->execute(['src']);
+        self::assertSame(2, $exit);
+        self::assertMatchesRegularExpression('~Shop\\\\Purse::n \[unknown\] Cannot establish operation safety\. Objects of Shop\\\\Purse are not assumed well-formed: .+, first at src/zero/Dispatch\.php:6\.\n~', $output);
+    }
+
+    #[DataProvider('untrustedClasses')]
+    public function testUntrustedClassIsExplained(string $constructor, string $reason): void
+    {
+        $this->files(['a.php' => "<?php\nuse PHPVerify\\{Ensures, Requires};\nfinal class Purse {\n    private int \$n;\n    {$constructor}\n    #[Ensures('\$result === \$this->n')]\n    public function n(): int { return \$this->n; }\n}\n"]);
+
+        self::assertStringContainsString("Purse::n [unknown] Cannot establish operation safety. Objects of Purse are not assumed well-formed: {$reason}.\n", $this->execute(['a.php'])[1]);
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function untrustedClasses(): iterable
+    {
+        yield 'constructor without a contract' => ['public function __construct() { $this->n = 0; }', 'its constructor has no contract'];
+        yield 'no constructor' => ['', 'it has no constructor initializing every property'];
+        yield 'constructor that is wrong' => ['#[Ensures(\'$this->n === 1\')] public function __construct() { $this->n = 0; }', 'its constructor is disproved'];
     }
 
     public function testInternalFailureIsReportedAsUnknown(): void

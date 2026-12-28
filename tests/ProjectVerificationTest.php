@@ -117,6 +117,10 @@ final class ProjectVerificationTest extends TestCase
         yield 'unqualified call may fall back to a global function' => [
             ['a' => self::TWICE, 'b' => '<?php namespace Lib; ' . self::CALL_TWICE], 'Lib\ten', $unknown, 'Import it with use function',
         ];
+        yield 'unqualified call of a PHP function' => [
+            ['a' => '<?php namespace Lib; #[\PHPVerify\Requires(\'$x > 0\')] #[\PHPVerify\Ensures(\'$result >= 0\')] function half(int $x): int { return intdiv(10, $x); }'],
+            'Lib\half', $unknown, 'To call the PHP function, write \intdiv().',
+        ];
         yield 'unqualified call within one file' => [['a' => self::TWICE . self::CALL_TWICE], 'Lib\ten', $verified];
 
         $caller = '<?php namespace App; use function Lib\twice; ' . self::CALL_TWICE;

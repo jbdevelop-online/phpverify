@@ -769,9 +769,14 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
      */
     private static function importHint(Expr $call): string
     {
-        return $call instanceof Expr\FuncCall && $call->name instanceof Node\Name && $call->name->isUnqualified() && !$call->name->isFullyQualified()
-            ? ' Import it with use function or write its fully qualified name if another file declares it.'
-            : '';
+        if (!$call instanceof Expr\FuncCall || !$call->name instanceof Node\Name || !$call->name->isUnqualified() || $call->name->isFullyQualified()) {
+            return '';
+        }
+
+        $name = $call->name->toString();
+        $native = function_exists($name) && (new \ReflectionFunction($name))->isInternal() ? " To call the PHP function, write \\{$name}()." : '';
+
+        return "{$native} Import it with use function or write its fully qualified name if another file declares it.";
     }
 
     /**

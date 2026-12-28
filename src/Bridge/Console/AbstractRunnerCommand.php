@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Bridge\Console;
 
 use PHPVerify\Runner\Data\RunRequestData;
+use PHPVerify\Runner\Enum\RunOptionEnum;
 use PHPVerify\VerificationStatus;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Exception\ExceptionInterface;
@@ -31,9 +32,9 @@ abstract class AbstractRunnerCommand extends Command
     {
         $this
             ->addArgument('paths', InputArgument::IS_ARRAY, 'Files and directories to verify instead of the configured ones')
-            ->addOption('config', null, InputOption::VALUE_REQUIRED, 'Configuration file; phpverify.json is used when it exists')
-            ->addOption('exclude', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Path or pattern to leave out')
-            ->addOption('format', null, InputOption::VALUE_REQUIRED, 'Report format: text or json', 'text');
+            ->addOption('config', null, InputOption::VALUE_REQUIRED, RunOptionEnum::Config->description())
+            ->addOption('exclude', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, RunOptionEnum::Exclude->description())
+            ->addOption('format', null, InputOption::VALUE_REQUIRED, RunOptionEnum::Format->description(), 'text');
     }
 
     /**

@@ -84,7 +84,9 @@ readonly class SourceVerifier
         $outcomes = [];
         foreach ($files as $file) {
             try {
-                $parsed[] = $this->parse($file->source);
+                $nodes = $this->parse($file->source);
+                array_map(static fn (Node $node) => $node->setAttribute(VerificationScope::PATH_ATTRIBUTE, $file->path), $nodes);
+                $parsed[] = $nodes;
                 $outcomes[] = [$file->path, array_key_last($parsed), null];
             } catch (Error $error) {
                 $outcomes[] = [$file->path, null, $error->getMessage()];

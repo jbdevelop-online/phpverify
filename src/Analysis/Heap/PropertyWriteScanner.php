@@ -61,7 +61,18 @@ class PropertyWriteScanner
      */
     public function walksObjects(array $nodes): bool
     {
-        return (new NodeFinder())->findFirst($nodes, $this->walks(...)) !== null;
+        return $this->firstWalk($nodes) !== null;
+    }
+
+    /**
+     * Finds the first node for which walksObjects() holds.
+     *
+     * @param list<Node> $nodes Statements or expressions to inspect, including their descendants.
+     * @return Node|null Node that may change any object, or null.
+     */
+    public function firstWalk(array $nodes): ?Node
+    {
+        return (new NodeFinder())->findFirst($nodes, $this->walks(...));
     }
 
     /**

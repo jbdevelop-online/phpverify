@@ -13,7 +13,6 @@ use PHPVerify\Runner\Data\RunRequestData;
 use PHPVerify\Runner\Enum\ReportFormat;
 use PHPVerify\Runner\Exception\ConfigurationException;
 use PHPVerify\Runner\Output\ReportOutputInterface;
-use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use Throwable;
 
@@ -24,17 +23,22 @@ final readonly class VerificationRunner
 {
     private SourceVerifier $verifier;
 
+    private ?SolverEnvironment $solver;
+
     /**
      * @param SourceVerifier|null $verifier Source verifier; null uses the Z3 executable named by `PHPVERIFY_Z3`, or `z3`.
      * @param ConfigurationLoader $configurations Reads the configuration.
      * @param SourceFinder $sources Finds the source files.
+     * @param SolverEnvironment|null $solver Z3 executable that $verifier uses, to report when it cannot start; null when it uses another solver.
      */
     public function __construct(
         ?SourceVerifier $verifier = null,
         private ConfigurationLoader $configurations = new ConfigurationLoader(),
         private SourceFinder $sources = new SourceFinder(),
+        ?SolverEnvironment $solver = null,
     ) {
-        $this->verifier = $verifier ?? new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'));
+        $this->solver = $verifier === null ? $solver ?? new SolverEnvironment() : $solver;
+        $this->verifier = $verifier ?? new SourceVerifier($this->solver->solver());
     }
 
     /**
@@ -92,6 +96,10 @@ final readonly class VerificationRunner
         $problems = [...$selection->problems, ...array_map(static fn (VerifiedFileData $file): ProblemData => new ProblemData((string) $file->error, $file->path), $unparsed)];
         if (array_filter($project->files, static fn (VerifiedFileData $file): bool => $file->declarations !== []) === []) {
             $problems[] = new ProblemData('No annotated functions or methods found.');
+        }
+        $unsolved = $this->solver?->problem($project);
+        if ($unsolved !== null) {
+            return new ProjectRunData(null, [...$problems, $unsolved]);
         }
 
         return new ProjectRunData($project, $problems);
