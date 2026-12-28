@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-28
+
+Corrective release for the trust in classes. It adds no functionality. All releases from 0.6.0 to 0.10.1 could report a result as verified although it relies on an invariant, refinement or initialized property that analysed code can break. After upgrading, verify again; results that relied on such a class are now unknown, which can change the exit status of a run.
+
+### Changed
+
+- `PropertyWriteScanner` has `walksObjects()` and `VerificationScope` `walksObjects()`; `VerificationScope` takes whether the source may change properties of any object last, optional. `ArrayWrapperScanner` is new. Migration: code that creates a `VerificationScope` itself, instead of with `FunctionVerifier::scope()`, passes it, or classes stay trusted; a subclass of `PropertyWriteScanner` that already has a method of that name must rename it.
+
+### Fixed
+
+- A class was trusted although a method without a contract could change its properties through a reference: by returning or yielding a property by reference, iterating over an object or into elements by reference, or destructuring a property by reference. Results relying on such a class are now unknown. Since the scan does not know what a variable holds, any iteration by reference counts. Migration: give such methods a verified contract or iterate by value.
+- A class was trusted although code inside or outside it, or code calling a function by a computed name, could write its private properties with `array_walk()` or `array_walk_recursive()`. While analysed code may walk an object, no class is trusted and results relying on one are unknown. Since the scan has no types, any `array_walk()` counts, also of an array, and any call of a computed function name with at least two arguments whose first is not a literal. Migration: use `foreach` instead of `array_walk()`, and exclude files with such calls from the run or call a named function.
+- A class was trusted although analysed code could write its private properties through an `ArrayObject`, `ArrayIterator` or `RecursiveArrayIterator` holding one of its objects. While analysed code may put an object into one, extends one or names one in a string or with `::class`, no class is trusted. A literal array, an `(array)` cast and a property of `$this` declared as `array` are known not to be objects. Migration: declare the iterated property as `array`, cast the argument with `(array)`, or use `yield from`.
+
 ## [0.10.1] - 2026-12-26
 
 Corrective release for generated tests and counterexamples. It adds no functionality. After upgrading, run `generate-tests` again: tests that relied on the defects below are no longer generated.
@@ -359,7 +373,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/jbumaniss/phpverify/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/jbumaniss/phpverify/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/jbumaniss/phpverify/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/jbumaniss/phpverify/compare/v0.8.0...v0.9.0
