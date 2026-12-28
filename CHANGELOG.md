@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Help and version of the standalone command: `phpverify help [<command>]`, `--help` and `-h`, also after a command, and `--version` and `-V`. Help shows the options, examples and exit statuses. Both need no configuration, sources or Z3.
 - Mistyped commands and options are named with the correct form. With `--format=json`, the standalone command reports invalid arguments as the JSON document too.
+- A quick start, a table of exit statuses, Composer scripts and guidance for useful contracts in the [README](README.md#quick-start).
 - Results that are unknown because objects of a class are not assumed well-formed say why, and name the file and line of code that may change any object.
 - An unqualified call of a PHP function in a namespace suggests the leading backslash.
 - Text reports end with a line counting the declarations by outcome, or the generated tests and files, and the problems.
@@ -17,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - `generate-tests` and `generate-tests --check` exit with 2 instead of 0 when Z3 cannot be started and there are no generated tests yet, so that a broken setup never passes. They write nothing then.
-- When Z3 cannot be started, the commands report this once, with the executable tried and how to set it, instead of an unknown result for each declaration.
+- When Z3 cannot be started, the commands report this once, with the executable tried and how to set it, instead of an unknown result for each declaration. The JSON report then lists the problem and no results.
 
 ### Fixed
 

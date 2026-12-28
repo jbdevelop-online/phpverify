@@ -31,6 +31,98 @@ This needs the `git` executable but no GitHub account or token. With the reposit
 
 Before 1.0, `^0.11` accepts patch releases of 0.11 only; a new minor release must be required explicitly.
 
+## Quick start
+
+1. Install the package as above, and Z3: `brew install z3`, `apt install z3` or a [release](https://github.com/Z3Prover/z3/releases).
+2. State what one small function does. Save this as `src/Pricing/discounted.php`:
+
+   ```php
+   <?php
+
+   declare(strict_types=1);
+
+   namespace App\Pricing;
+
+   use PHPVerify\Ensures;
+   use PHPVerify\Requires;
+
+   #[Requires('$price >= 0 && $discount >= 0')]
+   #[Ensures('$result === ($discount >= $price ? 0 : $price - $discount)')]
+   function discounted(int $price, int $discount): int
+   {
+       return \max(0, $price - $discount);
+   }
+   ```
+
+3. Name the directories with contracts, and the place of generated tests, in `phpverify.json`:
+
+   ```json
+   {
+       "paths": ["src/Pricing"],
+       "tests": {"path": "tests/Contract", "namespace": "Tests\\Contract"}
+   }
+   ```
+
+4. Verify:
+
+   ```sh
+   vendor/bin/phpverify verify
+   ```
+
+   ```text
+   src/Pricing/discounted.php:10 App\Pricing\discounted [verified] All postconditions hold within the supported model.
+   Declarations: 1 (1 verified, 0 disproved, 0 unknown). Problems: 0.
+   ```
+
+   Replace `max` by `min` to see a contract disproved with a counterexample.
+
+5. Generate PHPUnit tests that run the real code, and commit them. Composer must load the function and the tests: list the file under `autoload.files`, and `"Tests\\": "tests/"` under `autoload-dev.psr-4`.
+
+   ```sh
+   vendor/bin/phpverify generate-tests
+   vendor/bin/phpunit tests/Contract
+   ```
+
+### Exit statuses
+
+| Status | `verify` | `generate-tests` | `generate-tests --check` |
+| --- | --- | --- | --- |
+| 0 | Every selected contract is verified. | Every test file is as generated, or retained. | Every test file is confirmed to be current. |
+| 1 | A contract is disproved, and nothing is unknown. | A file is edited, not generated, undecided or obsolete. | As before, or a file is missing, outdated or retained. |
+| 2 | Something is unknown, a problem occurred, or nothing annotated was found. | A problem made the run incomplete. | A problem made the run incomplete. |
+
+Invalid arguments, an invalid configuration and a Z3 that cannot be started always give 2. `generate-tests` does not fail for a declaration that is not verified; `verify` does.
+
+### Composer scripts
+
+PHPVerify needs no continuous integration. To run everything with one command, add scripts to `composer.json`:
+
+```json
+{
+    "scripts": {
+        "contracts": "phpverify verify",
+        "contracts:tests": "phpverify generate-tests --check",
+        "check": ["@contracts", "@contracts:tests", "phpunit"]
+    }
+}
+```
+
+`composer check` stops at the first step that fails: a contract that is not verified, a generated test that is not current, or a failing test. Each step can also be run alone.
+
+### Adopting contracts step by step
+
+Start with one directory of small decisions, such as prices, limits and permissions, and add others as they gain contracts. Code without contracts is not reported. A run over chosen paths is faster, but contracts and classes it does not select are unknown to it, so use the configured paths for the final result. Methods of a class are verified on the assumption that only analysed code changes its private properties: review code outside the selection that uses `array_walk()`, `ArrayObject`, callables in variables or bound closures on such objects.
+
+### Writing useful contracts
+
+- **State the exact result** where you can, as `$result === ...`. A bound such as `$result >= 0` is satisfied by many wrong implementations and determines no generated test.
+- **Do not restate types** or properties that hold for every implementation. `#[Ensures('true')]` is verified and says nothing.
+- **Do not narrow `#[Requires]` only to obtain `verified`.** Every caller must establish it. If an input can occur, describe what happens for it.
+- **State what holds after an exception** with `#[Throws(..., ensures: '...')]`, including what stays unchanged.
+- **Write the contract from the requirement**, not from the code. A contract copied from the implementation repeats its mistakes.
+- **Review changes of contracts and exclusions like code.** A weaker postcondition, a stronger precondition or a new `exclude` can turn a failure into a success.
+- **A declaration without generated tests** often has a contract that leaves its result open; the report gives the reason.
+
 ## Contracts
 
 ```php
@@ -73,7 +165,7 @@ Named files are read whatever their extension; directories are searched for `.ph
 
 Paths given on the command line replace the configured ones; `--exclude` adds to the configured exclusions. Unknown keys are errors. The solver is chosen by the `PHPVERIFY_Z3` environment variable only.
 
-**Reports.** The text report writes one line per annotated declaration (`file:line name [status] message`), with the line of an unsupported statement where one is known, and problems to the error output. `--format=json` writes one document, also when the run fails:
+**Reports.** The text report writes one line per annotated declaration (`file:line name [status] message`), with the line of an unsupported statement where one is known, problems to the error output, and a last line with the numbers of each. `--format=json` writes one document, also when the run fails or, for the standalone command, the arguments are invalid:
 
 | Field | Contents |
 | --- | --- |
@@ -83,7 +175,7 @@ Paths given on the command line replace the configured ones; `--exclude` adds to
 | `results` | For each declaration: `file`, `line`, `declaration` (`Class::method` or function), `class`, `name`, `status`, `message`, `causeLine` and `counterexample`. |
 | `problems` | `file` (or `null`) and `message` of whatever could not be read, parsed or configured. |
 
-Exit status: 0 when every selected contract is verified; 1 when at least one is disproved; 2 when anything is unknown, a problem occurred or nothing annotated was found. An excluded, unreadable or unparsable file never counts as verified: declarations that need it become unknown.
+See [Exit statuses](#exit-statuses). An excluded, unreadable or unparsable file never counts as verified: declarations that need it become unknown.
 
 ### Several files
 
@@ -148,7 +240,7 @@ A value is compared only where the solver shows that the *contracts* of the call
 - Tests are not removed only because their outcomes were not established this time: the declaration is no longer verified, or the solver did not decide a query or reached a limit. If nothing else differs, the file is kept and reported as retained. If the update would also change something else, it is reported as undecided and kept until `--overwrite` names it. Retained tests are those of an earlier run and may no longer match the contracts, so `--check` does not accept them as current; running them shows whether the code still agrees.
 - `--check` writes nothing and reports what is missing, outdated, undecided, edited, retained or obsolete.
 
-Exit status: 0 when all files are as generated, or retained by a run that generates; 1 when some are not, or when `--check` finds a retained file, which it cannot confirm to be current; 2 when a file cannot be read, parsed or written, or the configuration is invalid. A declaration that is not verified gets no tests, which is reported but does not change the exit status; use `verify` to enforce verification. Output is reproducible for the same source and solver. A query the solver does not decide within two seconds is skipped, so another Z3 version or a much slower machine can select other inputs; existing tests are then retained, and `--check` fails until a run decides them. PHPUnit 10 or later must be installed by the project, and the tested code must be autoloadable.
+See [Exit statuses](#exit-statuses). `--check` cannot confirm a retained file to be current. A declaration that is not verified gets no tests, which is reported but does not change the exit status; use `verify` to enforce verification. Output is reproducible for the same source and solver. A query the solver does not decide within two seconds is skipped, so another Z3 version or a much slower machine can select other inputs; existing tests are then retained, and `--check` fails until a run decides them. PHPUnit 10 or later must be installed by the project, and the tested code must be autoloadable.
 
 ### Laravel
 
