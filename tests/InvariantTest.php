@@ -308,6 +308,28 @@ final class InvariantTest extends TestCase
         self::assertSame(VerificationStatus::Unknown, $this->resultOf($source, 'ordered')->status);
     }
 
+    public function testLoopsKeepNoInvariantOfAnUntrustedClass(): void
+    {
+        $source = self::RANGE . <<<'PHP'
+
+            #[\PHPVerify\Requires('$n >= 0')]
+            #[\PHPVerify\Ensures('$result->low <= $result->high')]
+            function run(int $n): Range
+            {
+                $r = new Range(1, 2);
+                $i = 0;
+                /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+                while ($i < $n) { $r->reset(0, $i); $i++; }
+                return $r;
+            }
+            PHP;
+        $trusted = $this->resultOf($source, 'run');
+        $untrusted = $this->resultOf($source . ' function tamper(Range $r): void { array_walk($r, "settype", "string"); }', 'run');
+
+        self::assertSame(VerificationStatus::Verified, $trusted->status, $trusted->message);
+        self::assertSame(VerificationStatus::Unknown, $untrusted->status, $untrusted->message);
+    }
+
     /**
      * A method without a contract that changes properties out of the scanner's syntactic sight leaves the class
      * untrusted, so its invariant is not assumed of supplied objects.
