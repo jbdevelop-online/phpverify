@@ -19,7 +19,6 @@ use PHPVerify\Runner\Enum\ReportFormat;
 use PHPVerify\Runner\Enum\TestFileStateEnum;
 use PHPVerify\Runner\Exception\ConfigurationException;
 use PHPVerify\Runner\Output\ReportOutputInterface;
-use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use Throwable;
 
@@ -51,10 +50,10 @@ final readonly class GenerationRunner
         private TestClassRenderer $renderer = new TestClassRenderer(),
         private TestFileStore $store = new TestFileStore(),
     ) {
-        $binary = getenv('PHPVERIFY_Z3') ?: 'z3';
-        $verifier ??= new SourceVerifier(new Z3Solver($binary));
-        $this->verification = new VerificationRunner($verifier, $configurations, $sources);
-        $this->planner = $planner ?? TestPlanner::create($verifier, new Z3Solver($binary, self::SOLVER_TIMEOUT));
+        $solver = new SolverEnvironment();
+        $used = $verifier ?? new SourceVerifier($solver->solver());
+        $this->verification = new VerificationRunner($used, $configurations, $sources, $verifier === null ? $solver : null);
+        $this->planner = $planner ?? TestPlanner::create($used, $solver->solver(self::SOLVER_TIMEOUT));
     }
 
     /**

@@ -12,6 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Mistyped commands and options are named with the correct form. With `--format=json`, the standalone command reports invalid arguments as the JSON document too.
 - Text reports end with a line counting the declarations by outcome, or the generated tests and files, and the problems.
 
+### Changed
+
+- `generate-tests` and `generate-tests --check` exit with 2 instead of 0 when Z3 cannot be started and there are no generated tests yet, so that a broken setup never passes. They write nothing then.
+- When Z3 cannot be started, the commands report this once, with the executable tried and how to set it, instead of an unknown result for each declaration.
+
 ### Fixed
 
 - The installation instructions work without a GitHub token: they use the repository type `git`, which does not use the GitHub API.

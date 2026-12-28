@@ -121,6 +121,37 @@ final class StandaloneApplicationTest extends TestCase
         self::assertSame('', $this->execute(['verify', '--chek', '--', '--format=json'])[1]);
     }
 
+    /** @param list<string> $arguments */
+    #[DataProvider('runs')]
+    public function testMissingSolverIsReportedOnceAndNothingIsWritten(array $arguments): void
+    {
+        $project = "{$this->directory}/project";
+        mkdir($project);
+        file_put_contents("{$project}/phpverify.json", '{"paths": ["a.php"], "tests": {"path": "tests", "namespace": "Tests"}}');
+        file_put_contents("{$project}/a.php", "<?php\n#[PHPVerify\\Ensures('\$result === 1')]\nfunction one(): int { return 1; }\n#[PHPVerify\\Ensures('\$result === 2')]\nfunction two(): int { return 2; }\n");
+        try {
+            [$exit, $output, $errors] = $this->execute($arguments, 'project');
+
+            self::assertSame([2, ''], [$exit, $output]);
+            self::assertStringStartsWith('Cannot start the Z3 executable "/nonexistent/z3"', $errors);
+            self::assertStringContainsString('PHPVERIFY_Z3', $errors);
+            self::assertSame(1, substr_count($errors, "\n"));
+            self::assertSame(['.', '..', 'a.php', 'phpverify.json'], scandir($project));
+        } finally {
+            unlink("{$project}/a.php");
+            unlink("{$project}/phpverify.json");
+            rmdir($project);
+        }
+    }
+
+    /** @return iterable<string, array{list<string>}> */
+    public static function runs(): iterable
+    {
+        yield 'verify' => [['verify']];
+        yield 'generate-tests' => [['generate-tests']];
+        yield 'generate-tests --check' => [['generate-tests', '--check']];
+    }
+
     public function testMissingCommandNeverPasses(): void
     {
         [$exit, $output, $errors] = $this->execute([]);

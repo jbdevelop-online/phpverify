@@ -12,6 +12,9 @@ use RuntimeException;
  */
 readonly class Z3Solver implements Solver
 {
+    /** Exit code of a child process that could not execute the command. */
+    private const int NOT_STARTED = 127;
+
     /**
      * @param string $binary Z3 executable name or path.
      * @param int $timeoutSeconds Per-query timeout within the bounds of minimumTimeout() and maximumTimeout().
@@ -56,6 +59,23 @@ readonly class Z3Solver implements Solver
     protected function command(): array
     {
         return [$this->binary, '-in', '-smt2', '-T:' . ($this->timeoutSeconds + 1)];
+    }
+
+    /**
+     * Tells whether the executable can be started.
+     *
+     * @return bool False when it does not exist or cannot be executed.
+     */
+    public function starts(): bool
+    {
+        try {
+            $this->run('');
+        } catch (SolverStartException) {
+            return false;
+        } catch (RuntimeException) {
+        }
+
+        return true;
     }
 
     /** @inheritDoc */
@@ -188,11 +208,11 @@ readonly class Z3Solver implements Solver
     private function execute(mixed $input, mixed $output, mixed $error): string
     {
         $process = @proc_open($this->command(), [$input, $output, $error], $pipes);
-        if (!is_resource($process)) {
-            throw new RuntimeException('Cannot start Z3.');
+        $exitCode = is_resource($process) ? proc_close($process) : self::NOT_STARTED;
+        if ($exitCode === self::NOT_STARTED) {
+            throw new SolverStartException('Cannot start Z3.');
         }
 
-        $exitCode = proc_close($process);
         $stdout = $this->contents($output);
         $stderr = $this->contents($error);
         if ($exitCode !== 0 || $stderr !== '') {
