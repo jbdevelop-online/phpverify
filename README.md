@@ -4,7 +4,7 @@ Experimental, framework-independent verification of PHP functions against explic
 
 ## Release status
 
-The current release line is **0.11**, an experimental release of the symbolic verification engine that adds the verification of application state: permitted transitions of objects, queries in contracts, class invariants kept through loops, and generated tests that reach object states and compare the state after a call. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+The current release line is **0.12**, an experimental release of the symbolic verification engine that makes it easier to start and to use: a quick start, help and version of the command, corrections for mistyped arguments, one clear message for a Z3 that is missing or fails a trivial query, and reasons for results that are unknown because of code elsewhere. What can be verified is the same as in 0.11. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 
@@ -24,12 +24,12 @@ The package is not yet published on Packagist. Install a tagged release from its
 
 ```sh
 composer config repositories.phpverify git https://github.com/jbumaniss/phpverify.git
-composer require --dev jbumaniss/phpverify:^0.11
+composer require --dev jbumaniss/phpverify:^0.12
 ```
 
 This needs the `git` executable but no GitHub account or token. With the repository type `vcs` instead of `git`, Composer reads every tag and branch through the GitHub API, whose limit for anonymous requests one installation can exhaust; use it only with a [GitHub token](https://getcomposer.org/doc/articles/authentication-for-private-packages.md#github-oauth) configured in Composer.
 
-Before 1.0, `^0.11` accepts patch releases of 0.11 only; a new minor release must be required explicitly.
+Before 1.0, `^0.12` accepts patch releases of 0.12 only; a new minor release must be required explicitly.
 
 ## Quick start
 
@@ -779,7 +779,8 @@ Provisional milestones, not release commitments. Actual versions follow the chan
 | 0.8.0 | Advanced control flow: `switch`, `match`, ternaries, `throw` expressions, effects in conditional operands and loose comparison |
 | 0.9.0 | Project-wide verification, shared runner, default parameters, Laravel and Symfony integrations |
 | 0.10.0 | Enums and automated test generation |
-| 0.11.0 | Application state and UI model verification (current) |
+| 0.11.0 | Application state and UI model verification |
+| 0.12.0 | Onboarding, command help and diagnostics (current) |
 | 1.0.0 | Stable, independently validated public API |
 
 ## License
