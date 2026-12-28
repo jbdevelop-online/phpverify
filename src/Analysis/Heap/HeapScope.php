@@ -43,6 +43,9 @@ final class HeapScope
     /** @var array<string, true> */
     private array $relied = [];
 
+    /** @var array<string, true> */
+    private array $distrusted = [];
+
     /** @var array<string, string> */
     private array $symbols = [];
 
@@ -84,6 +87,7 @@ final class HeapScope
         $this->trust = $trust;
         $this->frame = null;
         $this->relied = [];
+        $this->distrusted = [];
         $this->symbols = [];
         $this->touched = [];
         $this->facts = [];
@@ -296,6 +300,16 @@ final class HeapScope
     }
 
     /**
+     * Lists the classes whose guarantees the analysis could have used but did not assume, since they are not trusted.
+     *
+     * @return list<string> Lower-case fully qualified class names.
+     */
+    public function distrusted(): array
+    {
+        return array_keys($this->distrusted);
+    }
+
+    /**
      * Introduces a fresh solver constant.
      *
      * @param string $label Readable part of the name; characters other than letters, digits, dots and underscores become dots.
@@ -376,6 +390,8 @@ final class HeapScope
     {
         $this->touch($class);
         if ($this->trust === null || !$this->trust->trusts($class)) {
+            $this->distrusted[$class->key] = true;
+
             return false;
         }
         $this->relied[$class->key] = true;
@@ -432,6 +448,10 @@ final class HeapScope
         $class = $type->model();
         $this->touch($class);
         if ($this->trust === null || !$this->trust->trusts($class)) {
+            if ($class->guarded() !== []) {
+                $this->distrusted[$class->key] = true;
+            }
+
             return SmtBuilder::true();
         }
         $this->relied[$class->key] = true;

@@ -14,6 +14,9 @@ use PHPVerify\VerificationStatus;
  */
 final class VerificationScope
 {
+    /** Attribute of top-level nodes naming the file they come from. */
+    public const string PATH_ATTRIBUTE = 'sourcePath';
+
     /** @var array<int, VerificationResult> */
     private array $results = [];
 
@@ -32,8 +35,19 @@ final class VerificationScope
      * @param DeclarationRegistry $declarations Declarations calls are resolved against.
      * @param ClassRegistry $classes Classes whose objects the source's functions may use.
      * @param bool $walksObjects Whether some code of the source may change properties of any object through array_walk(), mb_convert_variables() or an ArrayObject.
+     * @param string|null $walkLocation Where the first such code is, for messages.
      */
-    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([]), private readonly bool $walksObjects = false) {}
+    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([]), private readonly bool $walksObjects = false, private readonly ?string $walkLocation = null) {}
+
+    /**
+     * Tells where the first code is that may change properties of any object.
+     *
+     * @return string|null File and line, or null when there is none or its place is not known.
+     */
+    public function walkLocation(): ?string
+    {
+        return $this->walkLocation;
+    }
 
     /**
      * Tells whether some code of the source, wherever it is, may change properties of any object through array_walk(), mb_convert_variables() or an ArrayObject.

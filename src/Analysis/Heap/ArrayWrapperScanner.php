@@ -32,9 +32,20 @@ class ArrayWrapperScanner
      */
     public function wrapsObjects(array $nodes): bool
     {
+        return $this->firstWrap($nodes) !== null;
+    }
+
+    /**
+     * Finds the first node for which wrapsObjects() holds.
+     *
+     * @param list<Node> $nodes Name-resolved statements or expressions to inspect, including their descendants.
+     * @return Node|null Node that may wrap an object, or null.
+     */
+    public function firstWrap(array $nodes): ?Node
+    {
         $arrays = $this->arrayProperties($nodes);
 
-        return (new NodeFinder())->findFirst($nodes, fn (Node $node): bool => $this->wraps($node, $arrays)) !== null;
+        return (new NodeFinder())->findFirst($nodes, fn (Node $node): bool => $this->wraps($node, $arrays));
     }
 
     /**

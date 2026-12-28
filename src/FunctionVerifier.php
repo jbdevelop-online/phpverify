@@ -209,7 +209,29 @@ readonly class FunctionVerifier
      */
     public function scope(array $nodes): VerificationScope
     {
-        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes), (new PropertyWriteScanner())->walksObjects($nodes) || (new ArrayWrapperScanner())->wrapsObjects($nodes));
+        $location = $this->walkLocation($nodes);
+
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes), $location !== null, $location);
+    }
+
+    /**
+     * Finds the first code that may change properties of any object.
+     *
+     * @param list<Node> $nodes Name-resolved top-level nodes of the analysed source, of one file or several.
+     * @return string|null File and line, or null when there is no such code.
+     */
+    private function walkLocation(array $nodes): ?string
+    {
+        foreach ($nodes as $node) {
+            $cause = (new PropertyWriteScanner())->firstWalk([$node]) ?? (new ArrayWrapperScanner())->firstWrap([$node]);
+            if ($cause !== null) {
+                $path = $node->getAttribute(VerificationScope::PATH_ATTRIBUTE);
+
+                return $path === null ? "line {$cause->getStartLine()}" : "{$path}:{$cause->getStartLine()}";
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -297,11 +319,11 @@ readonly class FunctionVerifier
         $violation = $this->obligations->firstViolation($exploration->symbols, $exploration->precondition, $exploration->obligations);
 
         if ($violation !== null) {
-            return [$this->violationResult($function, $violation), $exploration->refinable];
+            return [$this->violationResult($function, $violation, $scope), $exploration->refinable];
         }
 
         $postconditions = SmtBuilder::or($this->violations($exploration->returns), $this->violations($exploration->throws));
-        $outcome = $this->outcome($function, $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $postconditions)), $exploration->abstractions);
+        $outcome = $this->outcome($function, $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $postconditions)), $exploration->abstractions, $scope);
         $scope?->rely($function, array_merge(...array_map(static fn (HeapScope $heaps): array => $heaps->relied(), $this->heapScopes())));
 
         return [$outcome, $exploration->refinable];
@@ -349,7 +371,7 @@ readonly class FunctionVerifier
         $this->describeReachable(array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $signature->parameters)));
         $contracts = $this->contracts->read($function);
         $this->restrictFrame($contracts, $signature, $entry);
-        $precondition = $this->precondition($signature, $contracts, $entry);
+        $precondition = $this->precondition($signature, $contracts, $entry, $scope);
         $loops = $this->loopResolver();
         $execution = $this->engine->analyse($probe->stmts, $signature->parameters, $type, $calls, $loops, $entry, $this->throwables($scope));
         $nothing = new ExpressionData(SortEnum::Bool, SmtBuilder::true());
@@ -397,7 +419,7 @@ readonly class FunctionVerifier
             $scope?->classes()->assertTransitionsChecked($function);
         }
         $this->restrictFrame($contracts, $signature, $entry);
-        $precondition = $this->precondition($signature, $contracts, $entry);
+        $precondition = $this->precondition($signature, $contracts, $entry, $scope);
         $abstracts = $this->implementedContracts($function, $scope);
         $compatibility = $this->compatibility($signatures);
         $this->assertEntryCompatible($compatibility, $abstracts, $signature, $contracts, $entry);
@@ -548,7 +570,7 @@ readonly class FunctionVerifier
         $distrusted = array_values(array_filter($scope->reliance($function), static fn (string $key): bool => !$trust->trusts($scope->classes()->model($key))));
         $revoked = array_values(array_filter($scope->dependencies($function), static fn (Stmt\Function_|Stmt\ClassMethod $callee): bool => $scope->result($callee)?->status !== VerificationStatus::Verified));
         $reason = match (true) {
-            $distrusted !== [] => 'Relies on objects of ' . $scope->classes()->model($distrusted[0])->name . ' being well-formed, which its verified methods do not establish.',
+            $distrusted !== [] => 'Relies on objects of ' . $scope->classes()->model($distrusted[0])->name . ' being well-formed, which its verified methods do not establish' . ($trust instanceof ScopeClassTrust ? ": {$trust->distrust($scope->classes()->model($distrusted[0]))}" : '') . '.',
             $revoked !== [] => 'Relies on the contract of ' . ($scope->result($revoked[0])?->name ?? $revoked[0]->name->toString()) . ', which is no longer verified.',
             default => null,
         };
@@ -949,12 +971,13 @@ readonly class FunctionVerifier
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Verified function.
      * @param ObligationViolationData $violation Unestablished obligation.
+     * @param VerificationScope|null $scope Source declarations, or null.
      * @return VerificationResult Unknown result with the solver's counterexample.
      */
-    private function violationResult(Stmt\Function_|Stmt\ClassMethod $function, ObligationViolationData $violation): VerificationResult
+    private function violationResult(Stmt\Function_|Stmt\ClassMethod $function, ObligationViolationData $violation, ?VerificationScope $scope): VerificationResult
     {
         $subject = $violation->subject === null ? '' : ": {$violation->subject}";
-        $message = "Cannot establish {$violation->obligation->description()}{$subject}. " . $violation->result->diagnostic;
+        $message = rtrim("Cannot establish {$violation->obligation->description()}{$subject}. {$violation->result->diagnostic}") . $this->distrustHint($scope);
 
         return $this->result($function, VerificationStatus::Unknown, $message, $violation->result->model);
     }
@@ -965,16 +988,17 @@ readonly class FunctionVerifier
      * @param SignatureData $signature Symbolic signature.
      * @param ContractsData $contracts Function contracts.
      * @param HeapData|null $entry Entry heap the preconditions read, or null where no object state is modelled.
+     * @param VerificationScope|null $scope Source declarations, or null.
      * @return string SMT precondition.
      * @throws UnsupportedException When the precondition may be undefined, is unsatisfiable or is undecided.
      */
-    private function precondition(SignatureData $signature, ContractsData $contracts, ?HeapData $entry): string
+    private function precondition(SignatureData $signature, ContractsData $contracts, ?HeapData $entry, ?VerificationScope $scope): string
     {
         $domain = SmtBuilder::and($this->domain($signature, $entry), $signature->refinement($signature->parameters));
         $requires = $this->contractCompiler->heaps()->within($entry, fn (): ExpressionData => $this->clauses($contracts->requires, $signature->parameters));
         $domain = SmtBuilder::and($domain, $this->heapFacts());
         $symbols = [...$signature->symbols, ...$this->heapSymbols()];
-        $this->assertDefined($symbols, $domain, $requires);
+        $this->assertDefined($symbols, $domain, $requires, $scope);
         $precondition = SmtBuilder::and($domain, $requires->term);
         $feasibility = $this->solver->check($symbols, $precondition);
 
@@ -1089,13 +1113,14 @@ readonly class FunctionVerifier
      * @param array<string, string> $symbols Solver constants of the signature and entry heap.
      * @param string $domain Condition on typed inputs and the entry heap.
      * @param ExpressionData $requires Conjunction of the preconditions.
+     * @param VerificationScope|null $scope Source declarations, or null.
      * @throws UnsupportedException When some typed input may make a precondition undefined.
      */
-    private function assertDefined(array $symbols, string $domain, ExpressionData $requires): void
+    private function assertDefined(array $symbols, string $domain, ExpressionData $requires, ?VerificationScope $scope): void
     {
         $undefined = $requires->isSafe() ? null : $this->solver->check($symbols, SmtBuilder::and($domain, SmtBuilder::not($requires->safe)));
         if ($undefined !== null && $undefined->status !== SolverStatus::Unsatisfiable) {
-            throw new UnsupportedException('Cannot establish ' . ObligationEnum::ContractDefinedness->description() . '. ' . $undefined->diagnostic);
+            throw new UnsupportedException(rtrim('Cannot establish ' . ObligationEnum::ContractDefinedness->description() . ". {$undefined->diagnostic}") . $this->distrustHint($scope));
         }
     }
 
@@ -1231,17 +1256,43 @@ readonly class FunctionVerifier
      * @param Stmt\Function_|Stmt\ClassMethod $function Verified function.
      * @param SolverResult $check Solver outcome for the violation condition.
      * @param list<string> $abstractions Descriptions of the abstractions used; empty when the body was modelled exactly.
+     * @param VerificationScope|null $scope Source declarations, or null.
      * @return VerificationResult Verified, disproved or unknown result.
      */
-    private function outcome(Stmt\Function_|Stmt\ClassMethod $function, SolverResult $check, array $abstractions): VerificationResult
+    private function outcome(Stmt\Function_|Stmt\ClassMethod $function, SolverResult $check, array $abstractions, ?VerificationScope $scope): VerificationResult
     {
         return match ($check->status) {
             SolverStatus::Unsatisfiable => $this->result($function, VerificationStatus::Verified, 'All postconditions hold within the supported model.'),
             SolverStatus::Satisfiable => $abstractions !== []
-                ? $this->result($function, VerificationStatus::Unknown, 'Postconditions do not follow from ' . implode(' and ', $abstractions) . '.', $check->model)
+                ? $this->result($function, VerificationStatus::Unknown, 'Postconditions do not follow from ' . implode(' and ', $abstractions) . '.' . $this->distrustHint($scope), $check->model)
                 : $this->result($function, VerificationStatus::Disproved, 'Postcondition violated.', $check->model),
             SolverStatus::Unknown => $this->result($function, VerificationStatus::Unknown, 'Solver could not decide. ' . $check->diagnostic),
         };
+    }
+
+    /**
+     * Explains which guarantees of classes the analysis did not assume, since a result may be unknown for lack of them.
+     *
+     * @param VerificationScope|null $scope Source declarations, or null.
+     * @return string Sentences preceded by a space, or an empty string when no guarantee was missing.
+     */
+    private function distrustHint(?VerificationScope $scope): string
+    {
+        $trust = $scope === null ? null : $this->classTrust($scope);
+        if (!$trust instanceof ScopeClassTrust) {
+            return '';
+        }
+
+        $reasons = [];
+        foreach (array_unique(array_merge(...array_map(static fn (HeapScope $heaps): array => $heaps->distrusted(), $this->heapScopes()))) as $key) {
+            $class = $scope->classes()->model($key);
+            $reason = $trust->distrust($class);
+            if ($reason !== null) {
+                $reasons[$reason][] = $class->name;
+            }
+        }
+
+        return implode('', array_map(static fn (string $reason, array $classes): string => ' Objects of ' . implode(', ', $classes) . " are not assumed well-formed: {$reason}.", array_keys($reasons), $reasons));
     }
 
     /**
