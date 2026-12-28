@@ -54,6 +54,7 @@ final class AnalysisLimitsTest extends TestCase
         yield 'long postcondition at many returns' => ["#[\\PHPVerify\\Ensures('{$long}')] function subject(int \$x): int { {$returns} return 0; }"];
         yield 'long path condition' => ["{$ensures} function subject(int \$x): void { " . str_repeat("if (\$x > 0 && ({$long})) { \$y = 1; } ", 9) . '}'];
         yield 'safety conditions along one path' => ["{$ensures} function subject(int \$x): void { " . str_repeat('$y = intdiv(1000, $x * $x + 1); ', 900) . '}'];
+        yield 'long transition at many returns' => ["#[\\PHPVerify\\Transition('\$this->n === \\PHPVerify\\old(\$this->n) || " . implode(' || ', array_map(static fn (int $value): string => "\$this->n !== {$value}", range(0, 40))) . "')] final class Counter { private int \$n; {$ensures} public function __construct() { \$this->n = 0; } {$ensures} public function subject(int \$x): int { {$returns} return 0; } }"];
         yield 'object state doubling with every call' => ["final class Log { public int \$n = 0; } #[\\PHPVerify\\Modifies('\$log->n')] {$ensures} function write(Log \$log): void { \$log->n = 1; } "
             . "#[\\PHPVerify\\Modifies('\$log->n')] {$ensures} function subject(Log \$log): void { " . str_repeat('write($log); ', 40) . '}'];
         yield 'long exceptional postcondition of many exceptions' => [self::exceptions($long)];
@@ -142,6 +143,7 @@ final class AnalysisLimitsTest extends TestCase
         $text = str_repeat('a', 400);
 
         yield 'values' => ["{$ensures} function subject(): void { \$a = '{$text}'; \$b = '{$text}'; }"];
+        yield 'transitions' => ["#[\\PHPVerify\\Transition('" . implode(' && ', array_fill(0, 12, '$this->n === \PHPVerify\old($this->n)')) . "')] final class Counter { private int \$n; {$ensures} public function __construct() { \$this->n = 0; } {$ensures} public function subject(): void { } }"];
         yield 'paths' => ["{$ensures} function subject(int \$x): void { " . str_repeat('if ($x > 1) { $y = 1; } ', 6) . '}'];
         yield 'postconditions' => ["#[\\PHPVerify\\Ensures('\$x === \$x && " . implode(' && ', array_fill(0, 60, '$x === $x')) . "')] function subject(int \$x): void { }"];
     }

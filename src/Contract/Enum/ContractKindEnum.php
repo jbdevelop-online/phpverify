@@ -14,4 +14,5 @@ enum ContractKindEnum
     case Modifies;
     case Invariant;
     case Throws;
+    case Transition;
 }

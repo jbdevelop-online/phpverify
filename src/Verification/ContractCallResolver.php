@@ -103,6 +103,23 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         return $checker === null ? SmtBuilder::true() : SmtBuilder::and(...array_map(static fn (ExpressionData $value): string => $checker->holds($value, $heap, $path), $values));
     }
 
+    /**
+     * Builds what a verified instance method establishes about the change of its receiver where the call ends: that the
+     * transitions of its class permit it. Those of other objects the call received are not established, since the callee
+     * may have changed them by several calls.
+     *
+     * @param array<string, ExpressionData> $scope Callee parameters, and `this` for instance methods.
+     * @param HeapData $after Object state after the call, whose entry state is the one at the call.
+     * @param string $path Path condition.
+     * @return string Boolean SMT term; true without a receiver or an invariant checker.
+     */
+    private function transitionOf(array $scope, HeapData $after, string $path): string
+    {
+        $receiver = $scope['this'] ?? null;
+
+        return $receiver === null || $this->invariants === null ? SmtBuilder::true() : SmtBuilder::and(...array_values($this->invariants->transitions($receiver, $after, $path)));
+    }
+
     /** @inheritDoc */
     public function instantiateIn(Expr $call, array $arguments, SymbolicStateData $state): CallInstanceData
     {
@@ -140,7 +157,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
         return new CallInstanceData(
             SmtBuilder::and($present, $signature->refinement($scope), $requires->safe, $requires->term),
             $result,
-            SmtBuilder::and($changed, $this->heaps->valueFacts($result, $after, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term, $this->invariantsOf([...$passed, $result], $after, $state->path)),
+            SmtBuilder::and($changed, $this->heaps->valueFacts($result, $after, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term, $this->invariantsOf([...$passed, $result], $after, $state->path), $this->transitionOf($bound, $after, $state->path)),
             $this->exceptions($contracts->throws, $bound, $frame, $before, $state),
             $after->withEntry($state->heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
@@ -150,7 +167,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
 
     /**
      * Lists the ways a call on object state may throw: each may have changed the declared targets, and the objects
-     * the call received satisfy their class invariants. An object whose constructor throws is not among them.
+     * the call received satisfy their class invariants and its receiver the transitions. An object whose constructor throws is not among them.
      *
      * @param list<ThrowsClauseData> $throws Throws declarations of the callee.
      * @param array<string, ExpressionData> $scope Callee parameters, and `this` for instance methods.
@@ -168,7 +185,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface
 
             return new CallExceptionData(
                 $outcome->exception,
-                SmtBuilder::and($changed, $ensures->safe, $ensures->term, $this->invariantsOf(array_values($scope), $after, $state->path)),
+                SmtBuilder::and($changed, $ensures->safe, $ensures->term, $this->invariantsOf(array_values($scope), $after, $state->path), $this->transitionOf($scope, $after, $state->path)),
                 $after->withEntry($state->heap ?? throw new \LogicException('No heap.')),
             );
         }, $this->outcomes($throws));

@@ -678,8 +678,9 @@ final class SideEffectEvaluator
     }
 
     /**
-     * Requires a property an invariant reads to be written through `$this`, so that only a method running on an object
-     * can break its invariant, which that method re-establishes before returning or calling out.
+     * Requires a property an invariant or transition reads to be written through `$this`, so that only a method running on an object
+     * can break them: that method re-establishes the invariant before returning or calling out, and is itself held to
+     * the transitions.
      *
      * @param ExpressionData $receiver Receiver of the write.
      * @param PropertyModelData $property Written property.
@@ -691,7 +692,7 @@ final class SideEffectEvaluator
         $class = ObjectType::of($receiver->sort)?->model();
         $self = $target->var instanceof Expr\Variable && $target->var->name === 'this';
         if ($class !== null && $class->constrains($property->name) && !$self) {
-            throw new UnsupportedException("Unsupported write to {$property->slot()}: a property an invariant reads can only be written through \$this.");
+            throw new UnsupportedException("Unsupported write to {$property->slot()}: a property an invariant or transition reads can only be written through \$this.");
         }
     }
 

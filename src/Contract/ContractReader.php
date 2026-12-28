@@ -19,6 +19,7 @@ use PHPVerify\Invariant;
 use PHPVerify\Modifies;
 use PHPVerify\Requires;
 use PHPVerify\Throws;
+use PHPVerify\Transition;
 
 /**
  * Reads contract attributes from a function and parses their expressions.
@@ -52,10 +53,14 @@ class ContractReader
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @return ContractsData Contract expressions in declaration order.
-     * @throws UnsupportedException When an attribute is malformed or no postcondition exists.
+     * @throws UnsupportedException When an attribute is malformed, a transition is declared or no postcondition exists.
      */
     public function read(Stmt\Function_|Stmt\ClassMethod $function): ContractsData
     {
+        if ($this->attributesOf($function, ContractKindEnum::Transition) !== []) {
+            throw new UnsupportedException('Unsupported transition: declare it on the class.');
+        }
+
         return $this->contracts(
             $this->expressionsOf($function, ContractKindEnum::Requires),
             $this->expressionsOf($function, ContractKindEnum::Ensures),
@@ -67,12 +72,12 @@ class ContractReader
     /**
      * Lists the expressions of one contract kind in declaration order.
      *
-     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $function Declaration.
      * @param ContractKindEnum $kind Contract kind to collect.
      * @return list<string> Contract expressions in PHP syntax.
      * @throws UnsupportedException When a matching attribute has no single literal string.
      */
-    private function expressionsOf(Stmt\Function_|Stmt\ClassMethod|Stmt\Class_ $function, ContractKindEnum $kind): array
+    private function expressionsOf(Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $function, ContractKindEnum $kind): array
     {
         return array_map($this->expressionOf(...), $this->attributesOf($function, $kind));
     }
@@ -80,11 +85,11 @@ class ContractReader
     /**
      * Lists the attributes of one contract kind in declaration order.
      *
-     * @param Stmt\Function_|Stmt\ClassMethod|Stmt\Class_ $declaration Declaration.
+     * @param Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $declaration Declaration.
      * @param ContractKindEnum $kind Contract kind to collect.
      * @return list<Node\Attribute> Matching attributes.
      */
-    private function attributesOf(Stmt\Function_|Stmt\ClassMethod|Stmt\Class_ $declaration, ContractKindEnum $kind): array
+    private function attributesOf(Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $declaration, ContractKindEnum $kind): array
     {
         return array_values(array_filter($this->attributes($declaration), fn (Node\Attribute $attribute): bool => $this->kindOf($attribute) === $kind));
     }
@@ -126,6 +131,31 @@ class ContractReader
     }
 
     /**
+     * Tells whether a class, interface, trait or enum declares transitions, supported there or not.
+     *
+     * @param Stmt\ClassLike $class Declaration.
+     * @return bool True when a transition attribute is present.
+     */
+    public function hasTransitions(Stmt\ClassLike $class): bool
+    {
+        return $this->attributesOf($class, ContractKindEnum::Transition) !== [];
+    }
+
+    /**
+     * Reads and parses the transitions a class declares.
+     *
+     * @param Stmt\Class_ $class Class declaration.
+     * @return array<string, Expr> Transition expressions over `$this` and its entry state, by their text.
+     * @throws UnsupportedException When a transition is not one literal expression.
+     */
+    public function transitions(Stmt\Class_ $class): array
+    {
+        $expressions = $this->expressionsOf($class, ContractKindEnum::Transition);
+
+        return array_combine($expressions, array_map($this->parse(...), $expressions));
+    }
+
+    /**
      * Parses one contract expression.
      *
      * @param string $expression Contract expression in PHP syntax.
@@ -160,6 +190,7 @@ class ContractReader
             strtolower(Modifies::class) => ContractKindEnum::Modifies,
             strtolower(Invariant::class) => ContractKindEnum::Invariant,
             strtolower(Throws::class) => ContractKindEnum::Throws,
+            strtolower(Transition::class) => ContractKindEnum::Transition,
         ];
     }
 
@@ -207,10 +238,10 @@ class ContractReader
     /**
      * Lists all attributes of the function across attribute groups.
      *
-     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $function Declaration.
      * @return list<Node\Attribute> Attributes in source order.
      */
-    private function attributes(Stmt\Function_|Stmt\ClassMethod|Stmt\Class_ $function): array
+    private function attributes(Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $function): array
     {
         return array_merge(...array_map(static fn (Node\AttributeGroup $group): array => $group->attrs, $function->attrGroups));
     }
