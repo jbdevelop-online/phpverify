@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-28
+
+Corrective release for the trust in classes. It adds no functionality. All releases from 0.6.0 to 0.10.2 could report a result as verified although it relies on an invariant, refinement or initialized property that analysed code can break in the ways below. After upgrading, verify again; results that relied on such a class are now unknown, which can change the exit status of a run.
+
 ### Fixed
 
 - Classes were trusted, and results relying on their invariants verified, although analysed code could write private properties by passing an object to `mb_convert_variables()`, by name or through a computed function name. While analysed code may do so, no class is trusted and results relying on one are unknown. Migration: convert the strings themselves, or exclude files with such calls from the run.
@@ -378,7 +382,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.10.3...HEAD
+[0.10.3]: https://github.com/jbumaniss/phpverify/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/jbumaniss/phpverify/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/jbumaniss/phpverify/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/jbumaniss/phpverify/compare/v0.9.0...v0.10.0
