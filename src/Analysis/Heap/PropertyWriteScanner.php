@@ -10,8 +10,8 @@ use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 
 /**
- * Finds code that may write, unset or take a reference to an object property, so that a class's writers can be
- * identified before trusting its objects.
+ * Finds code that may write, unset or take or hand out a reference to an object property, so that a class's writers can
+ * be identified before trusting its objects.
  *
  * The scan is syntactic and conservative: any property passed to a call may be passed by reference, closures may
  * be bound to the class, and code run by eval, include or require may write anything the method could.
@@ -26,7 +26,7 @@ class PropertyWriteScanner
      */
     public function writes(Stmt\ClassMethod|Stmt\Function_ $function): bool
     {
-        return (new NodeFinder())->findFirst($function->stmts ?? [], $this->isWrite(...)) !== null;
+        return $this->writesIn([$function]);
     }
 
     /**
@@ -41,25 +41,125 @@ class PropertyWriteScanner
     }
 
     /**
+     * Tells whether code may pass the properties of an object to a callback by reference, which reaches private
+     * properties from any code, inside or outside the object's class.
+     *
+     * @param list<Node> $nodes Statements or expressions to inspect, including their descendants.
+     * @return bool True when some node may call array_walk() or array_walk_recursive() on an object.
+     */
+    public function walksObjects(array $nodes): bool
+    {
+        return (new NodeFinder())->findFirst($nodes, $this->walks(...)) !== null;
+    }
+
+    /**
      * Tells whether one node may change a property.
      *
      * Override to recognise further writing constructs.
      *
      * @param Node $node Node of the body.
-     * @return bool True for property writes, unsets, references, by-reference iteration and array elements, properties passed to calls, closures, eval, include and require.
+     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may call array_walk() on an object, closures, eval, include and require.
      */
     protected function isWrite(Node $node): bool
     {
         return match (true) {
-            $node instanceof Expr\Assign, $node instanceof Expr\AssignOp, $node instanceof Expr\AssignRef => $this->targetsProperty($node->var) || ($node instanceof Expr\AssignRef && $this->targetsProperty($node->expr)),
+            $node instanceof Expr\Assign, $node instanceof Expr\AssignOp, $node instanceof Expr\AssignRef => $this->targetsProperty($node->var) || (($node instanceof Expr\AssignRef || $this->bindsReference($node->var)) && $this->targetsProperty($node->expr)),
             $node instanceof Expr\PreInc, $node instanceof Expr\PostInc, $node instanceof Expr\PreDec, $node instanceof Expr\PostDec => $this->targetsProperty($node->var),
             $node instanceof Stmt\Unset_ => array_filter($node->vars, $this->targetsProperty(...)) !== [],
-            $node instanceof Stmt\Foreach_ => $this->targetsProperty($node->valueVar) || ($node->keyVar !== null && $this->targetsProperty($node->keyVar)) || ($node->byRef && $this->targetsProperty($node->expr)),
+            $node instanceof Stmt\Foreach_ => $this->targetsProperty($node->valueVar) || ($node->keyVar !== null && $this->targetsProperty($node->keyVar)) || $node->byRef || $this->bindsReference($node->valueVar),
+            $this->walks($node) => true,
             $node instanceof Expr\CallLike => !$node->isFirstClassCallable() && array_filter($node->getArgs(), fn (Node\Arg $argument): bool => $this->targetsProperty($argument->value)) !== [],
             $node instanceof Node\ArrayItem => $node->byRef && $this->targetsProperty($node->value),
             $node instanceof Expr\Closure, $node instanceof Expr\ArrowFunction, $node instanceof Expr\Eval_, $node instanceof Expr\Include_ => true,
+            $node instanceof Node\FunctionLike => $node->returnsByRef() && $this->exposesProperty($node),
             default => false,
         };
+    }
+
+    /**
+     * Tells whether a function returning by reference may hand out a reference to a property.
+     *
+     * @param Node\FunctionLike $function Function declared with `&`.
+     * @return bool True when it returns or yields a property or a part of one.
+     */
+    private function exposesProperty(Node\FunctionLike $function): bool
+    {
+        return (new NodeFinder())->findFirst($function->getStmts() ?? [], fn (Node $node): bool => ($node instanceof Stmt\Return_ && $this->targetsProperty($node->expr))
+            || ($node instanceof Expr\Yield_ && $this->targetsProperty($node->value))) !== null;
+    }
+
+    /**
+     * Tells whether a destructuring target takes a reference to an element of the destructured value.
+     *
+     * @param Node $target Assignment or iteration target.
+     * @return bool True for a list containing a by-reference item at any depth.
+     */
+    private function bindsReference(Node $target): bool
+    {
+        return ($target instanceof Expr\List_ || $target instanceof Expr\Array_)
+            && array_filter($target->items, fn (?Node\ArrayItem $item): bool => $item !== null && ($item->byRef || $this->bindsReference($item->value))) !== [];
+    }
+
+    /**
+     * Tells whether a node may pass the properties of an object to a callback by reference: it calls array_walk() or
+     * array_walk_recursive() or names it in a string, or calls a function whose name is computed with such arguments.
+     *
+     * @param Node $node Any node.
+     * @return bool True when the walked value may be an object.
+     */
+    private function walks(Node $node): bool
+    {
+        if ($node instanceof Node\Scalar\String_) {
+            return $this->namesWalk($node->value);
+        }
+
+        $function = $node instanceof Expr\FuncCall && $node->name instanceof Node\Name ? $node->name->getLast() : '';
+        if (!$node instanceof Expr\FuncCall || $node->isFirstClassCallable() || $this->namesWalk($function)) {
+            return $this->namesWalk($function);
+        }
+
+        $arguments = array_values($node->getArgs());
+        $uncertain = array_filter($arguments, static fn (Node\Arg $argument): bool => $argument->unpack || $argument->name !== null) !== [];
+
+        return match (strtolower($function)) {
+            '' => $this->mayDenoteWalk($node->name) && ($uncertain || $this->passesObject($arguments)),
+            'call_user_func', 'forward_static_call' => $uncertain || ($this->mayDenoteWalk($arguments[0]->value ?? null) && $this->passesObject(array_slice($arguments, 1))),
+            'call_user_func_array', 'forward_static_call_array' => $uncertain || $this->mayDenoteWalk($arguments[0]->value ?? null),
+            default => false,
+        };
+    }
+
+    /**
+     * Tells whether a name is that of a function walking arrays and objects.
+     *
+     * @param string $name Function name in any case, with or without a leading backslash.
+     * @return bool True for array_walk() and array_walk_recursive().
+     */
+    private function namesWalk(string $name): bool
+    {
+        return in_array(strtolower(ltrim($name, '\\')), ['array_walk', 'array_walk_recursive'], true);
+    }
+
+    /**
+     * Tells whether a callable may denote a function walking objects. A literal string naming one is found on its own.
+     *
+     * @param Node|null $callable Called expression, or null when none is passed.
+     * @return bool False for literal strings, closures and methods.
+     */
+    private function mayDenoteWalk(?Node $callable): bool
+    {
+        return !($callable === null || $callable instanceof Node\Scalar\String_ || $callable instanceof Expr\Closure || $callable instanceof Expr\ArrowFunction || $callable instanceof Expr\Array_);
+    }
+
+    /**
+     * Tells whether positional arguments suffice to walk an object: a value that may be one, and a callback.
+     *
+     * @param list<Node\Arg> $arguments Arguments of the call.
+     * @return bool False for fewer than two arguments and where the first is certainly no object.
+     */
+    private function passesObject(array $arguments): bool
+    {
+        return count($arguments) >= 2 && !($arguments[0]->value instanceof Node\Scalar || $arguments[0]->value instanceof Expr\Array_);
     }
 
     /**

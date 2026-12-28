@@ -1,0 +1,146 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Analysis\Heap;
+
+use PhpParser\Node;
+use PhpParser\Node\Expr;
+use PhpParser\Node\Stmt;
+use PhpParser\NodeFinder;
+
+/**
+ * Finds code that may put an object into an ArrayObject or ArrayIterator, whose elements then are the properties of the
+ * object: any code can read, write and unset them, private ones included.
+ *
+ * The scan is syntactic and conservative: only arguments that are certainly arrays are known not to be objects. Names
+ * that the analysed code receives from elsewhere are not followed.
+ */
+class ArrayWrapperScanner
+{
+    private const array WRAPPERS = ['arrayobject', 'arrayiterator', 'recursivearrayiterator'];
+
+    /** Methods replacing what an existing wrapper holds. */
+    private const array REPLACING_METHODS = ['exchangearray', '__construct', '__unserialize'];
+
+    /**
+     * Tells whether code may give any code access to all properties of an object.
+     *
+     * @param list<Node> $nodes Name-resolved statements or expressions to inspect, including their descendants.
+     * @return bool True when some node may wrap an object, extends a wrapper or names one.
+     */
+    public function wrapsObjects(array $nodes): bool
+    {
+        $arrays = $this->arrayProperties($nodes);
+
+        return (new NodeFinder())->findFirst($nodes, fn (Node $node): bool => $this->wraps($node, $arrays)) !== null;
+    }
+
+    /**
+     * Tells whether one node may wrap an object.
+     *
+     * @param Node $node Any node.
+     * @param array<int, true> $arrays Property fetches that yield arrays, by object id.
+     * @return bool True for a wrapper created or refilled with a possible object, a subclass of one and a name of one.
+     */
+    private function wraps(Node $node, array $arrays): bool
+    {
+        return match (true) {
+            $node instanceof Expr\New_ => $this->isWrapper($node->class) && ($this->wrapsElements($node->class) || $this->mayPassObject($node, $arrays)),
+            $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall => $node->name instanceof Node\Identifier
+                && in_array($node->name->toLowerString(), self::REPLACING_METHODS, true)
+                && ($node->isFirstClassCallable() || $node->name->toLowerString() === '__unserialize' || $this->mayPassObject($node, $arrays)),
+            $node instanceof Stmt\Class_ => $this->isWrapper($node->extends),
+            $node instanceof Expr\ClassConstFetch => $this->isWrapper($node->class) && !($node->name instanceof Node\Identifier && $node->name->toLowerString() !== 'class'),
+            $node instanceof Node\Scalar\String_ => in_array(strtolower(ltrim($node->value, '\\')), [...self::WRAPPERS, ...self::REPLACING_METHODS], true),
+            default => false,
+        };
+    }
+
+    /**
+     * Tells whether a class reference names a class whose elements may be the properties of an object.
+     *
+     * @param Node|null $class Class name, expression or declaration.
+     * @return bool True for ArrayObject, ArrayIterator and RecursiveArrayIterator.
+     */
+    private function isWrapper(?Node $class): bool
+    {
+        return $class instanceof Node\Name && in_array($class->toLowerString(), self::WRAPPERS, true);
+    }
+
+    /**
+     * Tells whether a wrapper wraps the objects among its elements too, as getChildren() does.
+     *
+     * @param Node $class Name of a wrapper.
+     * @return bool True for RecursiveArrayIterator.
+     */
+    private function wrapsElements(Node $class): bool
+    {
+        return $class instanceof Node\Name && $class->toLowerString() === 'recursivearrayiterator';
+    }
+
+    /**
+     * Tells whether the first argument of a call may be an object.
+     *
+     * @param Expr\CallLike $call Call that is no first-class callable.
+     * @param array<int, true> $arrays Property fetches that yield arrays, by object id.
+     * @return bool False without arguments and where the wrapped value is certainly an array.
+     */
+    private function mayPassObject(Expr\CallLike $call, array $arrays): bool
+    {
+        $argument = $call->getArgs()[0] ?? null;
+        $value = $argument?->value;
+
+        return $argument !== null && ($argument->unpack || !($value instanceof Expr\Array_ || $value instanceof Expr\Cast\Array_ || isset($arrays[spl_object_id($value)])));
+    }
+
+    /**
+     * Finds the reads of `$this->property` where every surrounding class declares the property as an array.
+     *
+     * @param list<Node> $nodes Nodes containing the classes.
+     * @return array<int, true> Property fetches by object id.
+     */
+    private function arrayProperties(array $nodes): array
+    {
+        $finder = new NodeFinder();
+        $arrays = [];
+        $others = [];
+        foreach ($finder->findInstanceOf($nodes, Stmt\ClassLike::class) as $class) {
+            $declared = $this->declaredArrays($class);
+            foreach ($finder->findInstanceOf($class->stmts, Expr\PropertyFetch::class) as $fetch) {
+                $own = $fetch->var instanceof Expr\Variable && $fetch->var->name === 'this' && $fetch->name instanceof Node\Identifier;
+                if ($own && in_array($fetch->name->toString(), $declared, true)) {
+                    $arrays[spl_object_id($fetch)] = true;
+                } else {
+                    $others[spl_object_id($fetch)] = true;
+                }
+            }
+        }
+
+        return array_diff_key($arrays, $others);
+    }
+
+    /**
+     * Lists the properties a class declares with the type array, which can never hold an object.
+     *
+     * @param Stmt\ClassLike $class Class, trait, interface or enum.
+     * @return list<string> Property names, promoted ones included.
+     */
+    private function declaredArrays(Stmt\ClassLike $class): array
+    {
+        $isArray = static fn (?Node $type): bool => $type instanceof Node\Identifier && $type->toLowerString() === 'array';
+        $names = [];
+        foreach ($class->getProperties() as $property) {
+            if ($isArray($property->type)) {
+                array_push($names, ...array_map(static fn (Node\PropertyItem $item): string => $item->name->toString(), $property->props));
+            }
+        }
+        foreach ($class->getMethod('__construct')?->params ?? [] as $parameter) {
+            if ($parameter->flags !== 0 && $isArray($parameter->type) && $parameter->var instanceof Expr\Variable && is_string($parameter->var->name)) {
+                $names[] = $parameter->var->name;
+            }
+        }
+
+        return $names;
+    }
+}

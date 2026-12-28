@@ -13,6 +13,7 @@ use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Heap\ClassTrustInterface;
 use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\FunctionVerifier;
+use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\Verification\VerificationScope;
 use PHPVerify\SourceVerifier;
@@ -31,6 +32,18 @@ final class ConstructorTest extends TestCase
             #[\PHPVerify\Requires('$amount >= 0')]
             #[\PHPVerify\Ensures('$this->amount === $amount')]
             public function __construct(public readonly int $amount) {}
+        }
+        PHP;
+
+    private const string POSITIVE = <<<'PHP'
+        #[\PHPVerify\Invariant('$this->n >= 0')]
+        final class Positive
+        {
+            #[\PHPVerify\Requires('$n >= 0')]
+            #[\PHPVerify\Ensures('true')]
+            public function __construct(private int $n) {}
+            #[\PHPVerify\Ensures('$result >= 0')]
+            public function get(): int { return $this->n; }
         }
         PHP;
 
@@ -589,6 +602,150 @@ final class ConstructorTest extends TestCase
         self::assertStringContainsString('Cannot establish operation safety.', $custom[1]->message);
     }
 
+    #[DataProvider('referenceReturningMethods')]
+    public function testClassHandingOutReferencesIsNotTrusted(string $member, bool $trusted): void
+    {
+        $source = substr(self::POSITIVE, 0, -1) . "{$member} }";
+
+        self::assertSame($trusted ? VerificationStatus::Verified : VerificationStatus::Unknown, $this->resultOf($source, 'get')->status);
+    }
+
+    /**
+     * @return iterable<string, array{string, bool}>
+     */
+    public static function referenceReturningMethods(): iterable
+    {
+        yield 'value' => ['public function run(): int { return $this->n; }', true];
+        yield 'reference' => ['public function &run(): int { return $this->n; }', false];
+        yield 'yielded reference' => ['public function &run(): iterable { yield $this->n; }', false];
+        yield 'reference to a copy' => ['public function &run(): int { $n = $this->n; return $n; }', true];
+    }
+
+    #[DataProvider('codeOutsideTheClass')]
+    public function testNoClassIsTrustedWhereCodeMayWalkObjects(string $code, bool $trusted): void
+    {
+        $result = $this->resultOf(self::POSITIVE . " function set(mixed &\$v): void { \$v = -1; } {$code}", 'get');
+
+        self::assertSame($trusted ? VerificationStatus::Verified : VerificationStatus::Unknown, $result->status, $result->message);
+    }
+
+    /**
+     * @return iterable<string, array{string, bool}>
+     */
+    public static function codeOutsideTheClass(): iterable
+    {
+        yield 'function' => ['function tamper(Positive $p): void { \array_walk($p, "set"); }', false];
+        yield 'recursive walk' => ['function tamper(Positive $p): void { \array_walk_recursive($p, "set"); }', false];
+        yield 'imported under another name' => ['use function array_walk as each; function tamper(Positive $p): void { each($p, "set"); }', false];
+        yield 'top-level code' => ['$p = new Positive(1); \array_walk($p, "set");', false];
+        yield 'method of another class' => ['class Other { public static function tamper(Positive $p): void { array_walk($p, "set"); } }', false];
+        yield 'anonymous class' => ['$o = new class { public function tamper(Positive $p): void { array_walk($p, "set"); } };', false];
+        yield 'computed name' => ['function tamper(Positive $p, string $f): void { $f($p, "set"); }', false];
+        yield 'computed name with unpacked arguments' => ['function tamper(array $a, string $f): void { $f(...$a); }', false];
+        yield 'computed name with named arguments' => ['function tamper(Positive $p, string $f): void { $f(callback: "set", array: $p); }', false];
+        yield 'first-class callable' => ['function walker(): \Closure { return \array_walk(...); }', false];
+        yield 'callable string' => ['function tamper(Positive $p): void { \array_map("\\\\ARRAY_WALK", [$p], ["set"]); }', false];
+        yield 'call_user_func' => ['function tamper(Positive $p, string $f): void { \call_user_func($f, $p, "set"); }', false];
+        yield 'call_user_func with unpacked arguments' => ['function tamper(array $a): void { \call_user_func(...$a); }', false];
+        yield 'call_user_func_array' => ['function tamper(array $a, string $f): void { \call_user_func_array($f, $a); }', false];
+        yield 'call_user_func_array with named arguments' => ['function tamper(Positive $p, string $f): void { \call_user_func_array(args: [$p, "set"], callback: $f); }', false];
+        yield 'ArrayObject' => ['function tamper(Positive $p): void { $o = new \ArrayObject($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'ArrayIterator' => ['function tamper(Positive $p): void { $o = new arrayiterator($p); unset($o["\0Positive\0n"]); }', false];
+        yield 'imported ArrayObject' => ['use ArrayObject as Bag; function tamper(Positive $p): void { $o = new Bag($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'ArrayObject with named arguments' => ['function tamper(Positive $p): void { new \ArrayObject(flags: 0, array: $p); }', false];
+        yield 'ArrayObject with unpacked arguments' => ['function tamper(array $a): void { new \ArrayObject(...$a); }', false];
+        yield 'elements of a RecursiveArrayIterator' => ['function tamper(Positive $p): void { $o = (new \RecursiveArrayIterator([$p]))->getChildren(); $o["\0Positive\0n"] = -1; }', false];
+        yield 'subclass of ArrayObject' => ['final class Bag extends \ArrayObject {} function tamper(Positive $p): void { $o = new Bag($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'anonymous subclass of ArrayIterator' => ['function tamper(Positive $p): void { $o = new class($p) extends \ArrayIterator {}; $o["\0Positive\0n"] = -1; }', false];
+        yield 'exchanged array' => ['function tamper(\ArrayObject $o, Positive $p): void { $o->exchangeArray($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'nullsafe exchanged array' => ['function tamper(?\ArrayObject $o, Positive $p): void { $o?->exchangeArray($p); }', false];
+        yield 'exchange as first-class callable' => ['function exchange(\ArrayObject $o): \Closure { return $o->exchangeArray(...); }', false];
+        yield 'exchange named by a string' => ['function tamper(\ArrayObject $o, Positive $p): void { \array_map([$o, "exchangeArray"], [$p]); }', false];
+        yield 'repeated constructor call' => ['function tamper(\ArrayObject $o, Positive $p): void { $o->__construct($p); }', false];
+        yield 'state restored into an ArrayObject' => ['function tamper(\ArrayObject $o, Positive $p): void { $o->__unserialize([0, $p, [], null]); $o["\0Positive\0n"] = -1; }', false];
+        yield 'ArrayObject with an unpacked literal' => ['function tamper(Positive $p): void { new \ArrayObject(...[$p]); }', false];
+        yield 'property sharing its name with an array parameter' => ['class Items { private iterable $items; public function __construct(array $items) { $this->items = $items; } public function all(): \Iterator { return new \ArrayIterator($this->items); } }', false];
+        yield 'class constant naming ArrayObject' => ['function tamper(Positive $p): void { $c = \ArrayObject::class; $o = new $c($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'string naming ArrayObject' => ['function tamper(Positive $p): void { $c = "\\ArrayObject"; $o = new $c($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'property of another type' => ['class Items { private iterable $items = []; public function all(): \Iterator { return new \ArrayIterator($this->items); } }', false];
+        yield 'array property of another object' => ['class Items { private array $items = []; public function all(Other $o): \Iterator { return new \ArrayIterator($o->items); } }', false];
+        yield 'property of an anonymous class' => ['class Items { private array $items = []; public function all(Positive $p): object { return new class($p) { public function __construct(private Positive $items) {} public function all(): \Iterator { return new \ArrayIterator($this->items); } }; } }', false];
+        yield 'iterator over an array property' => ['class Items { private array $items = []; public function getIterator(): \Iterator { return new \ArrayIterator($this->items); } }', true];
+        yield 'iterator over a promoted array property' => ['class Items { public function __construct(private array $items) {} public function getIterator(): \Iterator { return new \ArrayIterator($this->items); } }', true];
+        yield 'ArrayObject of an array' => ['function apply(array $a): \ArrayObject { $o = new \ArrayObject([], \ArrayObject::ARRAY_AS_PROPS); $o->exchangeArray((array) $a); return new \ArrayObject(); }', true];
+        yield 'computed name with one argument' => ['function apply(Positive $p, string $f): void { $f($p); }', true];
+        yield 'computed name with a literal first argument' => ['function apply(string $f, Positive $p): void { $f([1], $p); $f(1, $p); }', true];
+        yield 'computed name as first-class callable' => ['function apply(string $f): \Closure { return $f(...); }', true];
+        yield 'closure called at once' => ['function apply(Positive $p): void { (function ($a, $b) {})($p, 1); (fn ($a, $b) => 1)($p, 1); }', true];
+        yield 'callable of a method' => ['function apply(Positive $p): void { [$p, "get"]($p, 1); \call_user_func([$p, "get"], $p, 1); \call_user_func_array([$p, "get"], [$p]); }', true];
+        yield 'callable naming another function' => ['function apply(Positive $p): void { \call_user_func("set", $p, 1); \call_user_func_array("set", [$p]); }', true];
+        yield 'callable without arguments' => ['function apply(string $f): void { \call_user_func($f); \call_user_func($f, 1, 2); $f(); }', true];
+        yield 'other functions' => ['function apply(Positive $p): void { \var_dump($p, 1); }', true];
+    }
+
+    public function testWalkInAnotherFileLeavesClassesUntrusted(): void
+    {
+        $verifier = new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'));
+        $class = new SourceFileData('Positive.php', '<?php ' . self::POSITIVE);
+        $walk = new SourceFileData('walk.php', '<?php function tamper(Positive $p): void { array_walk($p, "settype", "string"); }');
+
+        self::assertSame(VerificationStatus::Verified, $verifier->verifyProject([$class])[0]->results[1]->status);
+        self::assertSame(VerificationStatus::Unknown, $verifier->verifyProject([$class, $walk])[0]->results[1]->status);
+    }
+
+    public function testClassNamedLikeAWrapperInANamespaceIsNone(): void
+    {
+        $class = new SourceFileData('Positive.php', '<?php ' . self::POSITIVE);
+        $other = new SourceFileData('ArrayObject.php', '<?php namespace App; class ArrayObject { public function __construct(object $o) {} } function apply(\Positive $p): object { return new ArrayObject($p); }');
+
+        self::assertSame(VerificationStatus::Verified, (new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3')))->verifyProject([$class, $other])[0]->results[1]->status);
+    }
+
+    public function testPhpWalksPrivatePropertiesFromAnyCode(): void
+    {
+        $namespace = 'PHPVerify\Tests\Walked';
+        eval("namespace {$namespace}; " . self::POSITIVE);
+        $positive = new ("{$namespace}\\Positive")(1);
+        $function = 'array_walk';
+        $function($positive, static function (mixed &$value): void { $value = -1; });
+
+        self::assertSame(-1, $positive->get());
+    }
+
+    #[DataProvider('arrayWrappers')]
+    public function testPhpWritesPrivatePropertiesThroughArrayWrappers(\Closure $wrap): void
+    {
+        $namespace = 'PHPVerify\Tests\Wrapped' . hash('crc32b', (string) $this->dataName());
+        eval("namespace {$namespace}; " . self::POSITIVE);
+        $positive = new ("{$namespace}\\Positive")(1);
+        $wrapper = $wrap($positive);
+        $wrapper["\0{$namespace}\\Positive\0n"] = -1;
+
+        self::assertSame(-1, $positive->get());
+    }
+
+    /**
+     * @return iterable<string, array{\Closure(object): \ArrayAccess<string, mixed>}>
+     */
+    public static function arrayWrappers(): iterable
+    {
+        yield 'ArrayObject' => [static fn (object $object): \ArrayAccess => new \ArrayObject($object)];
+        yield 'ArrayIterator' => [static fn (object $object): \ArrayAccess => new \ArrayIterator($object)];
+        yield 'child of a RecursiveArrayIterator' => [static fn (object $object): \ArrayAccess => (new \RecursiveArrayIterator([$object]))->getChildren()];
+        yield 'exchanged array' => [static function (object $object): \ArrayAccess {
+            $wrapper = new \ArrayObject();
+            $wrapper->exchangeArray($object);
+
+            return $wrapper;
+        }];
+        yield 'restored state' => [static function (object $object): \ArrayAccess {
+            $wrapper = new \ArrayObject();
+            $wrapper->__unserialize([0, $object, [], null]);
+
+            return $wrapper;
+        }];
+    }
+
     #[DataProvider('writingMethods')]
     public function testWriteScannerFindsPropertyWrites(string $body, bool $writes): void
     {
@@ -620,6 +777,17 @@ final class ConstructorTest extends TestCase
         yield 'include' => ['include \'state.php\';', true];
         yield 'require' => ['require_once \'state.php\';', true];
         yield 'property referenced in an array' => ['$r = [&$this->a]; $r[0] = 1;', true];
+        yield 'by-reference iteration over an object' => ['foreach ($o as &$value) {}', true];
+        yield 'iteration binding elements by reference' => ['foreach ($o as [[&$value]]) {}', true];
+        yield 'iteration by value' => ['foreach ($o as [$value]) {}', false];
+        yield 'destructuring binding elements by reference' => ['[[&$value]] = $this->items;', true];
+        yield 'destructuring a variable by reference' => ['[&$value] = $o;', false];
+        yield 'destructuring by value' => ['[$value] = $this->items;', false];
+        yield 'object passed to array_walk' => ['array_walk($o, "f");', true];
+        yield 'object passed to array_walk_recursive' => ['\ARRAY_WALK_RECURSIVE($o, "f");', true];
+        yield 'object passed to a computed function' => ['$f = "f"; $f($o, "g");', true];
+        yield 'object passed to a callable naming array_walk' => ['usort($o, "array_walk");', true];
+        yield 'scalar passed to a computed function' => ['$f = "f"; $f(1, "g");', false];
         yield 'variable referenced in an array' => ['$x = 1; $r = [&$x];', false];
     }
 

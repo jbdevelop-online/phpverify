@@ -21,9 +21,11 @@ use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
+use PHPVerify\Analysis\Heap\ArrayWrapperScanner;
 use PHPVerify\Analysis\Heap\ClassTrustInterface;
 use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
+use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
@@ -117,7 +119,7 @@ readonly class FunctionVerifier
      */
     public function scope(array $nodes): VerificationScope
     {
-        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes));
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes), (new PropertyWriteScanner())->walksObjects($nodes) || (new ArrayWrapperScanner())->wrapsObjects($nodes));
     }
 
     /**
