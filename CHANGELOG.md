@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `#[Transition('...')]` on a class states which changes one method call may make, relating `\PHPVerify\old()` of a property to its resulting state. Every instance method, private ones included, must establish it at each return and exception; constructors are exempt for the object they create. Callers may rely on the transitions of verified methods, and generated tests compare values that only a transition determines. See [Objects](README.md#objects).
+- Results name the transition that is not established, and whether a return or an exception breaks it.
 - Generated tests for objects in states that sequences of verified public method calls reach, such as an order that was filled and confirmed. The tests make the real calls first. Every call is proven to be permitted and to return, and every state is established with its aliasing; other sequences are not used. The search is bounded and claims no coverage of all states. See [Generated tests](README.md#generated-tests).
 - Generated tests compare the state after a call: the effects of `void` methods and constructors, changes beside a returned value, the state after an expected exception, and returned objects. They read it as any other code can, from public properties and verified methods without arguments that change nothing, and compare only values the contracts determine.
 - `GenerationLimitsPolicy` bounds the calls, states, argument lists and solver queries for object states, the observations after a call and the solver queries for them, and the seconds spent on one declaration.
@@ -16,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- `ObligationEnum` and `ContractKindEnum` have further cases, `ClassTransition` and `Transition`. Migration: a `match` over all cases of its own needs an arm for them.
+- `ContractReader::attributeKinds()` maps the `Transition` attribute. Migration: an override that replaces the map instead of extending the parent's must add it, or transitions are not read.
+- `InvariantChecker` has `transitions()`, `ContractReader` `transitions()` and `hasTransitions()`, `ClassRegistry` `declaresTransitions()`, `assertTransitionsChecked()` and `assertTransitionSupported()`, `FunctionVerifier` `escapesTransitions()`, `PropertyWriteScanner` `writesOthers()` and `ProofObligationCollector` `subjects()`. Migration: a subclass that already has a method of such a name must rename it. New constructor and method arguments are optional and last.
+- In a class that declares transitions, methods without a contract that may break one are reported as unknown. Migration: give them a contract. Classes without transitions are not affected.
 - `generate-tests --check` exits with 1 instead of 0 when it retains tests whose outcomes were not established, since it cannot confirm that they are current. A run without `--check` still keeps them and exits with 0. Migration: where a check now fails for this reason, verify the declaration again or let the solver decide it, for instance on a faster machine, or approve new tests with `--overwrite`.
 - More tests are generated, and more is compared, for classes with state-changing methods and for functions returning objects, so existing generated files of these are outdated until `generate-tests` runs again.
 - `GenerationReportData` takes `check` last, optional. `TestFileStateEnum::isConfirmed()` tells whether a file is known to be current.
@@ -28,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Known limitations
 
+- Transitions are declared on final classes over private, protected or readonly properties that hold no objects. A transition that is always true is not reported, and code without contracts outside the class is not checked.
 - State is compared only where a contract determines it and a public property or a verified method without arguments shows it. Objects in arrays are not compared, and objects a query returns are not followed.
 - Objects given to setup calls are used as constructed, and states that hold an object created inside a method are not established.
 - The limit on integers for code with loops is a heuristic and does not bound the running time.

@@ -101,6 +101,8 @@ final class InvariantTest extends TestCase
             }
             PHP, 'read', $unknown, 'Unsupported invariant'];
 
+        yield 'invariant reading the entry state' => [str_replace("Invariant('\$this->low <= \$this->high')", "Invariant('\$this->low <= \\PHPVerify\\old(\$this->high)')", self::RANGE), 'check', $unknown, 'Unsupported invariant'];
+
         yield 'invariant over nested mutable state' => [<<<'PHP'
             final class Inner { public int $x = 0; }
             #[\PHPVerify\Invariant('$this->inner->x >= 0')]

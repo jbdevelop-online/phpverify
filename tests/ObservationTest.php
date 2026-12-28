@@ -51,6 +51,23 @@ final class ObservationTest extends GeneratedTestsTestCase
             ['$this->sum = 0; return' => 'return', 'return $sum; }' => '$this->open = false; return $sum; }', 'return $sum;' => 'return 0;'],
             ['Till::clear' => ['$this = new \Till(3)' => 'returns 3, then $this->sum() is 0, $this->open() is true']],
         ];
+        yield 'state only a transition determines' => [
+            '#[Transition(\'$this->id === \PHPVerify\old($this->id)\')] #[Transition(\'$this->uses === \PHPVerify\old($this->uses) + ($this->on === \PHPVerify\old($this->on) ? 0 : 1)\')] '
+            . 'final class Lamp { private int $id; private int $uses; private bool $on; #[Ensures(\'$this->id === $id && $this->uses === 0 && $this->on === false\')] public function __construct(int $id) { $this->id = $id; $this->uses = 0; $this->on = false; } '
+            . '#[Requires(\'$this->uses < 100\')] #[Modifies(\'$this\')] #[Ensures(\'$this->on !== \PHPVerify\old($this->on)\')] public function toggle(): void { $this->on = !$this->on; $this->uses = $this->uses + 1; } '
+            . '#[Requires(\'$this->uses < 200\')] #[Modifies(\'$this\')] #[Ensures(\'false\')] #[Throws(\LogicException::class, ensures: \'!$this->on\')] public function fail(): void { if ($this->on) { $this->off(); } throw new \LogicException(); } '
+            . '#[Requires(\'$this->on && $this->uses < 200\')] #[Modifies(\'$this\')] #[Ensures(\'!$this->on\')] private function off(): void { $this->on = false; $this->uses = $this->uses + 1; } '
+            . '#[Ensures(\'$result === $this->id\')] public function id(): int { return $this->id; } #[Ensures(\'$result === $this->uses\')] public function uses(): int { return $this->uses; } }',
+            [
+                '$this->on = !$this->on; $this->uses = $this->uses + 1;' => '$this->on = !$this->on;',
+                'public function toggle(): void {' => 'public function toggle(): void { $this->id = 7;',
+                'throw new \LogicException();' => '$this->uses = 9; throw new \LogicException();',
+            ],
+            [
+                'Lamp::toggle' => ['$this = new \Lamp(3)' => 'returns, then $this->id() is 3, $this->uses() is 1'],
+                'Lamp::fail' => ['$this = new \Lamp(3)' => 'throws \LogicException, then $this->id() is 3, $this->uses() is 0'],
+            ],
+        ];
         yield 'state after an exception' => [
             'final class Seat { private int $taken; #[Ensures(\'$this->taken === 0\')] public function __construct() { $this->taken = 0; } '
             . '#[Modifies(\'$this\')] #[Ensures(\'$n > 0 && $n < 5 && $this->taken === $n\')] #[Throws(\DomainException::class, ensures: \'($n <= 0 || $n >= 5) && $this->taken === \PHPVerify\old($this->taken)\')] '
@@ -145,6 +162,13 @@ final class ObservationTest extends GeneratedTestsTestCase
         $plans = $this->plansOf($source, new GenerationLimitsPolicy(calls: 0));
 
         self::assertSame(['$this = new \C()' => 'returns, then $this->a is 1'], self::effects($plans['C::set']));
+    }
+
+    public function testATransitionIsObservedOnlyWhereItLeavesOneState(): void
+    {
+        $source = '#[Transition(\'$this->n >= \PHPVerify\old($this->n)\')] final class C { private int $n; #[Ensures(\'$this->n === $n\')] public function __construct(int $n) { $this->n = $n; } #[Modifies(\'$this\')] #[Ensures(\'true\')] public function set(): void { if ($this->n < 9) { $this->n = 9; } } #[Ensures(\'$result === $this->n\')] public function n(): int { return $this->n; } }';
+
+        self::assertSame(['$this = new \C(\PHP_INT_MAX)' => 'returns, then $this->n() is \PHP_INT_MAX'], self::effects($this->plansOf($source)['C::set']));
     }
 
     public function testMethodsThatMayChangeNothingAreNotFollowedByObservations(): void

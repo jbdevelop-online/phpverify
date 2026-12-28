@@ -4,14 +4,27 @@ declare(strict_types=1);
 
 namespace PHPVerify\Tests;
 
+use PhpParser\Node;
+use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Analysis\Compiler\ContractExpressionCompiler;
+use PHPVerify\Analysis\Compiler\ExpressionCompiler;
+use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\HeapData;
+use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
+use PHPVerify\Contract\ClassRegistry;
+use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\Enum\ContractKindEnum;
+use PHPVerify\FunctionVerifier;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
 use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
+use PHPVerify\Verification\InvariantChecker;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
@@ -26,6 +39,7 @@ final class TransitionTest extends TestCase
     #[DataProvider('counters')]
     #[DataProvider('exits')]
     #[DataProvider('calls')]
+    #[DataProvider('callers')]
     #[DataProvider('otherObjects')]
     #[DataProvider('vacuity')]
     #[DataProvider('unsupported')]
@@ -139,6 +153,39 @@ final class TransitionTest extends TestCase
     /**
      * @return iterable<string, array{string, string, VerificationStatus, 3?: string}>
      */
+    public static function callers(): iterable
+    {
+        $once = '$this->n <= \PHPVerify\old($this->n) + 1';
+        $contract = "#[\\PHPVerify\\Requires('\$this->n < 9')] #[\\PHPVerify\\Modifies('\$this')]";
+        $step = "{$contract} #[\\PHPVerify\\Ensures('\$this->n < 99')] public function step(): int { \$this->n = \$this->n + 1; return 1; } ";
+        $fail = "{$contract} #[\\PHPVerify\\Ensures('true')] #[\\PHPVerify\\Throws(\\RuntimeException::class)] public function fail(int \$k): int { \$this->n = \$this->n + 1; if (\$k > 0) { throw new \\RuntimeException(); } return 1; } ";
+        $other = "#[\\PHPVerify\\Requires('\$other->n < 5')] #[\\PHPVerify\\Requires('\$other !== \$this')] #[\\PHPVerify\\Modifies('\$other')] #[\\PHPVerify\\Ensures('true')] public function push(Counter \$other): int { \$other->step(); \$other->step(); return 1; } ";
+        $static = "#[\\PHPVerify\\Requires('\$c->n < 5')] #[\\PHPVerify\\Modifies('\$c')] #[\\PHPVerify\\Ensures('true')] public static function twice(Counter \$c): int { \$c->step(); \$c->step(); return 1; } ";
+        $run = static fn (string $members, string $ensures, string $body, string $requires = '$c->n === 3'): string => self::counter($members, self::GROWS, $once) . " #[\\PHPVerify\\Requires('{$requires}')] #[\\PHPVerify\\Modifies('\$c')] #[\\PHPVerify\\Ensures('{$ensures}')] function run(Counter \$c, Counter \$d): int { {$body} return 1; }";
+        $verified = VerificationStatus::Verified;
+        $unknown = VerificationStatus::Unknown;
+        $open = 'do not follow from the callee contracts';
+
+        yield 'caller relies on the transition of a call' => [$run($step, '$c->n === 3 || $c->n === 4', '$c->step();'), 'run', $verified];
+        yield 'caller relies on no more than the transition' => [$run($step, '$c->n === 4', '$c->step();'), 'run', $unknown, $open];
+        yield 'each call starts from its own state' => [$run($step, '$c->n >= 3 && $c->n <= 5', '$c->step(); $c->step();'), 'run', $verified];
+        yield 'two calls are not one' => [$run($step, '$c->n <= 4', '$c->step(); $c->step();'), 'run', $unknown, $open];
+        yield 'entry state of the caller survives the call' => [$run($step, '$c->n >= \PHPVerify\old($c->n)', '$c->step();', '$c->n < 9'), 'run', $verified];
+        yield 'transition holds where a call throws' => [$run($fail, '$c->n === 3 || $c->n === 4', 'try { $c->fail(1); } catch (\RuntimeException $e) {}'), 'run', $verified];
+        yield 'nothing more is known where a call throws' => [$run($fail, '$c->n === 4', 'try { $c->fail(1); } catch (\RuntimeException $e) {}'), 'run', $unknown, $open];
+        yield 'transition of an unverified method is not used' => [$run(str_replace('$this->n + 1', '$this->n + 2', $step), 'true', '$c->step();', 'true'), 'run', $unknown, 'not verified'];
+        yield 'method changing another object verifies' => [$run($step . $other, 'true', ''), 'push', $verified];
+        yield 'transition is not known of an argument' => [$run($step . $other, '$c->n <= 4', '$d->push($c);', '$c->n === 3 && $c !== $d'), 'run', $unknown, $open];
+        yield 'static method changing an object twice verifies' => [$run($step . $static, 'true', ''), 'twice', $verified];
+        yield 'transition is not known of an object a static method receives' => [$run($step . $static, '$c->n <= 4', 'Counter::twice($c);'), 'run', $unknown, $open];
+        yield 'constructor establishes no transition' => [$run($step, '$result === 1', '$e = new Counter(0); $e = new Counter(-5);'), 'run', $verified];
+        yield 'transition of a call on the same object by another name' => [$run($step, '$c->n <= 4', '$d->step();', '$c->n === 3 && $c === $d'), 'run', $verified];
+        yield 'public caller relies on its private helper' => [self::counter(str_replace('public', 'private', $step) . "#[\\PHPVerify\\Requires('\$this->n < 5')] #[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('\$this->n >= \\PHPVerify\\old(\$this->n)')] public function run(): int { \$this->step(); return 1; }"), 'run', $verified];
+    }
+
+    /**
+     * @return iterable<string, array{string, string, VerificationStatus, 3?: string}>
+     */
     public static function otherObjects(): iterable
     {
         $contract = "#[\\PHPVerify\\Modifies('\$other')] #[\\PHPVerify\\Ensures('true')]";
@@ -203,6 +250,7 @@ final class TransitionTest extends TestCase
             'a user function' => ['\helper($this->n) >= \PHPVerify\old($this->n)', 'Unsupported'],
             'an assignment' => ['($this->n = 5) >= \PHPVerify\old($this->n)', 'Unsupported'],
             'a value that is not Boolean' => ['$this->n + \PHPVerify\old($this->n)', 'Expected Bool'],
+            'more nodes than the limit' => ['$this->n >= \PHPVerify\old($this->n)' . str_repeat(' || true', 2100), 'node limit exceeded'],
             'no expression' => ['', 'exactly one expression'],
         ] as $name => [$transition, $message]) {
             yield "transition reading {$name}" => [str_replace('private int $n;', 'private int $n; public int $open = 0; private ?Counter $held = null;', self::counter($read, $transition)), 'run', VerificationStatus::Unknown, $message];
@@ -244,6 +292,7 @@ final class TransitionTest extends TestCase
         yield 'method passing a property, possibly by reference' => ['public function run(): int { return max($this->n, 0); }', true];
         yield 'static method writing an object' => ['public static function run(Counter $c): void { $c->n = 0; }', true];
         yield 'static method running a constructor again' => ['public static function run(Counter $c): void { $c->__construct(0); }', true];
+        yield 'static method calling a method by a computed name' => ['public static function run(Counter $c, string $m): void { $c->{$m}(0); }', true];
         yield 'static method creating an object' => ['public static function run(): Counter { return new Counter(0); }', false];
     }
 
@@ -265,13 +314,13 @@ final class TransitionTest extends TestCase
         yield 'property of an existing object' => ['$this->n = 1; $other->n = 0;', true];
         yield 'existing object inside an own assignment' => ['$this->n = $other->n = 0;', true];
         yield 'reference to an own property' => ['$other->list[] = &$this->n;', true];
+        yield 'own property bound to an existing object' => ['$this->n = &$other->n;', true];
         yield 'constructor of an existing object' => ['$other?->__construct(null);', true];
     }
 
     public function testUndecidedTransitionIsUnknown(): void
     {
-        $z3 = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
-        $undecided = new class ($z3) implements Solver {
+        $undecided = new class ($this->solver()) implements Solver {
             public int $calls = 0;
 
             public function __construct(private readonly Solver $solver) {}
@@ -289,11 +338,69 @@ final class TransitionTest extends TestCase
             }
         };
         $source = self::counter("#[\\PHPVerify\\Ensures('true')] public function run(): int { return 1; }", '$this->n + 777 >= \PHPVerify\old($this->n)');
-        $results = (new SourceVerifier($undecided, (new ParserFactory())->createForHostVersion()))->verify("<?php {$source}");
+        $results = (new SourceVerifier($undecided, $this->parser()))->verify("<?php {$source}");
 
         self::assertSame(VerificationStatus::Unknown, $results[1]->status);
         self::assertSame('Cannot establish class transition. timeout', $results[1]->message);
         self::assertSame(1, $undecided->calls);
+    }
+
+    public function testClassesCanOverrideWhichTransitionsAreSupported(): void
+    {
+        $restricted = new readonly class ($this->parser(), $this->solver()) extends FunctionVerifier {
+            protected function classes(array $nodes): ClassRegistry
+            {
+                return new class ($nodes, contracts: new ContractReader((new ParserFactory())->createForHostVersion())) extends ClassRegistry {
+                    protected function assertTransitionSupported(Node\Expr $transition, array $properties): void
+                    {
+                        throw new UnsupportedException('No transitions here.');
+                    }
+                };
+            }
+        };
+
+        self::assertSame('No transitions here.', $this->verify(self::counter(''), $restricted)[0]->message);
+    }
+
+    public function testCheckerDecidesWhatTransitionsRequire(): void
+    {
+        $ignoring = new readonly class ($this->parser(), $this->solver()) extends FunctionVerifier {
+            protected function invariants(): InvariantChecker
+            {
+                return new class (new ExpressionCompiler()) extends InvariantChecker {
+                    public function transitions(ExpressionData $receiver, HeapData $heap, string $path = 'true'): array
+                    {
+                        return [];
+                    }
+                };
+            }
+        };
+        $source = self::counter("#[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('true')] public function run(): int { \$this->n = 0; return 1; }");
+
+        self::assertSame(VerificationStatus::Unknown, $this->verify($source)[1]->status);
+        self::assertSame(VerificationStatus::Verified, $this->verify($source, $ignoring)[1]->status);
+    }
+
+    public function testBoundedContractSemanticsKeepWhatOneReturnStoresFromAnother(): void
+    {
+        $bounded = new FunctionVerifier($this->parser(), $this->solver(), contractCompiler: new ContractExpressionCompiler(new BoundedIntegerSemantics()));
+        $source = self::counter("#[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('true')] public function run(int \$x): int { if (\$x < 9223372036854775807) { if (\$x >= \$this->n) { \$this->n = \$x + 1; } return 1; } \$this->n = 0; return 2; }");
+
+        self::assertStringContainsString('class transition', $this->verify($source, $bounded)[1]->message);
+    }
+
+    public function testOtherAttributesCanDeclareTransitions(): void
+    {
+        $reader = new class ($this->parser()) extends ContractReader {
+            protected function attributeKinds(): array
+            {
+                return ['app\step' => ContractKindEnum::Transition, ...parent::attributeKinds()];
+            }
+        };
+        $source = str_replace('\PHPVerify\Transition', '\App\Step', self::counter("#[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('true')] public function run(): int { \$this->n = 0; return 1; }"));
+
+        self::assertSame(VerificationStatus::Verified, $this->verify($source)[1]->status);
+        self::assertStringContainsString('class transition', $this->verify($source, new FunctionVerifier($this->parser(), $this->solver(), contracts: $reader))[1]->message);
     }
 
     /**
@@ -324,8 +431,18 @@ final class TransitionTest extends TestCase
     /**
      * @return list<VerificationResult>
      */
-    private function verify(string $source): array
+    private function verify(string $source, ?FunctionVerifier $functions = null): array
     {
-        return (new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'), (new ParserFactory())->createForHostVersion()))->verify("<?php {$source}");
+        return (new SourceVerifier($this->solver(), $this->parser(), $functions))->verify("<?php {$source}");
+    }
+
+    private function solver(): Solver
+    {
+        return new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
+    }
+
+    private function parser(): Parser
+    {
+        return (new ParserFactory())->createForHostVersion();
     }
 }
