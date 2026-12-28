@@ -307,6 +307,7 @@ final class TransitionTest extends TestCase
         yield 'static method iterating over an object by reference' => ['public static function run(Counter $c): void { foreach ($c as &$value) { $value = 0; } }', true];
         yield 'method walking its object' => ['public function run(): void { \array_walk($this, "settype", "string"); }', true];
         yield 'static method wrapping an object in an ArrayObject' => ['public static function run(Counter $c): void { $o = new \ArrayObject($c); $o["\0Counter\0n"] = 0; }', true];
+        yield 'static method wrapping an object by a computed class name' => ['public static function run(string $class, Counter $c): void { $o = new $class($c); $o["\0Counter\0n"] = 0; }', true];
         yield 'static method exchanging the object of an ArrayObject' => ['public static function run(\ArrayObject $o, Counter $c): void { $o->exchangeArray($c); }', true];
         yield 'static method wrapping an array' => ['public static function run(): \ArrayIterator { return new \ArrayIterator([1]); }', false];
         yield 'static method creating an object' => ['public static function run(): Counter { return new Counter(0); }', false];

@@ -680,6 +680,24 @@ final class ConstructorTest extends TestCase
         yield 'callable of a method' => ['function apply(Positive $p): void { [$p, "get"]($p, 1); \call_user_func([$p, "get"], $p, 1); \call_user_func_array([$p, "get"], [$p]); }', true];
         yield 'callable naming another function' => ['function apply(Positive $p): void { \call_user_func("set", $p, 1); \call_user_func_array("set", [$p]); }', true];
         yield 'callable without arguments' => ['function apply(string $f): void { \call_user_func($f); \call_user_func($f, 1, 2); $f(); }', true];
+        yield 'converted object' => ['function tamper(Positive $p): void { \mb_convert_variables("UTF-16BE", "UTF-8", $p); }', false];
+        yield 'conversion named by a string' => ['function tamper(Positive $p): void { \call_user_func("mb_convert_variables", "UTF-16BE", "UTF-8", $p); }', false];
+        yield 'computed name of a conversion' => ['function tamper(Positive $p, string $f): void { $f("UTF-16BE", "UTF-8", $p); }', false];
+        yield 'computed name of a conversion of an array' => ['function tamper(Positive $p, string $f): void { \call_user_func($f, "UTF-16BE", "UTF-8", [$p]); }', false];
+        yield 'computed class name' => ['function tamper(Positive $p): void { $c = "Array" . "Object"; $o = new $c($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'class of an object' => ['function tamper(\ArrayObject $a, Positive $p): void { $o = new $a($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'computed class name with an unpacked literal' => ['function tamper(string $c, Positive $p): void { new $c(...[$p]); }', false];
+        yield 'computed method name' => ['function tamper(\ArrayObject $o, Positive $p): void { $m = "exchange" . "Array"; $o->$m($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'nullsafe computed method name' => ['function tamper(?\ArrayObject $o, string $m, Positive $p): void { $o?->$m($p); }', false];
+        yield 'computed method as first-class callable' => ['function exchange(\ArrayObject $o, string $m): \Closure { return $o->$m(...); }', false];
+        yield 'array callable with a computed method' => ['function tamper(\ArrayObject $o, string $m, Positive $p): void { [$o, $m]($p); }', false];
+        yield 'array callable with a computed method as first-class callable' => ['function exchange(\ArrayObject $o, string $m): \Closure { return [$o, $m](...); }', false];
+        yield 'computed method called by call_user_func' => ['function tamper(\ArrayObject $o, Positive $p): void { \call_user_func([$o, "exchange" . "Array"], $p); }', false];
+        yield 'computed method called by call_user_func_array' => ['function tamper(\ArrayObject $o, string $m, array $a): void { \call_user_func_array(args: $a, callback: [$o, $m]); }', false];
+        yield 'computed class name without objects' => ['class Items { private array $items = []; public function run(string $c): void { new $c(); new $c("x", 1, [2], $this->items); } }', true];
+        yield 'computed method name without objects' => ['function apply(\ArrayObject $o, string $m): void { $o->$m(); $o->$m("x", [1]); [$o, $m]("x"); }', true];
+        yield 'computed method of the same object' => ['class Items { public function run(string $m, Positive $p): void { $this->$m($p); [$this, $m]($p); } }', true];
+        yield 'computed name with literals' => ['function apply(string $f): void { $f("UTF-16BE", "UTF-8", "x"); }', true];
         yield 'other functions' => ['function apply(Positive $p): void { \var_dump($p, 1); }', true];
     }
 
@@ -712,6 +730,16 @@ final class ConstructorTest extends TestCase
         self::assertSame(-1, $positive->get());
     }
 
+    public function testPhpConvertsPrivatePropertiesFromAnyCode(): void
+    {
+        $namespace = 'PHPVerify\Tests\Converted';
+        eval("namespace {$namespace}; final class Letter { public function __construct(private string \$s) {} public function get(): string { return \$this->s; } }");
+        $letter = new ("{$namespace}\\Letter")('e');
+        mb_convert_variables('UTF-16BE', 'UTF-8', $letter);
+
+        self::assertSame("\0e", $letter->get());
+    }
+
     #[DataProvider('arrayWrappers')]
     public function testPhpWritesPrivatePropertiesThroughArrayWrappers(\Closure $wrap): void
     {
@@ -735,6 +763,19 @@ final class ConstructorTest extends TestCase
         yield 'exchanged array' => [static function (object $object): \ArrayAccess {
             $wrapper = new \ArrayObject();
             $wrapper->exchangeArray($object);
+
+            return $wrapper;
+        }];
+        yield 'computed class' => [static function (object $object): \ArrayAccess {
+            $class = 'Array' . 'Object';
+
+            return new $class($object);
+        }];
+        yield 'class of an object' => [static fn (object $object): \ArrayAccess => new (new \ArrayObject())($object)];
+        yield 'computed method' => [static function (object $object): \ArrayAccess {
+            $wrapper = new \ArrayObject();
+            $method = 'exchange' . 'Array';
+            $wrapper->$method($object);
 
             return $wrapper;
         }];

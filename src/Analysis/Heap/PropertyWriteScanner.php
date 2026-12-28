@@ -53,11 +53,11 @@ class PropertyWriteScanner
     }
 
     /**
-     * Tells whether code may pass the properties of an object to a callback by reference, which reaches private
-     * properties from any code, inside or outside the object's class.
+     * Tells whether code may pass the properties of an object to a callback by reference or convert them in place, which
+     * reaches private properties from any code, inside or outside the object's class.
      *
      * @param list<Node> $nodes Statements or expressions to inspect, including their descendants.
-     * @return bool True when some node may call array_walk() or array_walk_recursive() on an object.
+     * @return bool True when some node may call array_walk(), array_walk_recursive() or mb_convert_variables() on an object.
      */
     public function walksObjects(array $nodes): bool
     {
@@ -87,7 +87,7 @@ class PropertyWriteScanner
      * Override to recognise further writing constructs.
      *
      * @param Node $node Node of the body.
-     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may call array_walk() on an object, closures, eval, include and require.
+     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may walk or convert an object, closures, eval, include and require.
      */
     protected function isWrite(Node $node): bool
     {
@@ -130,8 +130,8 @@ class PropertyWriteScanner
     }
 
     /**
-     * Tells whether a node may pass the properties of an object to a callback by reference: it calls array_walk() or
-     * array_walk_recursive() or names it in a string, or calls a function whose name is computed with such arguments.
+     * Tells whether a node may change the properties of an object from any code: it calls array_walk(),
+     * array_walk_recursive() or mb_convert_variables() or names it in a string, or calls a function whose name is computed with such arguments.
      *
      * @param Node $node Any node.
      * @return bool True when the walked value may be an object.
@@ -159,14 +159,14 @@ class PropertyWriteScanner
     }
 
     /**
-     * Tells whether a name is that of a function walking arrays and objects.
+     * Tells whether a name is that of a function changing the properties of objects it is given.
      *
      * @param string $name Function name in any case, with or without a leading backslash.
-     * @return bool True for array_walk() and array_walk_recursive().
+     * @return bool True for array_walk(), array_walk_recursive() and mb_convert_variables().
      */
     private function namesWalk(string $name): bool
     {
-        return in_array(strtolower(ltrim($name, '\\')), ['array_walk', 'array_walk_recursive'], true);
+        return in_array(strtolower(ltrim($name, '\\')), ['array_walk', 'array_walk_recursive', 'mb_convert_variables'], true);
     }
 
     /**
@@ -181,14 +181,17 @@ class PropertyWriteScanner
     }
 
     /**
-     * Tells whether positional arguments suffice to walk an object: a value that may be one, and a callback.
+     * Tells whether positional arguments suffice to change an object: a value that may be one and a callback, or two
+     * encodings and a value that may be or hold one.
      *
      * @param list<Node\Arg> $arguments Arguments of the call.
-     * @return bool False for fewer than two arguments and where the first is certainly no object.
+     * @return bool False for fewer than two arguments and where the first is certainly no object and those after the second are literals.
      */
     private function passesObject(array $arguments): bool
     {
-        return count($arguments) >= 2 && !($arguments[0]->value instanceof Node\Scalar || $arguments[0]->value instanceof Expr\Array_);
+        $walkable = count($arguments) >= 2 && !($arguments[0]->value instanceof Node\Scalar || $arguments[0]->value instanceof Expr\Array_);
+
+        return $walkable || array_filter(array_slice($arguments, 2), static fn (Node\Arg $argument): bool => !$argument->value instanceof Node\Scalar) !== [];
     }
 
     /**
