@@ -13,7 +13,8 @@ Corrective release for the trust in classes. It adds no functionality. All relea
 ### Fixed
 
 - Classes were trusted, and results relying on their invariants verified, although analysed code could write private properties by passing an object to `mb_convert_variables()`, by name or through a computed function name. While analysed code may do so, no class is trusted and results relying on one are unknown. Migration: convert the strings themselves, or exclude files with such calls from the run.
-- The same held for code putting an object into an `ArrayObject` or `ArrayIterator` through a computed class or method name, such as `new $class($object)`, `$o->$method($object)` or `[$o, $method]($object)`. Such code now counts wherever an argument may be an object, except for methods of `$this`. Migration: name the class or method, or exclude such files from the run.
+- The same held for code putting an object into an `ArrayObject` or `ArrayIterator` through a computed class or method name, such as `new $class($object)`, `$o->$method($object)` or `[$o, $method]($object)`. Such code now counts wherever an argument is not a literal, that is a scalar or an array of literals, except for methods of `$this`. Migration: name the class or method, or exclude such files from the run.
+- The same held for code calling a callable the analysis does not resolve with a single argument, such as `$callable($object)`, `\call_user_func($callable, $object)` or `\Closure::fromCallable($callable)($object)`, or through `__invoke()`: it may denote `exchangeArray()`. Such calls now count wherever the first argument, or one after the second, is not a literal. This includes calls of a closure or callable a function receives. Migration: call a named function or method, or exclude such files from the run.
 
 ## [0.10.2] - 2026-12-28
 

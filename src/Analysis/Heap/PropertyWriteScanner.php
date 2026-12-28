@@ -152,17 +152,17 @@ class PropertyWriteScanner
     }
 
     /**
-     * Tells whether positional arguments suffice to change an object: a value that may be one and a callback, or two
-     * encodings and a value that may be or hold one.
+     * Tells whether positional arguments suffice to change an object: a first value that may be or hold one, or two
+     * encodings and such a value.
      *
      * @param list<Node\Arg> $arguments Arguments of the call.
-     * @return bool False for fewer than two arguments and where the first is certainly no object and those after the second are literals.
+     * @return bool False without arguments and where the first and those after the second are literals.
      */
     private function passesObject(array $arguments): bool
     {
-        $walkable = count($arguments) >= 2 && !($arguments[0]->value instanceof Node\Scalar || $arguments[0]->value instanceof Expr\Array_);
+        unset($arguments[1]);
 
-        return $walkable || array_filter(array_slice($arguments, 2), static fn (Node\Arg $argument): bool => !$argument->value instanceof Node\Scalar) !== [];
+        return array_filter($arguments, static fn (Node\Arg $argument): bool => !LiteralValue::matches($argument->value)) !== [];
     }
 
     /**
