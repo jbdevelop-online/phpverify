@@ -22,6 +22,7 @@ use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
+use PHPVerify\Analysis\Heap\ArrayWrapperScanner;
 use PHPVerify\Analysis\Heap\ClassTrustInterface;
 use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
@@ -119,7 +120,8 @@ readonly class FunctionVerifier
     /**
      * Tells whether a method without a contract may break the transitions of its class, so that it must be reported: an
      * instance method that may change any object, calls code that may, or changes nothing where that is not permitted, or
-     * a static method or constructor that writes an existing object itself or runs its constructor again.
+     * a static method or constructor that writes an existing object itself, may put it into an ArrayObject or runs its
+     * constructor again.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @param VerificationScope $scope Source declarations.
@@ -131,7 +133,7 @@ readonly class FunctionVerifier
             return false;
         }
 
-        return $this->mayReconstruct($function) || match (true) {
+        return $this->mayReconstruct($function) || (new ArrayWrapperScanner())->wrapsObjects([$function]) || match (true) {
             SignatureReader::isConstructor($function) => (new PropertyWriteScanner())->writesOthers($function),
             $function->isStatic() => (new PropertyWriteScanner())->writes($function),
             default => (new LoopHeapEffects())->changes($function) || !$this->permitsNoChange($function, $scope),
@@ -203,7 +205,7 @@ readonly class FunctionVerifier
      */
     public function scope(array $nodes): VerificationScope
     {
-        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes), (new PropertyWriteScanner())->walksObjects($nodes));
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes), (new PropertyWriteScanner())->walksObjects($nodes) || (new ArrayWrapperScanner())->wrapsObjects($nodes));
     }
 
     /**

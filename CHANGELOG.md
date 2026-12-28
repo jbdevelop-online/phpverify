@@ -15,16 +15,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `GenerationLimitsPolicy` bounds the calls, states, argument lists and solver queries for object states, the observations after a call and the solver queries for them, and the seconds spent on one declaration.
 - `SourceVerifier::probe()` and `FunctionVerifier::probe()` explore code that calls a verified declaration, with every call replaced by its contract.
 - Objects whose constructor changes an object it is given, whose state after that is established.
-
 - Contracts may call queries: verified instance methods of final classes and enums that change nothing, declare no exceptions and return a scalar, an enum or a nullable one of these by a postcondition of the form `$result === expression`. A query stands for that expression in the state the contract reads, also inside `\PHPVerify\old()`, and its precondition must be established. See [Queries in contracts](README.md#queries-in-contracts).
 - `self` in classes: in parameter, return and property types, nullable ones included, and in `new self(...)`. It denotes the class whose declaration contains it. `static`, `parent`, and `self` in interfaces, traits, anonymous classes, PHPDoc and contracts remain unsupported. See [Objects](README.md#objects).
 - `AnalysisLimitsPolicy` bounds how many queries one function's contracts expand and how deeply they nest.
 
 ### Changed
 
-- `ExpressionCompiler` takes a `QueryScope` and `ContractCallResolver` the same one last, `AnalysisLimitsPolicy` `queryExpansions` and `queryDepth`, all optional. `ExpressionCompiler` has `queries()`, `AnalysisLimitsPolicy` `maxQueryExpansions()` and `maxQueryDepth()`, and `ContractReader` `methodCalls()`. `ContractExpressionCompiler` overrides `compileSideEffectFree()`. Migration: a subclass that already has a method of such a name must rename it.
+- `ExpressionCompiler` takes a `QueryScope`, `ContractCallResolver` and `ContractCompatibility` the same one last, `AnalysisLimitsPolicy` `queryExpansions` and `queryDepth`, all optional. `ExpressionCompiler` has `queries()`, `AnalysisLimitsPolicy` `maxQueryExpansions()` and `maxQueryDepth()`, and `ContractReader` `methodCalls()`. `ContractExpressionCompiler` overrides `compileSideEffectFree()`. Migration: a subclass that already has a method of such a name must rename it.
 - `ObligationEnum` and `ContractKindEnum` have further cases, `ClassTransition` and `Transition`. Migration: a `match` over all cases of its own needs an arm for them.
-- `PropertyWriteScanner` has `walksObjects()` and `VerificationScope` `walksObjects()`; `VerificationScope` takes whether the source may walk objects last, optional. Migration: code that creates a `VerificationScope` itself, instead of with `FunctionVerifier::scope()`, passes it, or classes stay trusted.
 - `ContractReader::attributeKinds()` maps the `Transition` attribute. Migration: an override that replaces the map instead of extending the parent's must add it, or transitions are not read.
 - `InvariantChecker` has `transitions()`, `ContractReader` `transitions()` and `hasTransitions()`, `ClassRegistry` `declaresTransitions()`, `assertTransitionsChecked()` and `assertTransitionSupported()`, `FunctionVerifier` `escapesTransitions()`, `PropertyWriteScanner` `writesOthers()` and `ProofObligationCollector` `subjects()`. Migration: a subclass that already has a method of such a name must rename it. New constructor and method arguments are optional and last.
 - In a class that declares transitions, methods without a contract that may break one are reported as unknown, also methods that only read where the transitions do not permit unchanged state. Migration: give them a contract. Classes without transitions are not affected.
@@ -37,8 +35,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Generation could wait for the solver to write out the state of objects until each query timed out.
-- A class was trusted although a method without a contract could change its properties through a reference: by returning or yielding a property by reference, iterating over an object or into elements by reference, destructuring a property by reference, or calling `array_walk()` or `array_walk_recursive()`. Results relying on such a class are now unknown. Since the scan does not know what a variable holds, any iteration by reference counts. Migration: give such methods a verified contract or iterate by value.
-- A class was trusted although code outside it, or code calling a function by a computed name, could write its private properties with `array_walk()` or `array_walk_recursive()`, so a result relying on an invariant could be verified wrongly. All releases from 0.6.0 are affected. While analysed code may walk an object, no class is trusted and results relying on one are unknown. Since the scan has no types, any `array_walk()` counts, also of an array, and any call of a computed function name with at least two arguments whose first is not a literal. Migration: use `foreach` instead of `array_walk()`, and exclude files with such calls from the run or call a named function.
 
 ### Known limitations
 
@@ -47,6 +43,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - State is compared only where a contract determines it and a public property or a verified method without arguments shows it. Objects in arrays are not compared, and objects a query returns are not followed.
 - Objects given to setup calls are used as constructed, and states that hold an object created inside a method are not established.
 - The limit on integers for code with loops is a heuristic and does not bound the running time.
+
+## [0.10.2] - 2026-12-28
+
+Corrective release for the trust in classes. It adds no functionality. All releases from 0.6.0 to 0.10.1 could report a result as verified although it relies on an invariant, refinement or initialized property that analysed code can break. After upgrading, verify again; results that relied on such a class are now unknown, which can change the exit status of a run.
+
+### Changed
+
+- `PropertyWriteScanner` has `walksObjects()` and `VerificationScope` `walksObjects()`; `VerificationScope` takes whether the source may change properties of any object last, optional. `ArrayWrapperScanner` is new. Migration: code that creates a `VerificationScope` itself, instead of with `FunctionVerifier::scope()`, passes it, or classes stay trusted; a subclass of `PropertyWriteScanner` that already has a method of that name must rename it.
+
+### Fixed
+
+- A class was trusted although a method without a contract could change its properties through a reference: by returning or yielding a property by reference, iterating over an object or into elements by reference, or destructuring a property by reference. Results relying on such a class are now unknown. Since the scan does not know what a variable holds, any iteration by reference counts. Migration: give such methods a verified contract or iterate by value.
+- A class was trusted although code inside or outside it, or code calling a function by a computed name, could write its private properties with `array_walk()` or `array_walk_recursive()`. While analysed code may walk an object, no class is trusted and results relying on one are unknown. Since the scan has no types, any `array_walk()` counts, also of an array, and any call of a computed function name with at least two arguments whose first is not a literal. Migration: use `foreach` instead of `array_walk()`, and exclude files with such calls from the run or call a named function.
+- A class was trusted although analysed code could write its private properties through an `ArrayObject`, `ArrayIterator` or `RecursiveArrayIterator` holding one of its objects. While analysed code may put an object into one, extends one or names one in a string or with `::class`, no class is trusted. A literal array, an `(array)` cast and a property of `$this` declared as `array` are known not to be objects. Migration: declare the iterated property as `array`, cast the argument with `(array)`, or use `yield from`.
 
 ## [0.10.1] - 2026-12-26
 
@@ -401,7 +411,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.10.2...HEAD
+[0.10.2]: https://github.com/jbumaniss/phpverify/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/jbumaniss/phpverify/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/jbumaniss/phpverify/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/jbumaniss/phpverify/compare/v0.8.0...v0.9.0
