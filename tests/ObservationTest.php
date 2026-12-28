@@ -58,6 +58,12 @@ final class ObservationTest extends GeneratedTestsTestCase
             ['$this->sum = $sum - $n;' => '$this->sum = $sum;', 'return $sum; }' => 'return $this->sum; }', 'return $this->sum >= $n;' => 'return $this->sum > $n;'],
             ['Till::take' => ['$n = 3, $this = new \Till(3)' => 'returns 3, then $this->sum() is 0']],
         ];
+        yield 'classes naming themselves' => [
+            'final class Link { #[Ensures(\'$this->value === $value && $this->next === $next\')] public function __construct(private int $value, private ?self $next = null) {} #[Ensures(\'$result === $this->value\')] public function value(): int { return $this->value; } '
+            . '#[Requires(\'$value < 100\')] #[Ensures(\'$result->value() === $value && $result->next === $this\')] public function push(int $value): self { return new self($value, $this); } #[Ensures(\'$result === ($this->value === $other->value)\')] public function equals(self $other): bool { return $this->value === $other->value; } }',
+            ['return new self($value, $this);' => 'return new self($value + 1, $this);', 'return $this->value === $other->value;' => 'return $this !== $other;'],
+            [],
+        ];
         yield 'state only a transition determines' => [
             '#[Transition(\'$this->id === \PHPVerify\old($this->id)\')] #[Transition(\'$this->uses === \PHPVerify\old($this->uses) + ($this->on === \PHPVerify\old($this->on) ? 0 : 1)\')] '
             . 'final class Lamp { private int $id; private int $uses; private bool $on; #[Ensures(\'$this->id === $id && $this->uses === 0 && $this->on === false\')] public function __construct(int $id) { $this->id = $id; $this->uses = 0; $this->on = false; } '

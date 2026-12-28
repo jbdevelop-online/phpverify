@@ -15,6 +15,7 @@ use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Contract\SelfTypeResolver;
 use PHPVerify\Project\Data\FileResultData;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Project\Data\VerifiedDeclarationData;
@@ -231,14 +232,14 @@ readonly class SourceVerifier
     }
 
     /**
-     * Parses the source and resolves names.
+     * Parses the source and resolves names, `self` in classes included.
      *
      * @param string $source PHP source code.
      * @return list<Node> Name-resolved top-level nodes.
      */
     private function parse(string $source): array
     {
-        return array_values((new NodeTraverser(new NameResolver()))->traverse($this->parser->parse($source) ?? []));
+        return array_values((new NodeTraverser(new NameResolver(), new SelfTypeResolver()))->traverse($this->parser->parse($source) ?? []));
     }
 
     /**

@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Objects whose constructor changes an object it is given, whose state after that is established.
 
 - Contracts may call queries: verified instance methods of final classes and enums that change nothing, declare no exceptions and return a scalar, an enum or a nullable one of these by a postcondition of the form `$result === expression`. A query stands for that expression in the state the contract reads, also inside `\PHPVerify\old()`, and its precondition must be established. See [Queries in contracts](README.md#queries-in-contracts).
+- `self` in classes: in parameter, return and property types, nullable ones included, and in `new self(...)`. It denotes the class whose declaration contains it. `static`, `parent`, and `self` in interfaces, traits, anonymous classes, PHPDoc and contracts remain unsupported. See [Objects](README.md#objects).
 - `AnalysisLimitsPolicy` bounds how many queries one function's contracts expand and how deeply they nest.
 
 ### Changed
