@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Contract;
 
+use PhpParser\Error;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
@@ -67,6 +68,28 @@ class ContractReader
             array_map($this->frameTarget(...), $this->expressionsOf($function, ContractKindEnum::Modifies)),
             array_map($this->throwsClause(...), $this->attributesOf($function, ContractKindEnum::Throws)),
         );
+    }
+
+    /**
+     * Lists the method calls in a declaration's contract, for ordering verification callees first.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Declaration.
+     * @return list<Expr\MethodCall> Calls in expressions that can be parsed; reading the contract reports the others.
+     */
+    public function methodCalls(Stmt\Function_|Stmt\ClassMethod $function): array
+    {
+        $finder = new NodeFinder();
+        $contracts = array_values(array_filter($this->attributes($function), fn (Node\Attribute $attribute): bool => $this->kindOf($attribute) !== null));
+        $calls = [];
+        foreach ($finder->findInstanceOf($contracts, Node\Scalar\String_::class) as $expression) {
+            try {
+                $calls = [...$calls, ...$finder->findInstanceOf([$this->parse($expression->value)], Expr\MethodCall::class)];
+            } catch (UnsupportedException | Error) {
+                continue;
+            }
+        }
+
+        return $calls;
     }
 
     /**

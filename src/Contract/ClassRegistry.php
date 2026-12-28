@@ -201,14 +201,14 @@ class ClassRegistry implements ClassModelsInterface
 
     /**
      * Lists the instance methods a function's calls may invoke: every method of a supported class with the name of
-     * a method call in its body, and of enums, so that callers can verify them first.
+     * a method call in its body or contract, and of enums, so that callers can verify them first.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @return list<Stmt\ClassMethod> Instance methods other than the function itself.
      */
     public function methodsCalledBy(Stmt\Function_|Stmt\ClassMethod $function): array
     {
-        $calls = (new NodeFinder())->findInstanceOf($function->stmts ?? [], Node\Expr\MethodCall::class);
+        $calls = [...(new NodeFinder())->findInstanceOf($function->stmts ?? [], Node\Expr\MethodCall::class), ...$this->contracts?->methodCalls($function) ?? []];
         $names = array_unique(array_map(static fn (Node\Expr\MethodCall $call): string => $call->name instanceof Node\Identifier ? $call->name->toLowerString() : '', $calls));
         $methods = [];
         foreach ($names as $name) {

@@ -16,12 +16,16 @@ class AnalysisLimitsPolicy
      * @param int $termLength Maximum size in bytes of a compiled expression: its term plus its safety condition.
      * @param int $expressionNodes Maximum number of AST nodes in one evaluated statement expression.
      * @param int $accumulatedLength Maximum size in bytes of everything one function accumulates across all paths.
+     * @param int $queryExpansions Maximum number of query calls replaced in the contracts one function uses, across all paths.
+     * @param int $queryDepth Maximum nesting of queries whose contracts call other queries.
      */
     public function __construct(
         private readonly int $steps = 2048,
         private readonly int $termLength = 65536,
         private readonly int $expressionNodes = 4096,
         private readonly int $accumulatedLength = 16777216,
+        private readonly int $queryExpansions = 8192,
+        private readonly int $queryDepth = 32,
     ) {}
 
     /**
@@ -63,6 +67,27 @@ class AnalysisLimitsPolicy
     public function maxAccumulatedLength(): int
     {
         return $this->accumulatedLength;
+    }
+
+    /**
+     * Returns the maximum number of query calls replaced by their values in the contracts one function uses, across all
+     * paths, each query inside the contract of another counted where it is used.
+     *
+     * @return int Positive number of calls.
+     */
+    public function maxQueryExpansions(): int
+    {
+        return $this->queryExpansions;
+    }
+
+    /**
+     * Returns the maximum nesting of queries whose contracts call other queries.
+     *
+     * @return int Positive depth; 1 permits only queries whose contracts call none.
+     */
+    public function maxQueryDepth(): int
+    {
+        return $this->queryDepth;
     }
 
     /**

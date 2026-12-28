@@ -16,8 +16,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `SourceVerifier::probe()` and `FunctionVerifier::probe()` explore code that calls a verified declaration, with every call replaced by its contract.
 - Objects whose constructor changes an object it is given, whose state after that is established.
 
+- Contracts may call queries: verified instance methods of final classes and enums that change nothing, declare no exceptions and return a scalar, an enum or a nullable one of these by a postcondition of the form `$result === expression`. A query stands for that expression in the state the contract reads, also inside `\PHPVerify\old()`, and its precondition must be established. See [Queries in contracts](README.md#queries-in-contracts).
+- `AnalysisLimitsPolicy` bounds how many queries one function's contracts expand and how deeply they nest.
+
 ### Changed
 
+- `ExpressionCompiler` takes a `QueryScope` and `ContractCallResolver` the same one last, `AnalysisLimitsPolicy` `queryExpansions` and `queryDepth`, all optional. `ExpressionCompiler` has `queries()`, `AnalysisLimitsPolicy` `maxQueryExpansions()` and `maxQueryDepth()`, and `ContractReader` `methodCalls()`. `ContractExpressionCompiler` overrides `compileSideEffectFree()`. Migration: a subclass that already has a method of such a name must rename it.
 - `ObligationEnum` and `ContractKindEnum` have further cases, `ClassTransition` and `Transition`. Migration: a `match` over all cases of its own needs an arm for them.
 - `PropertyWriteScanner` has `walksObjects()` and `VerificationScope` `walksObjects()`; `VerificationScope` takes whether the source may walk objects last, optional. Migration: code that creates a `VerificationScope` itself, instead of with `FunctionVerifier::scope()`, passes it, or classes stay trusted.
 - `ContractReader::attributeKinds()` maps the `Transition` attribute. Migration: an override that replaces the map instead of extending the parent's must add it, or transitions are not read.
@@ -38,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Known limitations
 
 - Transitions are declared on final classes over private, protected or readonly properties that hold no objects. A transition that is always true is not reported, and code without contracts outside the class is not checked.
+- Queries in contracts need a postcondition of exactly the form `$result === expression`; an equivalent one, such as with exchanged sides or inside `&&`, is not recognised. Class invariants and transitions may not call them.
 - State is compared only where a contract determines it and a public property or a verified method without arguments shows it. Objects in arrays are not compared, and objects a query returns are not followed.
 - Objects given to setup calls are used as constructed, and states that hold an object created inside a method are not established.
 - The limit on integers for code with loops is a heuristic and does not bound the running time.

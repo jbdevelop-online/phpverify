@@ -51,6 +51,13 @@ final class ObservationTest extends GeneratedTestsTestCase
             ['$this->sum = 0; return' => 'return', 'return $sum; }' => '$this->open = false; return $sum; }', 'return $sum;' => 'return 0;'],
             ['Till::clear' => ['$this = new \Till(3)' => 'returns 3, then $this->sum() is 0, $this->open() is true']],
         ];
+        yield 'results and state that queries describe' => [
+            'final class Till { private int $sum; #[Requires(\'$sum >= 0 && $sum < 100\')] #[Ensures(\'$this->sum === $sum\')] public function __construct(int $sum) { $this->sum = $sum; } #[Ensures(\'$result === $this->sum\')] public function sum(): int { return $this->sum; } '
+            . '#[Ensures(\'$result === $this->sum\')] private function hidden(): int { return $this->sum; } #[Requires(\'$n > 0\')] #[Ensures(\'$result === ($this->sum() >= $n)\')] public function covers(int $n): bool { return $this->sum >= $n; } '
+            . '#[Requires(\'$n > 0 && $this->covers($n) && $this->hidden() >= 0\')] #[Modifies(\'$this\')] #[Ensures(\'$result === \PHPVerify\old($this->hidden()) && $this->sum() === \PHPVerify\old($this->sum()) - $n\')] public function take(int $n): int { $sum = $this->sum; $this->sum = $sum - $n; return $sum; } }',
+            ['$this->sum = $sum - $n;' => '$this->sum = $sum;', 'return $sum; }' => 'return $this->sum; }', 'return $this->sum >= $n;' => 'return $this->sum > $n;'],
+            ['Till::take' => ['$n = 3, $this = new \Till(3)' => 'returns 3, then $this->sum() is 0']],
+        ];
         yield 'state only a transition determines' => [
             '#[Transition(\'$this->id === \PHPVerify\old($this->id)\')] #[Transition(\'$this->uses === \PHPVerify\old($this->uses) + ($this->on === \PHPVerify\old($this->on) ? 0 : 1)\')] '
             . 'final class Lamp { private int $id; private int $uses; private bool $on; #[Ensures(\'$this->id === $id && $this->uses === 0 && $this->on === false\')] public function __construct(int $id) { $this->id = $id; $this->uses = 0; $this->on = false; } '
