@@ -193,6 +193,49 @@ readonly class FunctionVerifier
     }
 
     /**
+     * Explores code outside all classes that has the parameters and the preconditions of a function, `this` included.
+     *
+     * Its calls stand for whatever verified contracts allow, a call of the function itself too, so what holds on all
+     * its paths follows from the contracts. The obligations are collected, not decided.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Verified function.
+     * @param Stmt\Function_ $probe Function whose name-resolved body is explored; its own signature is not read.
+     * @param TypeInterface $type Type of the value the body returns.
+     * @param VerificationScope $scope Source declarations and verified callees.
+     * @return ExplorationData Paths of the body.
+     * @throws UnsupportedException When any stage leaves the supported subset.
+     */
+    public function probe(Stmt\Function_|Stmt\ClassMethod $function, Stmt\Function_ $probe, TypeInterface $type, VerificationScope $scope): ExplorationData
+    {
+        $this->engine->size()->begin();
+        $signatures = $this->signatures->withEnums($scope->classes()->enums())->withClasses($scope->classes());
+        $self = $function instanceof Stmt\ClassMethod ? $scope->declarations()->classOf($function) : null;
+        $this->engine->enums()->begin($scope->classes()->enums(), $self);
+        $this->contractCompiler->enums()->begin($scope->classes()->enums(), $self);
+        $entry = $this->beginHeap($probe, $scope);
+        $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
+        $this->describeReachable(array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $signature->parameters)));
+        $contracts = $this->contracts->read($function);
+        $this->restrictFrame($contracts, $signature, $entry);
+        $precondition = $this->precondition($signature, $contracts, $entry);
+        $calls = $this->callResolver($scope, $probe, $signatures);
+        $loops = $this->loopResolver();
+        $execution = $this->engine->analyse($probe->stmts, $signature->parameters, $type, $calls, $loops, $entry, $this->throwables($scope));
+        $nothing = new ExpressionData(SortEnum::Bool, SmtBuilder::true());
+
+        return new ExplorationData(
+            $signature,
+            [...$signature->symbols, ...$this->heapSymbols(), ...$calls->symbols(), ...$loops->symbols()],
+            SmtBuilder::and($precondition, $this->heapFacts()),
+            array_map(static fn (ReturnPointData $point): ReturnPathData => new ReturnPathData($point, $nothing), $execution->returns),
+            array_map(static fn (ThrowPointData $point): ThrowPathData => new ThrowPathData($point, $nothing, null), $execution->throws),
+            $execution->obligations,
+            $entry,
+            ['the callee contracts'],
+        );
+    }
+
+    /**
      * Explores a function and compiles its contracts on every path.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.

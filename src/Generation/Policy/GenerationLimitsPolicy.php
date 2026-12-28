@@ -22,6 +22,8 @@ readonly class GenerationLimitsPolicy
      * @param int $states Most states per class that are reached by such calls.
      * @param int $setups Most argument lists tried for one method in one state.
      * @param int $setupSolverCalls Most solver queries for all such states.
+     * @param int $observations Most observations of the state after one way in which a call ends.
+     * @param int $observationSolverCalls Most solver queries for the state after all calls.
      * @param int $seconds Seconds after which no further query is asked.
      */
     public function __construct(
@@ -37,6 +39,8 @@ readonly class GenerationLimitsPolicy
         private int $states = 16,
         private int $setups = 3,
         private int $setupSolverCalls = 600,
+        private int $observations = 10,
+        private int $observationSolverCalls = 900,
         private int $seconds = 60,
     ) {}
 
@@ -158,6 +162,26 @@ readonly class GenerationLimitsPolicy
     public function maxSetupSolverCalls(): int
     {
         return $this->setupSolverCalls;
+    }
+
+    /**
+     * Returns the most observations of the state after one way in which a call ends: its return, or one exception class.
+     *
+     * @return int Number of observations; 0 asserts no state.
+     */
+    public function maxObservations(): int
+    {
+        return $this->observations;
+    }
+
+    /**
+     * Returns the most solver queries for the state after all calls of one function.
+     *
+     * @return int Number of queries.
+     */
+    public function maxObservationSolverCalls(): int
+    {
+        return $this->observationSolverCalls;
     }
 
     /**

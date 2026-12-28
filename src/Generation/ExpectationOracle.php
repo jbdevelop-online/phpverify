@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace PHPVerify\Generation;
 
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Generation\Data\InputData;
+use PHPVerify\Generation\Data\ProbeData;
 use PHPVerify\Generation\Exception\GenerationLimitException;
+use PHPVerify\Generation\Exception\UndecidedException;
 use PHPVerify\Generation\Exception\UnestablishedException;
 use PHPVerify\Generation\Expectation\ExpectationInterface;
 use PHPVerify\Generation\Expectation\ReturnExpectation;
 use PHPVerify\Generation\Expectation\ThrowExpectation;
+use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\Verification\Data\ReturnPathData;
 use PHPVerify\Verification\Data\ThrowPathData;
@@ -27,6 +31,8 @@ final readonly class ExpectationOracle
 {
     /** Classes that also match a failure to call the function at all. */
     private const array INDISTINCT = ['throwable', 'error'];
+
+    private const string OBSERVED = 'g!observed';
 
     /**
      * @param ValueEstablisher $values Establishes values within the limits.
@@ -69,19 +75,55 @@ final readonly class ExpectationOracle
      *
      * @param ExplorationData $exploration Explored function.
      * @param string $called Condition of the call.
-     * @return ReturnExpectation Expected result.
-     * @throws UnestablishedException When it is not certain.
+     * @return ReturnExpectation Expected result, without a value when none is certain.
+     * @throws UndecidedException When the solver is undecided.
      * @throws GenerationLimitException When a limit is exceeded.
      */
     private function result(ExplorationData $exploration, string $called): ReturnExpectation
     {
-        $result = $exploration->result ?? throw new UnestablishedException('nothing is returned to compare');
+        $result = $exploration->result;
+        if ($result === null) {
+            return new ReturnExpectation(null, 'nothing is returned to compare');
+        }
         $outcomes = array_map(static fn (ReturnPathData $return): string => SmtBuilder::and($return->point->path, SmtBuilder::or(
             $return->admitted ?? SmtBuilder::true(),
             self::isReturned($return, $result),
         )), $exploration->returns);
 
-        return new ReturnExpectation($this->values->establish($exploration->symbols, SmtBuilder::and($called, SmtBuilder::or(...$outcomes)), $result));
+        try {
+            return new ReturnExpectation($this->values->establish($exploration->symbols, SmtBuilder::and($called, SmtBuilder::or(...$outcomes)), $result));
+        } catch (UndecidedException $exception) {
+            throw $exception;
+        } catch (UnestablishedException $exception) {
+            return new ReturnExpectation(null, $exception->getMessage());
+        }
+    }
+
+    /**
+     * Establishes the value a probe returns, which the contracts of the calls it makes must determine.
+     *
+     * The call under test is known to end as the probe assumes, so paths on which it ends differently are left out.
+     *
+     * @param ProbeData $probe Explored probe.
+     * @param InputData $input Concrete arguments.
+     * @return ValueInterface Value.
+     * @throws UnestablishedException When it is not certain or reading it may fail.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    public function observe(ProbeData $probe, InputData $input): ValueInterface
+    {
+        $exploration = $probe->exploration;
+        $called = SmtBuilder::and($exploration->precondition, $input->matches($exploration));
+        $failures = array_merge(...array_map($exploration->obligations->conditions(...), ObligationEnum::cases()));
+        $value = new ExpressionData($probe->type, self::OBSERVED);
+        $outcomes = array_map(static fn (ReturnPathData $return): string => SmtBuilder::and($return->point->path, self::isReturned($return, $value)), $exploration->returns);
+
+        return $this->values->establish(
+            [...$exploration->symbols, self::OBSERVED => $probe->type->smtSort()],
+            SmtBuilder::and($called, SmtBuilder::or(...$outcomes)),
+            $value,
+            SmtBuilder::and($called, SmtBuilder::or(...$failures)),
+        );
     }
 
     /**

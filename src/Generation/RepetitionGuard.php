@@ -84,7 +84,7 @@ final readonly class RepetitionGuard
      * @param VerificationScope $scope Scope recording the callees.
      * @return bool True with a loop.
      */
-    private function hasLoop(Stmt\Function_|Stmt\ClassMethod $function, VerificationScope $scope): bool
+    public function hasLoop(Stmt\Function_|Stmt\ClassMethod $function, VerificationScope $scope): bool
     {
         $finder = new NodeFinder();
         $pending = [$function];
