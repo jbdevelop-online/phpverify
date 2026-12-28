@@ -31,8 +31,19 @@ final class VerificationScope
     /**
      * @param DeclarationRegistry $declarations Declarations calls are resolved against.
      * @param ClassRegistry $classes Classes whose objects the source's functions may use.
+     * @param bool $walksObjects Whether some code of the source may change properties of any object through array_walk() or an ArrayObject.
      */
-    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([])) {}
+    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([]), private readonly bool $walksObjects = false) {}
+
+    /**
+     * Tells whether some code of the source, wherever it is, may change properties of any object through array_walk() or an ArrayObject.
+     *
+     * @return bool True when no class restricts which code writes its properties.
+     */
+    public function walksObjects(): bool
+    {
+        return $this->walksObjects;
+    }
 
     /**
      * Returns the classes of the source.

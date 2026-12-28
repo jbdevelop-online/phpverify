@@ -306,6 +306,9 @@ final class TransitionTest extends TestCase
         yield 'method iterating over its object by reference' => ['public function run(): void { foreach ($this as &$value) { $value = 0; } }', true];
         yield 'static method iterating over an object by reference' => ['public static function run(Counter $c): void { foreach ($c as &$value) { $value = 0; } }', true];
         yield 'method walking its object' => ['public function run(): void { \array_walk($this, "settype", "string"); }', true];
+        yield 'static method wrapping an object in an ArrayObject' => ['public static function run(Counter $c): void { $o = new \ArrayObject($c); $o["\0Counter\0n"] = 0; }', true];
+        yield 'static method exchanging the object of an ArrayObject' => ['public static function run(\ArrayObject $o, Counter $c): void { $o->exchangeArray($c); }', true];
+        yield 'static method wrapping an array' => ['public static function run(): \ArrayIterator { return new \ArrayIterator([1]); }', false];
         yield 'static method creating an object' => ['public static function run(): Counter { return new Counter(0); }', false];
     }
 
@@ -402,6 +405,7 @@ final class TransitionTest extends TestCase
         yield 'own property bound to an existing object' => ['$this->n = &$other->n;', true];
         yield 'constructor callable of an existing object' => ['[$other, "__construct"](null);', true];
         yield 'elements bound by destructuring' => ['[&$item] = $this->list;', true];
+        yield 'existing object wrapped in an ArrayObject' => ['$o = new \ArrayObject($other); $o["\0Counter\0n"] = 0;', true];
         yield 'constructor of an existing object' => ['$other?->__construct(null);', true];
     }
 
