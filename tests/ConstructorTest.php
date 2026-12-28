@@ -673,7 +673,7 @@ final class ConstructorTest extends TestCase
         yield 'iterator over an array property' => ['class Items { private array $items = []; public function getIterator(): \Iterator { return new \ArrayIterator($this->items); } }', true];
         yield 'iterator over a promoted array property' => ['class Items { public function __construct(private array $items) {} public function getIterator(): \Iterator { return new \ArrayIterator($this->items); } }', true];
         yield 'ArrayObject of an array' => ['function apply(array $a): \ArrayObject { $o = new \ArrayObject([], \ArrayObject::ARRAY_AS_PROPS); $o->exchangeArray((array) $a); return new \ArrayObject(); }', true];
-        yield 'computed name with one argument' => ['function apply(Positive $p, string $f): void { $f($p); }', true];
+        yield 'computed name with one argument' => ['function tamper(Positive $p, string $f): void { $f($p); }', false];
         yield 'computed name with a literal first argument' => ['function apply(string $f, Positive $p): void { $f([1], $p); $f(1, $p); }', true];
         yield 'computed name as first-class callable' => ['function apply(string $f): \Closure { return $f(...); }', true];
         yield 'closure called at once' => ['function apply(Positive $p): void { (function ($a, $b) {})($p, 1); (fn ($a, $b) => 1)($p, 1); }', true];
@@ -694,7 +694,17 @@ final class ConstructorTest extends TestCase
         yield 'array callable with a computed method as first-class callable' => ['function exchange(\ArrayObject $o, string $m): \Closure { return [$o, $m](...); }', false];
         yield 'computed method called by call_user_func' => ['function tamper(\ArrayObject $o, Positive $p): void { \call_user_func([$o, "exchange" . "Array"], $p); }', false];
         yield 'computed method called by call_user_func_array' => ['function tamper(\ArrayObject $o, string $m, array $a): void { \call_user_func_array(args: $a, callback: [$o, $m]); }', false];
-        yield 'computed class name without objects' => ['class Items { private array $items = []; public function run(string $c): void { new $c(); new $c("x", 1, [2], $this->items); } }', true];
+        yield 'computed method in a variable' => ['function tamper(\ArrayObject $o, Positive $p): void { $c = [$o, "exchange" . "Array"]; $c($p); $o["\0Positive\0n"] = -1; }', false];
+        yield 'computed method in a variable called by call_user_func' => ['function tamper(\ArrayObject $o, Positive $p): void { $c = [$o, "exchange" . "Array"]; \call_user_func($c, $p); }', false];
+        yield 'closure of a computed method' => ['function tamper(\ArrayObject $o, Positive $p): void { \Closure::fromCallable([$o, "exchange" . "Array"])($p); }', false];
+        yield 'closure invoked by its method' => ['function tamper(\ArrayObject $o, Positive $p): void { \Closure::fromCallable([$o, "exchange" . "Array"])->__invoke($p); }', false];
+        yield 'unpacked callable' => ['function tamper(array $c, Positive $p): void { [...$c]($p); }', false];
+        yield 'object in an array passed to a callable in a variable' => ['function tamper(callable $c, Positive $p): void { $c([0, $p, [], null]); }', false];
+        yield 'object in an array passed to a computed method' => ['function tamper(\ArrayObject $o, Positive $p): void { $m = "__un" . "serialize"; $o->$m([0, $p, [], null]); }', false];
+        yield 'object in an array passed to a computed class' => ['function tamper(Positive $p): void { $c = "RecursiveArray" . "Iterator"; $o = (new $c([$p]))->getChildren(); $o["\0Positive\0n"] = -1; }', false];
+        yield 'array property passed to a computed class' => ['class Items { private array $items = []; public function run(string $c): object { return new $c($this->items); } }', false];
+        yield 'callable in a variable without objects' => ['function apply(callable $c): void { $c(); $c("x"); $c([1, ["a" => 2.5]]); \call_user_func($c, "x"); }', true];
+        yield 'computed class name without objects' => ['class Items { public function run(string $c): void { new $c(); new $c("x", 1, [2]); } }', true];
         yield 'computed method name without objects' => ['function apply(\ArrayObject $o, string $m): void { $o->$m(); $o->$m("x", [1]); [$o, $m]("x"); }', true];
         yield 'computed method of the same object' => ['class Items { public function run(string $m, Positive $p): void { $this->$m($p); [$this, $m]($p); } }', true];
         yield 'computed name with literals' => ['function apply(string $f): void { $f("UTF-16BE", "UTF-8", "x"); }', true];
@@ -778,6 +788,18 @@ final class ConstructorTest extends TestCase
             $wrapper->$method($object);
 
             return $wrapper;
+        }];
+        yield 'computed method in a variable' => [static function (object $object): \ArrayAccess {
+            $wrapper = new \ArrayObject();
+            $callable = [$wrapper, 'exchange' . 'Array'];
+            $callable($object);
+
+            return $wrapper;
+        }];
+        yield 'object in an array given to a computed class' => [static function (object $object): \ArrayAccess {
+            $class = 'RecursiveArray' . 'Iterator';
+
+            return (new $class([$object]))->getChildren();
         }];
         yield 'restored state' => [static function (object $object): \ArrayAccess {
             $wrapper = new \ArrayObject();
