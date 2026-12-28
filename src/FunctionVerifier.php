@@ -305,12 +305,13 @@ readonly class FunctionVerifier
         $this->engine->enums()->begin($scope->classes()->enums(), $self);
         $this->contractCompiler->enums()->begin($scope->classes()->enums(), $self);
         $entry = $this->beginHeap($probe, $scope);
+        $calls = $this->callResolver($scope, $probe, $signatures);
+        $this->contractCompiler->queries()->begin($calls, $function);
         $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
         $this->describeReachable(array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $signature->parameters)));
         $contracts = $this->contracts->read($function);
         $this->restrictFrame($contracts, $signature, $entry);
         $precondition = $this->precondition($signature, $contracts, $entry);
-        $calls = $this->callResolver($scope, $probe, $signatures);
         $loops = $this->loopResolver();
         $execution = $this->engine->analyse($probe->stmts, $signature->parameters, $type, $calls, $loops, $entry, $this->throwables($scope));
         $nothing = new ExpressionData(SortEnum::Bool, SmtBuilder::true());
@@ -344,6 +345,8 @@ readonly class FunctionVerifier
         $this->engine->enums()->begin($scope?->classes()->enums(), $self);
         $this->contractCompiler->enums()->begin($scope?->classes()->enums(), $self);
         $entry = $this->beginHeap($function, $scope);
+        $calls = $scope === null ? null : $this->callResolver($scope, $function, $signatures);
+        $this->contractCompiler->queries()->begin($calls, $function);
         $signature = $this->withReceiver($signatures->read($function, $this->engine->integers()), $function, $scope);
         if ($admission) {
             $this->describeReachable(array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $signature->parameters)));
@@ -361,7 +364,6 @@ readonly class FunctionVerifier
         $compatibility = $this->compatibility($signatures);
         $this->assertEntryCompatible($compatibility, $abstracts, $signature, $contracts, $entry);
         $construction = SignatureReader::isConstructor($function) ? $this->construction($function, $scope, $signature, $entry) : null;
-        $calls = $scope === null ? null : $this->callResolver($scope, $function, $signatures);
         $loops = $this->loopResolver();
         $variables = $construction === null ? $signature->parameters : [...$signature->parameters, 'this' => $construction->object];
         $execution = $this->engine->analyse($this->body($function), $variables, $signature->returnSort, $calls, $loops, $construction?->heap ?? $entry, $this->throwables($scope));
@@ -469,7 +471,7 @@ readonly class FunctionVerifier
      */
     protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function, SignatureReader $signatures): ContractCallResolver
     {
-        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants(), $this->engine->size(), $this->engine->enums(), $this->engine->functions());
+        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants(), $this->engine->size(), $this->engine->enums(), $this->engine->functions(), $this->contractCompiler->queries());
     }
 
     /**
@@ -980,7 +982,7 @@ readonly class FunctionVerifier
      */
     protected function compatibility(SignatureReader $signatures): ContractCompatibility
     {
-        return new ContractCompatibility($signatures, $this->contracts, $this->engine->integers(), $this->contractCompiler->heaps(), $this->clauses(...), $this->frameResolver());
+        return new ContractCompatibility($signatures, $this->contracts, $this->engine->integers(), $this->contractCompiler->heaps(), $this->clauses(...), $this->frameResolver(), $this->contractCompiler->queries());
     }
 
     /**

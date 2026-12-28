@@ -68,6 +68,7 @@ class ExpressionCompiler
      * @param BuiltinFunctionRegistry $builtins Supported built-in global functions.
      * @param HeapScope $heaps Heap services of the current analysis; share it with the contract compiler.
      * @param EnumScope $enums Enums the current analysis may name; share it with the contract compiler.
+     * @param QueryScope $queries Query methods contracts may call; only the rules of the contract compiler use it.
      */
     public function __construct(
         private readonly IntegerSemanticsInterface $integers = new BoundedIntegerSemantics(),
@@ -78,6 +79,7 @@ class ExpressionCompiler
         private readonly BuiltinFunctionRegistry $builtins = new BuiltinFunctionRegistry(),
         private readonly HeapScope $heaps = new HeapScope(),
         private readonly EnumScope $enums = new EnumScope(),
+        private readonly QueryScope $queries = new QueryScope(),
     ) {
         $this->rules = $rules ?? $this->defaultRules();
     }
@@ -292,6 +294,16 @@ class ExpressionCompiler
     public function enums(): EnumScope
     {
         return $this->enums;
+    }
+
+    /**
+     * Returns the query methods contracts may call.
+     *
+     * @return QueryScope Queries of the current analysis.
+     */
+    public function queries(): QueryScope
+    {
+        return $this->queries;
     }
 
     /**

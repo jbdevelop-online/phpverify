@@ -154,7 +154,7 @@ final class EnumOperationTest extends ProjectTestCase
         yield 'private method' => ['#[\PHPVerify\Ensures(\'$result === 1\')] private function hidden(): int { return 1; }', $caller('true', '(Size $s): int', 'return $s->hidden();'), 'f', $unknown, 'accessible'];
         yield 'static method called on a case' => [$of, $caller('true', '(Size $s): Size', 'return $s->of(true);'), 'f', $unknown, 'accessible instance method'];
         yield 'undeclared method' => ['', $caller('true', '(Size $s): int', 'return $s->other();'), 'f', $unknown, 'accessible instance method'];
-        yield 'self in a class stays unsupported' => ['', 'final class Box { #[\PHPVerify\Ensures(\'true\')] public function same(): self { return $this; } }', 'Box::same', $unknown, 'relative class name self'];
+        yield 'self in a class' => ['', 'final class Box { #[\PHPVerify\Ensures(\'true\')] public function same(): self { return $this; } }', 'Box::same', $verified];
         yield 'invariant over the value of a case' => ['', '#[\PHPVerify\Invariant(\'$this->count >= $this->size->value\')] final class Box { #[\PHPVerify\Requires(\'$count >= $size->value\')] #[\PHPVerify\Ensures(\'$this->count === $count\')] public function __construct(private int $count, private Size $size) {} #[\PHPVerify\Ensures(\'$result > 0\')] public function count(): int { return $this->count; } }', 'Box::count', $verified];
         yield 'invariant broken' => ['', '#[\PHPVerify\Invariant(\'$this->count >= $this->size->value\')] final class Box { #[\PHPVerify\Ensures(\'$this->count === $count\')] public function __construct(private int $count, private Size $size) {} }', 'Box::__construct', $unknown, 'invariant'];
     }
