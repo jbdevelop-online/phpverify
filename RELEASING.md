@@ -19,7 +19,7 @@ Changes to verification semantics, extension contracts, CLI arguments or exit co
 
 ## 2. Prepare the release
 
-On a branch from up-to-date `main`:
+On a branch from up-to-date `main`, or, for a patch release while `main` holds unreleased functionality, on a maintenance branch `release/vX.Y.Z` from the tag of the release it corrects:
 
 1. Move the entries under `## [Unreleased]` in `CHANGELOG.md` into a new `## [X.Y.Z] - YYYY-MM-DD` section, dated with the intended release date, and leave `## [Unreleased]` empty.
 2. Add migration notes for every breaking change or deprecation.
@@ -42,11 +42,11 @@ All checks must pass. The example command must exit with status 0.
 
 ## 4. Review and merge
 
-Open a pull request against `main` with the changelog section as its description. Merge only after review.
+Open a pull request against `main` with the changelog section as its description. Merge only after review. A maintenance branch is merged into `main` too, so that `main` contains the correction and its changelog section.
 
 ## 5. Tag
 
-Tag the merged commit on `main`, not the release branch:
+Tag the merged commit on `main`, not the release branch. For a patch release from a maintenance branch, tag the verified last commit of that branch instead, since the merged commit contains unreleased functionality: replace the first two commands by `git switch release/vX.Y.Z` and `git pull --ff-only origin release/vX.Y.Z`.
 
 ```sh
 git switch main
