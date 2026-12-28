@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Bridge\Console;
 
 use PHPVerify\Runner\Data\GenerationRequestData;
+use PHPVerify\Runner\Enum\RunOptionEnum;
 use PHPVerify\Runner\GenerationRunner;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Input\InputInterface;
@@ -31,8 +32,8 @@ final class GenerateTestsCommand extends AbstractRunnerCommand
     {
         parent::configure();
         $this
-            ->addOption('check', null, InputOption::VALUE_NONE, 'Report files that are missing or not up to date without writing any')
-            ->addOption('overwrite', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Test file to replace although it was edited or not generated');
+            ->addOption('check', null, InputOption::VALUE_NONE, RunOptionEnum::Check->description())
+            ->addOption('overwrite', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, RunOptionEnum::Overwrite->description());
     }
 
     /** @inheritDoc */

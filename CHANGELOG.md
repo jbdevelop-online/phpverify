@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Help and version of the standalone command: `phpverify help [<command>]`, `--help` and `-h`, also after a command, and `--version` and `-V`. Help shows the options, examples and exit statuses. Both need no configuration, sources or Z3.
+- Mistyped commands and options are named with the correct form.
+
 ### Fixed
 
 - The installation instructions work without a GitHub token: they use the repository type `git`, which does not use the GitHub API.

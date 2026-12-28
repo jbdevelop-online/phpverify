@@ -6,6 +6,8 @@ namespace PHPVerify\Runner;
 
 use PHPVerify\Runner\Data\GenerationRequestData;
 use PHPVerify\Runner\Data\RunRequestData;
+use PHPVerify\Runner\Enum\RunnerCommandEnum;
+use PHPVerify\Runner\Enum\RunOptionEnum;
 use PHPVerify\Runner\Exception\ConfigurationException;
 
 /**
@@ -13,10 +15,6 @@ use PHPVerify\Runner\Exception\ConfigurationException;
  */
 final readonly class CommandLine
 {
-    /** Synopsis shown for invalid arguments. */
-    public const string USAGE = 'Usage: phpverify verify [--config=FILE] [--exclude=PATH]... [--format=text|json] [--] [<file-or-directory>...]'
-        . "\n       phpverify generate-tests [--check] [--overwrite=FILE]... [--config=FILE] [--exclude=PATH]... [--format=text|json] [--] [<file-or-directory>...]";
-
     /**
      * Tells whether the arguments name the command generating tests.
      *
@@ -25,7 +23,7 @@ final readonly class CommandLine
      */
     public function isGeneration(array $arguments): bool
     {
-        return ($arguments[0] ?? null) === 'generate-tests';
+        return ($arguments[0] ?? null) === RunnerCommandEnum::GenerateTests->value;
     }
 
     /**
@@ -38,7 +36,7 @@ final readonly class CommandLine
      */
     public function parseGeneration(array $arguments, string $workingDirectory): GenerationRequestData
     {
-        [$request, $options] = $this->request('generate-tests', ['overwrite'], ['check'], $arguments, $workingDirectory);
+        [$request, $options] = $this->request(RunnerCommandEnum::GenerateTests, $arguments, $workingDirectory);
 
         return new GenerationRequestData($request, $options['check'] !== [], $options['overwrite']);
     }
@@ -53,29 +51,26 @@ final readonly class CommandLine
      */
     public function parse(array $arguments, string $workingDirectory): RunRequestData
     {
-        return $this->request('verify', [], [], $arguments, $workingDirectory)[0];
+        return $this->request(RunnerCommandEnum::Verify, $arguments, $workingDirectory)[0];
     }
 
     /**
-     * Reads the options every command has and those one adds.
+     * Reads the options of a command.
      *
-     * @param string $command Expected command.
-     * @param list<string> $valued Further options with a value.
-     * @param list<string> $flags Further options without a value.
+     * @param RunnerCommandEnum $command Expected command.
      * @param list<string> $arguments Arguments after the script name.
      * @param string $workingDirectory Absolute current directory.
      * @return array{RunRequestData, array<string, list<string>>} Request, and the values given for each option.
      * @throws ConfigurationException When the command or an option is unknown.
      */
-    private function request(string $command, array $valued, array $flags, array $arguments, string $workingDirectory): array
+    private function request(RunnerCommandEnum $command, array $arguments, string $workingDirectory): array
     {
-        if (array_shift($arguments) !== $command) {
-            throw new ConfigurationException(self::USAGE);
+        if (array_shift($arguments) !== $command->value) {
+            throw new ConfigurationException("The command is not {$command->value}.");
         }
 
         $paths = [];
-        $valued = ['config', 'exclude', 'format', ...$valued];
-        $options = array_fill_keys([...$valued, ...$flags], []);
+        $options = array_fill_keys(array_column($command->options(), 'value'), []);
         while ($arguments !== []) {
             $argument = array_shift($arguments);
             if ($argument === '--') {
@@ -86,14 +81,8 @@ final readonly class CommandLine
                 $paths[] = $argument;
                 continue;
             }
-            if (in_array($argument, array_map(static fn (string $flag): string => "--{$flag}", $flags), true)) {
-                $options[substr($argument, 2)][] = '';
-                continue;
-            }
-            if (preg_match('/^--(' . implode('|', $valued) . ')=(.+)$/s', $argument, $option) !== 1) {
-                throw new ConfigurationException("Unknown option {$argument}\n" . self::USAGE);
-            }
-            $options[$option[1]][] = $option[2];
+            [$option, $value] = $this->option($command, $argument);
+            $options[$option->value][] = $value;
         }
 
         return [new RunRequestData(
@@ -103,5 +92,27 @@ final readonly class CommandLine
             array_pop($options['config']),
             array_pop($options['format']) ?? 'text',
         ), $options];
+    }
+
+    /**
+     * Reads one option.
+     *
+     * @param RunnerCommandEnum $command Command having the option.
+     * @param string $argument Argument starting with a dash.
+     * @return array{RunOptionEnum, string} Option and its value, which is empty for flags.
+     * @throws ConfigurationException When the command has no such option or its form is wrong.
+     */
+    private function option(RunnerCommandEnum $command, string $argument): array
+    {
+        [$name, $value] = [...explode('=', $argument, 2), null];
+        $option = str_starts_with($name, '--') ? RunOptionEnum::tryFrom(substr($name, 2)) : null;
+        if ($option === null || !in_array($option, $command->options(), true)) {
+            throw new ConfigurationException("Unknown option {$argument}; a path starting with a dash follows --.");
+        }
+        if ($option->hasValue() ? ($value ?? '') === '' : $value !== null) {
+            throw new ConfigurationException("Unknown option {$argument}; write {$option->form()}.");
+        }
+
+        return [$option, $value ?? ''];
     }
 }

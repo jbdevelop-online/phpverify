@@ -58,6 +58,8 @@ Installed as a development dependency, the executable is available at `vendor/bi
 vendor/bin/phpverify verify [--config=FILE] [--exclude=PATH]... [--format=text|json] [--] [<file-or-directory>...]
 ```
 
+`vendor/bin/phpverify help` lists the commands, `vendor/bin/phpverify help verify` or `verify --help` the options, examples and exit statuses of one, and `--version` the installed version.
+
 Named files are read whatever their extension; directories are searched for `.php` files in name order, without following links. An exclusion names a file or directory, whose contents are then excluded too; `*` and `?` match within one path segment. A path starting with `-` follows `--`.
 
 **Configuration.** `phpverify.json` in the current directory, or the file named by `--config`, sets the defaults for every way of running PHPVerify. Its paths are relative to the file itself:
@@ -572,7 +574,7 @@ Class names end with their role (`…Rule`, `…Handler`, `…Data`, `…Enum`, 
 | --- | --- |
 | `src/` | Public entry points: `SourceVerifier`, `FunctionVerifier`, `VerificationResult`, `VerificationStatus`, the `Requires`, `Ensures`, `Throws`, `Modifies`, `Invariant` and `Transition` attributes. |
 | `src/Project/` | `DeclarationIndex`, which combines separately parsed files, and the files and results of a project. |
-| `src/Runner/` | `VerificationRunner` and `GenerationRunner`, which every entry point uses: configuration, source discovery, generated files (`TestFileStore`), and the reports in `Report/`. |
+| `src/Runner/` | `VerificationRunner` and `GenerationRunner`, which every entry point uses: configuration, source discovery, generated files (`TestFileStore`), and the reports in `Report/`. `StandaloneApplication` is the `phpverify` executable with its help. |
 | `src/Generation/` | Test generation without PHPUnit: `TestPlanner`, inputs (`InputGenerator`, `ObjectBuilder`), object states (`StateEstablisher`, `SequenceExplorer`), what is observed after a call (`StateProber`), their `Value/`s and established outcomes (`Expectation/`). `PhpUnit/` renders the plans. |
 | `src/Bridge/` | Optional console commands shared by the Laravel service provider and the Symfony bundle. |
 | `src/Analysis/Heap/` | The symbolic heap (`HeapScope`), modification frames (`FrameResolver`), loop heap effects and class trust. |

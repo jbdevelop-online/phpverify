@@ -3,26 +3,9 @@
 
 declare(strict_types=1);
 
-use PHPVerify\Runner\CommandLine;
-use PHPVerify\Runner\Data\GenerationRequestData;
-use PHPVerify\Runner\Exception\ConfigurationException;
-use PHPVerify\Runner\GenerationRunner;
 use PHPVerify\Runner\Output\StreamReportOutput;
-use PHPVerify\Runner\VerificationRunner;
-use PHPVerify\VerificationStatus;
+use PHPVerify\Runner\StandaloneApplication;
 
 require $GLOBALS['_composer_autoload_path'] ?? __DIR__ . '/../vendor/autoload.php';
 
-try {
-    $arguments = array_slice($argv, 1);
-    $command = new CommandLine();
-    $output = new StreamReportOutput(STDOUT, STDERR);
-    $request = $command->isGeneration($arguments)
-        ? $command->parseGeneration($arguments, (string) getcwd())
-        : $command->parse($arguments, (string) getcwd());
-} catch (ConfigurationException $exception) {
-    fwrite(STDERR, "{$exception->getMessage()}\n");
-    exit(VerificationStatus::Unknown->exitCode());
-}
-
-exit($request instanceof GenerationRequestData ? (new GenerationRunner())->run($request, $output) : (new VerificationRunner())->run($request, $output));
+exit((new StandaloneApplication())->run(array_slice($argv, 1), (string) getcwd(), new StreamReportOutput(STDOUT, STDERR)));
