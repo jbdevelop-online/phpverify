@@ -34,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Classes were trusted, and results relying on their invariants verified, although analysed code could write private properties with `mb_convert_variables()`, or put an object into an `ArrayObject` or `ArrayIterator` through a computed class or method name such as `new $class($object)`. Results in sources with such code become unknown.
 - Generation could wait for the solver to write out the state of objects until each query timed out.
 
 ### Known limitations
