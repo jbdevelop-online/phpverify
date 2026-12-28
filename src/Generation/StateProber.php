@@ -102,7 +102,7 @@ final readonly class StateProber
 
         return match (true) {
             $exception !== null => [
-                new Stmt\TryCatch([new Stmt\Expression($call)], [new Stmt\Catch_([new FullyQualified($exception)], new Variable('exception'), [$observation])]),
+                new Stmt\TryCatch([new Stmt\Expression($call)], [new Stmt\Catch_([new FullyQualified($exception)], null, [$observation])]),
                 new Stmt\Expression(new Expr\Throw_(new Expr\New_(new FullyQualified(\LogicException::class)))),
             ],
             $exploration->constructed === null && $exploration->signature->returnSort instanceof VoidType => [new Stmt\Expression($call), $observation],
@@ -179,7 +179,9 @@ final readonly class StateProber
                 $held[] = [$read, $class];
                 yield from $this->identities($read, $class, $given);
             }
-            yield [$read, $property->type];
+            if (self::isCompared($property->type)) {
+                yield [$read, $property->type];
+            }
         }
         foreach ($type->model()->methods as $method) {
             $returned = $method === $declaration->function ? null : $this->query($method, $project);
@@ -233,6 +235,17 @@ final readonly class StateProber
             return null;
         }
 
-        return $type instanceof VoidType ? null : $type;
+        return self::isCompared($type) ? $type : null;
+    }
+
+    /**
+     * Tells whether values of a type can be compared; objects are compared by their state instead.
+     *
+     * @param TypeInterface $type Type.
+     * @return bool True unless there is no value or it is always an object.
+     */
+    private static function isCompared(TypeInterface $type): bool
+    {
+        return !$type instanceof VoidType && !$type instanceof ObjectType;
     }
 }

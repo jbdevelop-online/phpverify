@@ -45,11 +45,11 @@ final readonly class ValueEstablisher
      * Values of models are only proposals: the complete value is returned when no other one is possible.
      *
      * @param array<string, string> $symbols SMT sort by constant name.
-     * @param string $condition Satisfiable Boolean SMT condition.
+     * @param string $condition Boolean SMT condition.
      * @param ExpressionData $term Term whose value is wanted.
      * @param string $failure Boolean SMT condition under which there is no value, which must be impossible.
      * @return ValueInterface Value of the term wherever the condition holds.
-     * @throws UnestablishedException When several values are possible, the solver is undecided or the type is unsupported.
+     * @throws UnestablishedException When no or several values are possible, the solver is undecided or the type is unsupported.
      * @throws GenerationLimitException When a limit is exceeded.
      */
     public function establish(array $symbols, string $condition, ExpressionData $term, string $failure = 'false'): ValueInterface
@@ -128,6 +128,7 @@ final readonly class ValueEstablisher
      * @param string $condition Boolean SMT condition.
      * @param list<ExpressionData> $terms Terms one literal denotes the values of.
      * @return list<ValueInterface|null> Value of each term, or null where it is not readable.
+     * @throws UnestablishedException When the condition is impossible, which leaves nothing open.
      * @throws GenerationLimitException When a limit is exceeded.
      */
     private function values(array $symbols, string $condition, array $terms): array
@@ -138,6 +139,9 @@ final readonly class ValueEstablisher
             $equations[] = SmtBuilder::apply('=', self::SYMBOL . $index, $term->term);
         }
         $result = $this->solver->check($symbols, SmtBuilder::and($condition, ...$equations));
+        if ($result->status === SolverStatus::Unsatisfiable) {
+            throw new UnestablishedException('there is no value');
+        }
         if ($result->model === null) {
             $this->solver->leaveOpen();
         }

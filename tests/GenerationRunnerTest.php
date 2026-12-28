@@ -144,6 +144,18 @@ final class GenerationRunnerTest extends TestCase
         self::assertSame($written, $this->read(self::STOCK_TEST));
     }
 
+    public function testFilesAreUpdatedWhereStateCannotBeRead(): void
+    {
+        $source = "<?php\nnamespace Shop;\nuse PHPVerify\\{Ensures, Modifies};\nfinal class Counter {\n    #[Ensures('\$this->n === \$n')]\n    public function __construct(public int \$n) {}\n}\nfinal class Stock {\n    #[Modifies('\$counter')] #[Ensures('(\$counter === null || \$counter->n === 40) && \$result === 40')]\n    public static function fill(?Counter \$counter): int { if (\$counter !== null) { \$counter->n = 40; } return 40; }\n}\n";
+        $this->files(['src/Stock.php' => $source]);
+        $this->generate();
+        self::assertStringContainsString('[null, 40]', $this->read(self::STOCK_TEST));
+        $this->files(['src/Stock.php' => str_replace('40', '90', $source)]);
+
+        self::assertSame('updated', $this->states($this->generate())[self::STOCK_TEST]);
+        self::assertStringNotContainsString('40', $this->read(self::STOCK_TEST));
+    }
+
     public function testFilesNeedApprovalWhereAnUpdateWouldAlsoRemoveUndecidedTests(): void
     {
         $source = "<?php\nnamespace Shop;\nfinal class Stock {\n    #[\\PHPVerify\\Ensures('\$result === 1')]\n    public static function one(): int { return 1; }\n    #[\\PHPVerify\\Ensures('\$result === \$x')]\n    public static function same(int \$x): int { return \$x; }\n}\n";

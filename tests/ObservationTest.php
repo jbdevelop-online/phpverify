@@ -64,6 +64,12 @@ final class ObservationTest extends GeneratedTestsTestCase
             ],
             ['Seat::take' => ['$n = 3, $this = new \Seat()' => 'returns, then $this->taken() is 3', '$n = 0, $this = new \Seat()->take(3)' => 'throws \DomainException, then $this->taken() is 3']],
         ];
+        yield 'state after an exception where the contract also permits a return' => [
+            'final class Seat { private int $taken; #[Ensures(\'$this->taken === 7\')] public function __construct() { $this->taken = 7; } #[Modifies(\'$this\')] #[Ensures(\'$this->taken === $n\')] #[Throws(\DomainException::class, ensures: \'$this->taken === \PHPVerify\old($this->taken)\')] '
+            . 'public function take(int $n): void { if ($n <= 0) { throw new \DomainException(); } $this->taken = $n; } #[Ensures(\'$result === $this->taken\')] public function taken(): int { return $this->taken; } }',
+            ['{ throw new \DomainException(); }' => '{ $this->taken = $n; throw new \DomainException(); }'],
+            ['Seat::take' => ['$n = 0, $this = new \Seat()->take(3)' => 'throws \DomainException, then $this->taken() is 3']],
+        ];
         yield 'state an exception changes' => [
             'final class Lock { private int $tries; #[Ensures(\'$this->tries === 0\')] public function __construct() { $this->tries = 0; } #[Requires(\'$this->tries < 100\')] #[Modifies(\'$this\')] #[Ensures(\'false\')] #[Throws(\LogicException::class, ensures: \'$this->tries === \PHPVerify\old($this->tries) + 1\')] '
             . 'public function fail(): void { $this->tries = $this->tries + 1; throw new \LogicException(); } #[Ensures(\'$result === $this->tries\')] public function tries(): int { return $this->tries; } }',
@@ -177,14 +183,14 @@ final class ObservationTest extends GeneratedTestsTestCase
      * @param array<string, string> $effects
      */
     #[DataProvider('undecided')]
-    public function testUndecidedOutcomesAreLeftOpen(string $term, array $effects): void
+    public function testUndecidedOutcomesAreLeftOpen(string $term, SolverStatus $answer, array $effects): void
     {
-        $undecided = new class ($this->solver(), $term) implements Solver {
-            public function __construct(private readonly Solver $solver, private readonly string $term) {}
+        $undecided = new class ($this->solver(), $term, $answer) implements Solver {
+            public function __construct(private readonly Solver $solver, private readonly string $term, private readonly SolverStatus $answer) {}
 
             public function check(array $symbols, string $formula): SolverResult
             {
-                return str_contains($formula, $this->term) ? new SolverResult(SolverStatus::Unknown) : $this->solver->check($symbols, $formula);
+                return str_contains($formula, $this->term) ? new SolverResult($this->answer) : $this->solver->check($symbols, $formula);
             }
         };
         $plan = $this->plansOf('final class T { private int $n; #[Ensures(\'$this->n === 0\')] public function __construct() { $this->n = 0; } #[Modifies(\'$this\')] #[Ensures(\'$this->n === 1 && $result === 5\')] public function set(): int { $this->n = 1; return 5; } #[Ensures(\'$result === $this->n\')] public function n(): int { return $this->n; } }', new GenerationLimitsPolicy(calls: 0), $undecided)['T::set'];
@@ -194,12 +200,13 @@ final class ObservationTest extends GeneratedTestsTestCase
     }
 
     /**
-     * @return iterable<string, array{string, array<string, string>}>
+     * @return iterable<string, array{string, SolverStatus, array<string, string>}>
      */
     public static function undecided(): iterable
     {
-        yield 'observation' => ['(= g!value0 g!observed)', ['$this = new \T()' => 'returns 5']];
-        yield 'result, without which the test would compare less' => ['(= g!value0 v_result)', []];
+        yield 'observation' => ['(= g!value0 g!observed)', SolverStatus::Unknown, ['$this = new \T()' => 'returns 5']];
+        yield 'observation whose value the solver did not write out' => ['(= g!value0 g!observed)', SolverStatus::Satisfiable, ['$this = new \T()' => 'returns 5']];
+        yield 'result, without which the test would compare less' => ['(= g!value0 v_result)', SolverStatus::Unknown, []];
     }
 
     public function testObservedValuesAreListedWithTheirTest(): void
@@ -208,6 +215,32 @@ final class ObservationTest extends GeneratedTestsTestCase
 
         self::assertSame(["testA 'one'", 'testA \'one\' $s->n()'], array_keys($tests));
         self::assertSame('2', $tests['testA \'one\' $s->n()']);
+    }
+
+    public function testTheCaughtExceptionDoesNotReplaceAParameter(): void
+    {
+        $plans = $this->assertMeaningful(
+            self::POINT . 'final class Box { #[Ensures(\'$this->p === $p\')] public function __construct(public P $p) {} } #[Modifies(\'$box->p\')] #[Modifies(\'$exception\')] #[Ensures(\'false\')] #[Throws(\DomainException::class, ensures: \'$box->p === $exception && $exception->x === 9\')] function fail(Box $box, P $exception): void { $exception->move(9); $box->p = $exception; throw new \DomainException(); }',
+            ['$box->p = $exception;' => '$box->p = new P(9);', '$exception->move(9);' => ''],
+        );
+
+        self::assertSame('throws \DomainException, then $box->p === $exception is true, $box->p->x() is 9, $exception->x() is 9', self::effects($plans['fail'])['$box = new \Box(new \P(3)), $exception = new \P(3)']);
+    }
+
+    public function testStateThatCannotBeReadIsNoOpenQuestion(): void
+    {
+        $plan = $this->plansOf(self::POINT . '#[Modifies(\'$p\')] #[Ensures(\'$result === 1 && ($p === null || $p->x === 1)\')] function reset(?P $p): int { if ($p !== null) { $p->move(1); } return 1; }')['reset'];
+
+        self::assertSame('returns 1', self::effects($plan)['$p = null']);
+        self::assertSame('returns 1, then $p->x() is 1', self::effects($plan)['$p = new \P(3)']);
+        self::assertTrue($plan->decided, 'The solver answered every query.');
+    }
+
+    public function testValuesThatAreNeverComparedDoNotCountAsObservations(): void
+    {
+        $source = self::POINT . 'final class Box { public P $p; public int $n; #[Ensures(\'$this->n === 0\')] public function __construct(P $p) { $this->p = $p; $this->n = 0; } #[Ensures(\'$result === $this\')] public function same(): Box { return $this; } #[Ensures(\'$result === 5\')] public function five(): int { return 5; } } #[Modifies(\'$box->n\')] #[Ensures(\'$box->n === 2\')] function set(Box $box): void { $box->n = 2; }';
+
+        self::assertSame('returns, then $box->n is 2, $box->five() is 5', self::effects($this->plansOf($source, new GenerationLimitsPolicy(observations: 2))['set'])['$box = new \Box(new \P(3))']);
     }
 
     public function testVariablesOfTheTestDoNotReplaceParameters(): void
