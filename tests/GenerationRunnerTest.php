@@ -133,6 +133,17 @@ final class GenerationRunnerTest extends TestCase
         self::assertNotSame($written, $this->read(self::STOCK_TEST));
     }
 
+    public function testObservedValuesAreNotRemovedBecauseTheSolverWasUndecided(): void
+    {
+        $this->files(['src/Stock.php' => "<?php\nnamespace Shop;\nuse PHPVerify\\{Ensures, Modifies};\nfinal class Counter {\n    private int \$n;\n    #[Ensures('\$this->n === 0')]\n    public function __construct() { \$this->n = 0; }\n    #[Modifies('\$this')] #[Ensures('\$this->n === 1')]\n    public function set(): void { \$this->n = 1; }\n    #[Ensures('\$result === \$this->n')]\n    public function n(): int { return \$this->n; }\n}\nfinal class Stock {\n    #[Modifies('\$counter')] #[Ensures('\$counter->n === 1 && \$result === 5')]\n    public static function fill(Counter \$counter): int { \$counter->set(); return 5; }\n}\n"]);
+        $this->generate();
+        $written = $this->read(self::STOCK_TEST);
+        self::assertStringContainsString("5, ['\$counter->n()' => 1]", $written);
+
+        self::assertSame('undecided', $this->states($this->generate(undecided: 'g!observed'))[self::STOCK_TEST], 'The remaining tests would compare less.');
+        self::assertSame($written, $this->read(self::STOCK_TEST));
+    }
+
     public function testFilesNeedApprovalWhereAnUpdateWouldAlsoRemoveUndecidedTests(): void
     {
         $source = "<?php\nnamespace Shop;\nfinal class Stock {\n    #[\\PHPVerify\\Ensures('\$result === 1')]\n    public static function one(): int { return 1; }\n    #[\\PHPVerify\\Ensures('\$result === \$x')]\n    public static function same(int \$x): int { return \$x; }\n}\n";

@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace PHPVerify\Generation\PhpUnit;
 
 use PhpParser\Error;
+use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\Yield_;
+use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\NodeFinder;
 use PhpParser\Parser;
@@ -29,10 +31,11 @@ final readonly class GeneratedTestReader
     }
 
     /**
-     * Lists the tests: one for each data set, and one for each test method without any.
+     * Lists the tests: one for each data set, and one for each test method without any. Every value compared after the
+     * call is listed too, so that a test that lost one is told from the same test.
      *
      * @param string $content Content of a generated file.
-     * @return array<string, string> Code of each test by its name, which starts with that of the test method.
+     * @return array<string, string> Code of each test, or value, by its name, which starts with that of the test method.
      */
     public function tests(string $content): array
     {
@@ -55,10 +58,34 @@ final readonly class GeneratedTestReader
             }
             foreach ($finder->findInstanceOf($provider->stmts ?? [], Yield_::class) as $set) {
                 $printed = $this->printer->prettyPrintExpr($set);
-                $tests["{$name} " . ($set->key === null ? $printed : $this->printer->prettyPrintExpr($set->key))] = "{$code}\n{$printed}";
+                $test = "{$name} " . ($set->key === null ? $printed : $this->printer->prettyPrintExpr($set->key));
+                $tests[$test] = "{$code}\n{$printed}";
+                foreach ($this->state($set) as $observation => $value) {
+                    $tests["{$test} {$observation}"] = $value;
+                }
             }
         }
 
         return $tests;
+    }
+
+    /**
+     * Lists the values a data set expects after the call, which are its last argument.
+     *
+     * @param Yield_ $set Data set.
+     * @return array<string, string> Code of the value by that of the expression having it.
+     */
+    private function state(Yield_ $set): array
+    {
+        $arguments = $set->value instanceof Array_ ? $set->value->items : [];
+        $last = array_pop($arguments)?->value;
+        $state = [];
+        foreach ($last instanceof Array_ ? $last->items : [] as $item) {
+            if ($item->key instanceof String_ && str_starts_with($item->key->value, '$')) {
+                $state[$item->key->value] = $this->printer->prettyPrintExpr($item->value);
+            }
+        }
+
+        return $state;
     }
 }

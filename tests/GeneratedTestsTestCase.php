@@ -45,11 +45,21 @@ abstract class GeneratedTestsTestCase extends TestCase
     }
 
     /**
-     * Describes the established outcomes of a plan.
+     * Describes how the calls of a plan end.
      *
-     * @return array<string, string> Outcome by input.
+     * @return array<string, string> Outcome by input, without the state after the call.
      */
     protected static function outcomes(TestPlanData $plan): array
+    {
+        return array_map(static fn (string $outcome): string => explode(', then ', $outcome)[0], self::effects($plan));
+    }
+
+    /**
+     * Describes the established outcomes of a plan.
+     *
+     * @return array<string, string> Outcome by input, with the state after the call.
+     */
+    protected static function effects(TestPlanData $plan): array
     {
         return array_column(array_map(static fn (TestCaseData $case): array => [$case->input->describe(), $case->expectation->describe()], $plan->cases), 1, 0);
     }

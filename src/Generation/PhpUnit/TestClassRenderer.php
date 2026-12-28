@@ -14,6 +14,7 @@ use PhpParser\Node\Param;
 use PhpParser\Node\Stmt;
 use PhpParser\Node\UnionType;
 use PhpParser\PrettyPrinter\Standard;
+use PHPVerify\Generation\Data\ObservedValueData;
 use PHPVerify\Generation\Data\TestCaseData;
 use PHPVerify\Generation\Data\TestPlanData;
 use PHPVerify\Generation\Expectation\ReturnExpectation;
@@ -102,7 +103,8 @@ final readonly class TestClassRenderer
     }
 
     /**
-     * Groups cases that share a test method: those that return, and those that throw the same class.
+     * Groups cases that share a test method: those that return, and those that throw the same class, if the same is
+     * compared.
      *
      * @param list<TestCaseData> $cases Cases.
      * @return list<non-empty-list<TestCaseData>> Groups in order of appearance.
@@ -111,7 +113,8 @@ final readonly class TestClassRenderer
     {
         $groups = [];
         foreach ($cases as $case) {
-            $groups[$case->expectation instanceof ThrowExpectation ? $case->expectation->class : ''][] = $case;
+            $end = $case->expectation instanceof ThrowExpectation ? $case->expectation->class : ($case->expectation instanceof ReturnExpectation && $case->expectation->value !== null ? '=' : '');
+            $groups[implode("\n", [$end, ...$this->observations($case, [])])][] = $case;
         }
 
         return array_values($groups);
@@ -145,16 +148,38 @@ final readonly class TestClassRenderer
         $types = array_combine($variables, array_map(fn (string $variable): string => $this->type($plan, $variable), $variables));
         $prepared = array_filter($types, static fn (string $variable): bool => self::needsCalls($variable, $cases), ARRAY_FILTER_USE_KEY);
         $parameters = array_map(static fn (string $variable): string => (isset($prepared[$variable]) ? '\Closure' : $types[$variable]) . ' $' . $names[$variable], $variables);
+        $names['result'] = self::free('result', $names);
+        $observations = $this->observations($cases[0], $names);
+        $lines = $asserted = [];
         if ($first instanceof ReturnExpectation) {
-            $expected = self::free('expected', $variables);
-            $parameters[] = $this->printed($plan, $plan->declaration->function->returnType) . " \${$expected}";
-            $body = "        self::assertSame(\${$expected}, {$call});\n";
+            $isRead = array_filter($observations, static fn (string $observation): bool => str_starts_with($observation, "\${$names['result']}")) !== [];
+            $isCompared = $first->value !== null;
+            if ($isCompared) {
+                $expected = self::free('expected', $names);
+                $parameters[] = $this->printed($plan, $plan->declaration->function->returnType) . " \${$expected}";
+                $asserted[] = "self::assertSame(\${$expected}, " . ($observations === [] ? $call : "\${$names['result']}") . ');';
+            }
+            if ($observations !== []) {
+                $lines = [$isRead || $isCompared ? "\${$names['result']} = {$call};" : "{$call};"];
+            }
         } elseif ($first instanceof ThrowExpectation) {
-            $body = "        \$this->expectException(\\{$first->class}::class);\n\n        {$call};\n";
+            $exception = self::free('exception', $names);
+            $lines = $observations === []
+                ? ["\$this->expectException(\\{$first->class}::class);", '', "{$call};"]
+                : ["\${$exception} = null;", 'try {', "    {$call};", "} catch (\\{$first->class} \${$exception}) {", '}'];
+            $asserted = $observations === [] ? [] : ["self::assertInstanceOf(\\{$first->class}::class, \${$exception});"];
         } else {
             throw new \LogicException('Unknown expectation ' . $first::class . '.');
         }
-        $body = implode('', array_map(static fn (string $variable): string => "        \${$names[$variable]} = \${$names[$variable]}();\n", array_keys($prepared))) . $body;
+        if ($observations !== []) {
+            $state = self::free('state', $names);
+            $parameters[] = "array \${$state}";
+            $asserted[] = "self::assertSame(\${$state}, [";
+            array_push($asserted, ...array_map(static fn (string $observation): string => '    ' . var_export($observation, true) . " => {$observation},", $observations));
+            $asserted[] = ']);';
+        }
+        $lines = [...array_map(static fn (string $variable): string => "\${$names[$variable]} = \${$names[$variable]}();", array_keys($prepared)), ...$lines, ...($lines === [] || $asserted === [] ? [] : ['']), ...$asserted];
+        $body = implode('', array_map(static fn (string $line): string => $line === '' ? "\n" : "        {$line}\n", $lines));
         if ($parameters === []) {
             return "    public function test{$name}(): void\n    {\n{$body}    }\n";
         }
@@ -163,7 +188,7 @@ final readonly class TestClassRenderer
             . "    public function test{$name}(" . implode(', ', $parameters) . "): void\n    {\n{$body}    }\n\n"
             . "    /**\n     * @return iterable<string, list<mixed>>\n     */\n"
             . "    public static function provide{$name}(): iterable\n    {\n"
-            . implode('', array_map(static fn (TestCaseData $case): string => self::dataSet($case, $prepared), $cases))
+            . implode('', array_map(static fn (TestCaseData $case): string => self::dataSet($case, $prepared, $observations), $cases))
             . "    }\n";
     }
 
@@ -186,9 +211,10 @@ final readonly class TestClassRenderer
      *
      * @param TestCaseData $case Case.
      * @param array<string, string> $prepared Type by name of each parameter given as a closure that makes it.
+     * @param list<string> $observations Code of the expressions whose values are compared after the call.
      * @return string PHP statement.
      */
-    private static function dataSet(TestCaseData $case, array $prepared): string
+    private static function dataSet(TestCaseData $case, array $prepared, array $observations): string
     {
         $values = [];
         foreach ($case->input->values as $name => $value) {
@@ -198,12 +224,31 @@ final readonly class TestClassRenderer
                 default => "static fn (): {$prepared[$name]} => {$value->code()}",
             };
         }
-        if ($case->expectation instanceof ReturnExpectation) {
+        if ($case->expectation instanceof ReturnExpectation && $case->expectation->value !== null) {
             $values[] = $case->expectation->value->code();
+        }
+        if ($observations !== []) {
+            $values[] = '[' . implode(', ', array_map(static fn (string $observation, ObservedValueData $observed): string => var_export($observation, true) . " => {$observed->value->code()}", $observations, $case->expectation->state())) . ']';
         }
         $name = $case->input->values === [] ? 'no arguments' : $case->input->describe();
 
         return '        yield ' . var_export($name, true) . ' => [' . implode(', ', $values) . "];\n";
+    }
+
+    /**
+     * Prints the expressions whose values are compared after a call.
+     *
+     * @param TestCaseData $case Case.
+     * @param array<string, string> $names Test variable by the name an expression uses; others are kept.
+     * @return list<string> PHP expressions.
+     */
+    private function observations(TestCaseData $case, array $names): array
+    {
+        return array_map(fn (ObservedValueData $observed): string => (string) preg_replace_callback(
+            '/\$(\w+)/',
+            static fn (array $match): string => '$' . ($names[$match[1]] ?? $match[1]),
+            $this->printer->prettyPrintExpr($observed->expression),
+        ), $case->expectation->state());
     }
 
     /**
@@ -264,7 +309,7 @@ final readonly class TestClassRenderer
      * Finds a variable name no parameter has.
      *
      * @param string $name Preferred name.
-     * @param list<string> $taken Parameter names.
+     * @param array<string> $taken Names in use.
      * @return string Free name.
      */
     private static function free(string $name, array $taken): string

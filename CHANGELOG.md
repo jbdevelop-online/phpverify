@@ -9,15 +9,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Generated tests for objects in states that sequences of verified public method calls reach, such as an order that was filled and confirmed. The tests make the real calls first. Every call is proven to be permitted and to return, and every state is established with its aliasing; other sequences are not used. The search is bounded and claims no coverage of all states. See [Generated tests](README.md#generated-tests).
-- `GenerationLimitsPolicy` bounds the calls, states, argument lists and solver queries for such states, and the seconds spent on one declaration.
+- Generated tests compare the state after a call: the effects of `void` methods and constructors, changes beside a returned value, the state after an expected exception, and returned objects. They read it as any other code can, from public properties and verified methods without arguments that change nothing, and compare only values the contracts determine.
+- `GenerationLimitsPolicy` bounds the calls, states, argument lists and solver queries for object states, the observations after a call and the solver queries for them, and the seconds spent on one declaration.
+- `SourceVerifier::probe()` and `FunctionVerifier::probe()` explore code that calls a verified declaration, with every call replaced by its contract.
 - Objects whose constructor changes an object it is given, whose state after that is established.
 
 ### Changed
 
 - `generate-tests --check` exits with 1 instead of 0 when it retains tests whose outcomes were not established, since it cannot confirm that they are current. A run without `--check` still keeps them and exits with 0. Migration: where a check now fails for this reason, verify the declaration again or let the solver decide it, for instance on a faster machine, or approve new tests with `--overwrite`.
-- More tests are generated for classes with state-changing methods, so existing generated files of such classes are outdated until `generate-tests` runs again.
+- More tests are generated, and more is compared, for classes with state-changing methods and for functions returning objects, so existing generated files of these are outdated until `generate-tests` runs again.
 - `GenerationReportData` takes `check` last, optional. `TestFileStateEnum::isConfirmed()` tells whether a file is known to be current.
 - `ObjectValue` takes the constructor arguments, the list of reachable objects as `ObjectStateData` and the calls. `ObjectBuilder` takes a `StateEstablisher`, a `SequenceExplorer` and a `GenerationSolver`, and `ObjectBuilder::build()` no longer takes a depth. Migration: only code that creates these itself needs a change; `TestPlanner::create()` is unchanged.
+- `ExpectationInterface` has `state()` and `withState()`; `AbstractExpectation` implements them. The value of a `ReturnExpectation` is null when only the state after the call is compared. `TestPlanner` takes a `StateProber` and a `GenerationLimitsPolicy`. Migration: a writer of its own must handle a missing value and should write the state.
 
 ### Fixed
 
@@ -25,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Known limitations
 
-- Effects of `void` methods, returned objects and the state after an exception are still not asserted.
+- State is compared only where a contract determines it and a public property or a verified method without arguments shows it. Objects in arrays are not compared, and objects a query returns are not followed.
 - Objects given to setup calls are used as constructed, and states that hold an object created inside a method are not established.
 - The limit on integers for code with loops is a heuristic and does not bound the running time.
 

@@ -164,7 +164,7 @@ final class StructuredInputTest extends GeneratedTestsTestCase
 
     public function testLargeAndObjectResultsAreNotCompared(): void
     {
-        $plans = $this->plansOf('final readonly class P { #[Ensures(\'$this->x === $x\')] public function __construct(public int $x) {} } #[Ensures(\'$result->x === $x\')] function p(int $x): P { return new P($x); } /** @return list<int> */ #[Ensures(\'$result === [1, 2, 3]\')] function three(): array { return [1, 2, 3]; }', new GenerationLimitsPolicy(elements: 2));
+        $plans = $this->plansOf('final readonly class P { #[Ensures(\'$this->x === $x\')] public function __construct(private int $x) {} } #[Ensures(\'$result->x === $x\')] function p(int $x): P { return new P($x); } /** @return list<int> */ #[Ensures(\'$result === [1, 2, 3]\')] function three(): array { return [1, 2, 3]; }', new GenerationLimitsPolicy(elements: 2));
 
         self::assertSame(['results of type P are not compared'], self::reasons($plans['p']));
         self::assertSame(['arrays of more than 2 elements are not compared'], self::reasons($plans['three']));

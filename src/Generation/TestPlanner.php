@@ -10,17 +10,21 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Generation\Data\ObservedValueData;
 use PHPVerify\Generation\Data\SkippedInputData;
 use PHPVerify\Generation\Data\TestCaseData;
 use PHPVerify\Generation\Data\TestPlanData;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Exception\UnestablishedException;
+use PHPVerify\Generation\Expectation\ReturnExpectation;
+use PHPVerify\Generation\Expectation\ThrowExpectation;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Solver\Solver;
 use PHPVerify\SourceVerifier;
+use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\VerificationStatus;
 
 /**
@@ -30,12 +34,14 @@ final readonly class TestPlanner
 {
     /**
      * @param SourceVerifier $verifier Explores verified declarations.
-     * @param GenerationSolver $solver Solver whose limits apply to each declaration: once to the objects it needs, once to the states method calls bring them into, once to its inputs and once to its expectations.
+     * @param GenerationSolver $solver Solver whose limits apply to each declaration: once to the objects it needs, once to the states method calls bring them into, once to its inputs, once to its outcomes and once to the state after its calls.
      * @param LiteralReader $literals Reads the literals of declarations.
      * @param ObjectBuilder $objects Builds the objects inputs need.
      * @param InputGenerator $inputs Selects inputs.
      * @param ExpectationOracle $oracle Establishes outcomes.
      * @param RepetitionGuard $repetitions Rejects inputs a loop may take too long for.
+     * @param StateProber $states Finds what can be observed after a call.
+     * @param GenerationLimitsPolicy $limits Bounds of these observations.
      */
     public function __construct(
         private SourceVerifier $verifier,
@@ -45,6 +51,8 @@ final readonly class TestPlanner
         private InputGenerator $inputs,
         private ExpectationOracle $oracle,
         private RepetitionGuard $repetitions,
+        private StateProber $states,
+        private GenerationLimitsPolicy $limits,
     ) {}
 
     /**
@@ -73,7 +81,7 @@ final readonly class TestPlanner
         $repetitions = new RepetitionGuard($limits);
         $sequences = new SequenceExplorer($verifier, $contracts, $literals, $inputs, $states, $repetitions, $limits);
 
-        return new self($verifier, $bounded, $literals, new ObjectBuilder($verifier, $literals, $inputs, $states, $sequences, $bounded, $limits), $inputs, new ExpectationOracle($values), $repetitions);
+        return new self($verifier, $bounded, $literals, new ObjectBuilder($verifier, $literals, $inputs, $states, $sequences, $bounded, $limits), $inputs, new ExpectationOracle($values), $repetitions, new StateProber($verifier, $contracts, $repetitions, $limits), $limits);
     }
 
     /**
@@ -105,16 +113,61 @@ final readonly class TestPlanner
             return new TestPlanData($declaration, notes: [$exception->getMessage()], decided: ($material === null || $material->complete) && $this->solver->hasDecided());
         }
         $this->solver->proceed();
+        $outcomes = [];
         foreach ($selection->inputs as $input) {
             try {
                 $this->repetitions->admit($declaration->function, $input->values, $project);
-                $cases[] = new TestCaseData($input, $this->oracle->expect($exploration, $input));
+                $outcomes[] = new TestCaseData($input, $this->oracle->expect($exploration, $input));
             } catch (UnestablishedException|GenerationLimitException $exception) {
                 $skipped[] = new SkippedInputData($input, $exception->getMessage());
             }
         }
+        [$observed, $notes] = $this->observe($outcomes, $exploration, $declaration, $project);
+        foreach ($observed as $case) {
+            if ($case->expectation instanceof ReturnExpectation && $case->expectation->value === null && $case->expectation->state() === []) {
+                $skipped[] = new SkippedInputData($case->input, $case->expectation->reason);
+            } else {
+                $cases[] = $case;
+            }
+        }
 
-        return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$material->notes, ...$selection->notes], $material->complete && $this->solver->hasDecided());
+        return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$material->notes, ...$selection->notes, ...$notes], $material->complete && $this->solver->hasDecided());
+    }
+
+    /**
+     * Adds the state after the calls, as far as it is established.
+     *
+     * @param list<TestCaseData> $cases Calls and how they end.
+     * @param ExplorationData $exploration Explored declaration.
+     * @param VerifiedDeclarationData $declaration Declaration of $project.
+     * @param VerifiedProjectData $project Verified project.
+     * @return array{list<TestCaseData>, list<string>} The same cases with the state, and what was left out.
+     */
+    private function observe(array $cases, ExplorationData $exploration, VerifiedDeclarationData $declaration, VerifiedProjectData $project): array
+    {
+        $this->solver->proceed($this->limits->maxObservationSolverCalls());
+        $probes = $observed = $notes = [];
+        foreach ($cases as $case) {
+            $exception = $case->expectation instanceof ThrowExpectation ? $case->expectation->class : null;
+            [$found, $limited] = $probes[$exception ?? ''] ??= $this->states->probes($declaration, $project, $exploration, $exception);
+            if ($limited) {
+                $notes[] = "Further state after the calls is not compared: the limit of {$this->limits->maxObservations()} observations was reached.";
+            }
+            $state = [];
+            foreach ($found as $probe) {
+                try {
+                    $state[] = new ObservedValueData($probe->expression, $this->oracle->observe($probe, $case->input));
+                } catch (UnestablishedException) {
+                    continue;
+                } catch (GenerationLimitException $exceeded) {
+                    $notes[] = 'Further state after the calls is not compared. ' . $exceeded->getMessage();
+                    break;
+                }
+            }
+            $observed[] = new TestCaseData($case->input, $case->expectation->withState($state));
+        }
+
+        return [$observed, array_values(array_unique($notes))];
     }
 
     /**

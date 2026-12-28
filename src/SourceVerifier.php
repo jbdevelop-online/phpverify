@@ -14,6 +14,7 @@ use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Project\Data\FileResultData;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Project\Data\VerifiedDeclarationData;
@@ -108,6 +109,23 @@ readonly class SourceVerifier
     {
         return $declaration->result->status === VerificationStatus::Verified
             ? $this->functions->explore($declaration->function, $project->scope)
+            : throw new UnsupportedException("{$declaration->result->declaration()} is not verified.");
+    }
+
+    /**
+     * Explores code that calls a verified declaration and others of the project as code outside all classes does.
+     *
+     * @param VerifiedDeclarationData $declaration Declaration of $project, whose parameters and preconditions the code has.
+     * @param VerifiedProjectData $project Verified project.
+     * @param Stmt\Function_ $probe Function whose name-resolved body is explored.
+     * @param TypeInterface $type Type of the value the body returns.
+     * @return ExplorationData Paths of the body, on which calls stand for what the contracts allow.
+     * @throws UnsupportedException When the declaration is not verified or the code cannot be explored.
+     */
+    public function probe(VerifiedDeclarationData $declaration, VerifiedProjectData $project, Stmt\Function_ $probe, TypeInterface $type): ExplorationData
+    {
+        return $declaration->result->status === VerificationStatus::Verified
+            ? $this->functions->probe($declaration->function, $probe, $type, $project->scope)
             : throw new UnsupportedException("{$declaration->result->declaration()} is not verified.");
     }
 
