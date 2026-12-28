@@ -11,6 +11,8 @@ use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\FunctionVerifier;
+use PHPVerify\Project\Data\SourceFileData;
+use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\Verification\InvariantChecker;
@@ -48,6 +50,7 @@ final class InvariantTest extends TestCase
         PHP;
 
     #[DataProvider('classes')]
+    #[DataProvider('loops')]
     public function testInvariants(string $source, string $function, VerificationStatus $expected, ?string $message = null): void
     {
         $result = $this->resultOf($source, $function);
@@ -56,6 +59,54 @@ final class InvariantTest extends TestCase
         if ($message !== null) {
             self::assertStringContainsString($message, $result->message);
         }
+    }
+
+    public function testExplorationKeepsTheConditionsThatVerifiedALoop(): void
+    {
+        $verifier = new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'));
+        $source = [...self::loops()]['loop writing the receiver itself'][0];
+        $project = $verifier->verifiedProject([new SourceFileData('src/code.php', "<?php {$source}")]);
+        $run = array_values(array_filter($project->files[0]->declarations, static fn (VerifiedDeclarationData $declaration): bool => $declaration->result->name === 'run'))[0];
+
+        self::assertSame(VerificationStatus::Verified, $run->result->status, $run->result->message);
+        self::assertFalse($verifier->explore($run, $project)->refinable);
+    }
+
+    /**
+     * @return iterable<string, array{string, string, VerificationStatus, 3?: string}>
+     */
+    public static function loops(): iterable
+    {
+        $verified = VerificationStatus::Verified;
+        $unknown = VerificationStatus::Unknown;
+        $loop = static fn (string $body, string $invariant = 'true'): string => "\$i = 0; /** @invariant 0 <= \$i && \$i <= \$n && {$invariant} @variant \$n - \$i */ while (\$i < \$n) { {$body} \$i++; } ";
+        $function = static fn (string $body, string $parameters = 'Range $r, int $n', string $attributes = "#[\\PHPVerify\\Modifies('\$r')]"): string => self::RANGE . " {$attributes} #[\\PHPVerify\\Requires('\$n >= 0')] #[\\PHPVerify\\Ensures('true')] function run({$parameters}): int { {$body} return 1; }";
+        $method = static fn (string $body, string $parameters = 'int $n', string $requires = '$n >= 0'): string => substr(rtrim(self::RANGE), 0, -1) . " #[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Requires('{$requires}')] #[\\PHPVerify\\Ensures('true')] #[\\PHPVerify\\Throws(\\DomainException::class)] public function run({$parameters}): int { {$body} return 1; } }";
+        $create = '#[\PHPVerify\Ensures(\'true\')]';
+        $break = '$this->low = 1; $this->high = 0;';
+        $repair = '$this->low = 0; $this->high = 0;';
+
+        yield 'calls keep the invariant of a parameter' => [$function($loop('$r->collapse();') . '$r->check();'), 'run', $verified];
+        yield 'calls keep the invariant of an alias' => [$function($loop('$r->collapse();') . '$q->check();', 'Range $r, Range $q, int $n'), 'run', $verified];
+        yield 'calls keep the invariant of an object created before the loop' => [$function('$r = new Range(1, 2); ' . $loop('$r->collapse();') . '$r->check();', 'int $n', $create), 'run', $verified];
+        yield 'calls keep the invariant in nested loops' => [$function($loop('$j = 0; /** @invariant 0 <= $j && $j <= $n && 0 <= $i && $i < $n @variant $n - $j */ while ($j < $n) { $r->collapse(); $j++; }') . '$r->check();'), 'run', $verified];
+        yield 'calls keep the invariant of the receiver' => [$method($loop('$this->collapse();') . '$this->check();'), 'run', $verified];
+        yield 'receiver broken before a loop with calls' => [$method($break . $loop('new Range(0, 0);') . '$this->check();' . $repair), 'run', $unknown, 'Cannot establish class invariant.'];
+        yield 'receiver broken before a loop writing it' => [$method($break . $loop('if ($this->low <= $this->high) { $this->low = $this->high; }') . '$this->check();' . $repair), 'run', $unknown, 'Cannot establish class invariant.'];
+        yield 'receiver broken before a loop and repaired after it' => [$method($break . $loop('new Range(0, 0);') . $repair), 'run', $verified];
+
+        yield 'loop writing the receiver itself' => [$method($loop('$this->low = $this->high;') . '$this->check();'), 'run', $verified];
+        yield 'loop breaking and repairing the receiver' => [$method($loop($break . $repair) . '$this->check();'), 'run', $verified];
+        yield 'loop leaving the receiver broken' => [$method($loop($break) . $repair), 'run', $verified];
+        yield 'loop leaving the receiver broken where it is used' => [$method($loop($break) . '$this->check();' . $repair), 'run', $unknown, 'Cannot establish class invariant.'];
+        yield 'loop leaving a possible alias of the receiver broken' => [$method($loop($break) . '$q->check();' . $repair, 'Range $q, int $n'), 'run', $unknown, 'Cannot establish class invariant.'];
+        yield 'loop leaving the receiver broken beside another object' => [$method($loop($break) . '$q->check();' . $repair, 'Range $q, int $n', '$n >= 0 && $q !== $this'), 'run', $verified];
+        yield 'break with a broken receiver' => [$method($loop($break . ' if ($i === 3) { break; } ' . $repair)), 'run', $unknown, 'Cannot establish class invariant.'];
+        yield 'exception with a broken receiver' => [$method($loop($break . ' if ($i === 3) { throw new \DomainException(); } ' . $repair)), 'run', $unknown, 'Cannot establish class invariant.'];
+
+        yield 'variable reassigned to objects created in the loop' => [$function($loop('$r = new Range($i, $i);') . '$r->check();', attributes: $create), 'run', $verified];
+        yield 'nullable variable reassigned in the loop' => [$function($loop('if ($r === null) { $r = new Range($i, $i); } else { $r->check(); $r = new Range(0, $i); }') . 'if ($r !== null) { $r->check(); }', '?Range $r, int $n', $create), 'run', $verified];
+        yield 'variable reassigned to a broken receiver' => [$method('$r = new Range(0, 0); ' . $break . $loop('$r = $this; new Range(0, 0);') . '$r->check();' . $repair), 'run', $unknown, 'Cannot establish class invariant.'];
     }
 
     /**

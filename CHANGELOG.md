@@ -18,10 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Contracts may call queries: verified instance methods of final classes and enums that change nothing, declare no exceptions and return a scalar, an enum or a nullable one of these by a postcondition of the form `$result === expression`. A query stands for that expression in the state the contract reads, also inside `\PHPVerify\old()`, and its precondition must be established. See [Queries in contracts](README.md#queries-in-contracts).
 - `self` in classes: in parameter, return and property types, nullable ones included, and in `new self(...)`. It denotes the class whose declaration contains it. `static`, `parent`, and `self` in interfaces, traits, anonymous classes, PHPDoc and contracts remain unsupported. See [Objects](README.md#objects).
 - `AnalysisLimitsPolicy` bounds how many queries one function's contracts expand and how deeply they nest.
+- Loops keep the class invariants of objects they do not reassign, and the PHPDoc refinements of their array properties, without restating them in `@invariant`. Where a loop writes `$this` itself, reassigns a variable holding an object or changes an object with transitions, a function that is not verified is analysed once more with the class invariants and transitions proven on entry and in every iteration. See [Objects](README.md#objects).
+- `LoopObjectResolverInterface`, which a loop contract resolver may implement to supply these conditions.
 
 ### Changed
 
 - `ExpressionCompiler` takes a `QueryScope`, `ContractCallResolver` and `ContractCompatibility` the same one last, `AnalysisLimitsPolicy` `queryExpansions` and `queryDepth`, all optional. `ExpressionCompiler` has `queries()`, `AnalysisLimitsPolicy` `maxQueryExpansions()` and `maxQueryDepth()`, and `ContractReader` `methodCalls()`. `ContractExpressionCompiler` overrides `compileSideEffectFree()`. Migration: a subclass that already has a method of such a name must rename it.
+- `InvariantChecker` has `guarantees()`, `constructs()` and `restricts()`. Migration: a subclass that already has a method of such a name must rename it. `ContractLoopResolver` takes an `InvariantChecker` and `ExplorationData` whether further conditions were available, both optional and last.
 - `ObligationEnum` and `ContractKindEnum` have further cases, `ClassTransition` and `Transition`. Migration: a `match` over all cases of its own needs an arm for them.
 - `ContractReader::attributeKinds()` maps the `Transition` attribute. Migration: an override that replaces the map instead of extending the parent's must add it, or transitions are not read.
 - `InvariantChecker` has `transitions()`, `ContractReader` `transitions()` and `hasTransitions()`, `ClassRegistry` `declaresTransitions()`, `assertTransitionsChecked()` and `assertTransitionSupported()`, `FunctionVerifier` `escapesTransitions()`, `PropertyWriteScanner` `writesOthers()` and `ProofObligationCollector` `subjects()`. Migration: a subclass that already has a method of such a name must rename it. New constructor and method arguments are optional and last.
@@ -43,6 +46,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - State is compared only where a contract determines it and a public property or a verified method without arguments shows it. Objects in arrays are not compared, and objects a query returns are not followed.
 - Objects given to setup calls are used as constructed, and states that hold an object created inside a method are not established.
 - The limit on integers for code with loops is a heuristic and does not bound the running time.
+- A loop that leaves an object violating its class invariant at its head, to be repaired later, needs its state restated in the invariants of the loops where the function depends on class invariants elsewhere.
+- A function whose loops have such conditions and that stays unknown is analysed twice, so it can take twice as long.
 
 ## [0.10.3] - 2026-12-28
 

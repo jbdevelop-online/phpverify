@@ -73,6 +73,9 @@ readonly class FunctionVerifier
     /** @var \WeakMap<ClassModelData, bool> Whether the transitions of a class permit a call that changes nothing. */
     private \WeakMap $unchanged;
 
+    /** @var \WeakMap<Stmt\Function_|Stmt\ClassMethod, true> Functions verified with candidate conditions about the objects of their loops. */
+    private \WeakMap $inductive;
+
     /**
      * @param Parser $parser Parser for contract expressions.
      * @param Solver $solver Decides verification conditions.
@@ -104,6 +107,7 @@ readonly class FunctionVerifier
         );
         $this->obligations = $obligations ?? new ObligationChecker($solver);
         $this->unchanged = new \WeakMap();
+        $this->inductive = new \WeakMap();
     }
 
     /**
@@ -248,6 +252,9 @@ readonly class FunctionVerifier
     /**
      * Runs the verification pipeline on a function assumed to be supported.
      *
+     * A function that is not verified is analysed once more when its loops have candidate conditions about objects,
+     * which that analysis assumes at the loop heads and must establish; its result counts only when it verifies.
+     *
      * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
      * @param VerificationScope|null $scope Source declarations and verified callees, or null.
      * @return VerificationResult Verification outcome.
@@ -255,18 +262,49 @@ readonly class FunctionVerifier
      */
     protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
+        unset($this->inductive[$function]);
+        [$result, $refinable] = $this->decided($function, $scope);
+        if (!$refinable || $result->status !== VerificationStatus::Unknown) {
+            return $result;
+        }
+
+        $this->inductive[$function] = true;
+        try {
+            $refined = $this->decided($function, $scope)[0];
+        } catch (UnsupportedException) {
+            $refined = $result;
+        }
+        if ($refined->status !== VerificationStatus::Verified) {
+            unset($this->inductive[$function]);
+
+            return $result;
+        }
+
+        return $refined;
+    }
+
+    /**
+     * Explores a function and decides its obligations and postconditions.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @param VerificationScope|null $scope Source declarations and verified callees, or null.
+     * @return array{VerificationResult, bool} Outcome, and whether loops had conditions about objects that were not tried.
+     * @throws UnsupportedException When any stage leaves the supported subset.
+     */
+    private function decided(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope): array
+    {
         $exploration = $this->explored($function, $scope, false);
         $violation = $this->obligations->firstViolation($exploration->symbols, $exploration->precondition, $exploration->obligations);
 
         if ($violation !== null) {
-            return $this->violationResult($function, $violation);
+            return [$this->violationResult($function, $violation), $exploration->refinable];
         }
 
         $postconditions = SmtBuilder::or($this->violations($exploration->returns), $this->violations($exploration->throws));
         $outcome = $this->outcome($function, $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $postconditions)), $exploration->abstractions);
         $scope?->rely($function, array_merge(...array_map(static fn (HeapScope $heaps): array => $heaps->relied(), $this->heapScopes())));
 
-        return $outcome;
+        return [$outcome, $exploration->refinable];
     }
 
     /**
@@ -364,7 +402,8 @@ readonly class FunctionVerifier
         $compatibility = $this->compatibility($signatures);
         $this->assertEntryCompatible($compatibility, $abstracts, $signature, $contracts, $entry);
         $construction = SignatureReader::isConstructor($function) ? $this->construction($function, $scope, $signature, $entry) : null;
-        $loops = $this->loopResolver();
+        $inductive = isset($this->inductive[$function]);
+        $loops = $inductive ? $this->loopResolver()->withCandidates() : $this->loopResolver();
         $variables = $construction === null ? $signature->parameters : [...$signature->parameters, 'this' => $construction->object];
         $execution = $this->engine->analyse($this->body($function), $variables, $signature->returnSort, $calls, $loops, $construction?->heap ?? $entry, $this->throwables($scope));
         $ensured = $this->ensured($signature, $contracts, $execution, $construction?->object);
@@ -404,6 +443,7 @@ readonly class FunctionVerifier
             $abstractions,
             $result,
             $construction?->object,
+            !$inductive && $loops->offersCandidates(),
         );
     }
 
@@ -901,7 +941,7 @@ readonly class FunctionVerifier
      */
     protected function loopResolver(): ContractLoopResolver
     {
-        return new ContractLoopResolver(new LoopContractReader(), $this->signatures->naming(), $this->clauses(...), $this->expression(...));
+        return new ContractLoopResolver(new LoopContractReader(), $this->signatures->naming(), $this->clauses(...), $this->expression(...), $this->invariants());
     }
 
     /**

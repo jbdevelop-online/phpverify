@@ -184,6 +184,31 @@ final class LoopHeapTest extends TestCase
             }
             PHP, 'distinct', $verified];
 
+        yield 'refinements hold after a loop' => [<<<'PHP'
+            final class Bag
+            {
+                /** @var non-empty-list<int> */
+                private array $items;
+
+                #[\PHPVerify\Ensures('true')]
+                public function __construct() { $this->items = [1]; }
+
+                #[\PHPVerify\Modifies('$this')]
+                #[\PHPVerify\Ensures('true')]
+                public function reset(): void { $this->items = [2, 3]; }
+            }
+
+            #[\PHPVerify\Requires('$n >= 0')]
+            #[\PHPVerify\Modifies('$bag')]
+            #[\PHPVerify\Ensures('\count($bag->items) > 0')]
+            function refill(Bag $bag, int $n): int
+            {
+                /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
+                for ($i = 0; $i < $n; $i++) { $bag->reset(); }
+                return 1;
+            }
+            PHP, 'refill', $verified];
+
         yield 'loop on an unreachable path' => [<<<'PHP'
             #[\PHPVerify\Requires('$n >= 0')]
             #[\PHPVerify\Ensures('$result === 0')]

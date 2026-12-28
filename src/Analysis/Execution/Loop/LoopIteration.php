@@ -12,6 +12,7 @@ use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
+use PHPVerify\Analysis\Loop\LoopObjectResolverInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\AbstractOpaqueType;
 
@@ -19,7 +20,8 @@ use PHPVerify\Analysis\Type\AbstractOpaqueType;
  * One loop abstracted by its invariant: checks it on entry, provides the state at the head of an arbitrary iteration and checks every edge back to the head.
  *
  * Variables the loop may modify, as its handlers declare, get fresh solver constants within their integer domain at
- * the head; every other variable keeps its value. The invariant is assumed there, so one symbolic iteration covers
+ * the head; every other variable keeps its value. The invariant and what the classes of the objects guarantee are
+ * assumed there, so one symbolic iteration covers
  * every iteration. A modified variable without a value at entry is potentially initialized at the head: it may hold a
  * value from an earlier iteration. Each edge back to the head must keep every head variable with its sort, keep every
  * undeclared variable's exact value and initialization state, re-establish the invariant and, for termination,
@@ -82,6 +84,8 @@ final class LoopIteration
                 ->withVariable($name, new ExpressionData($value->sort, $symbol));
         }
 
+        $head = $head->assuming(self::preserved($loop, $entry, $head, $havocked, $context));
+        $head = $head->assuming(self::establishCandidates($loop, $entry, $head, $havocked, $context));
         $invariant = self::compile($head, $context, static fn (): ExpressionData => $loops->contracts()->invariant($loop, $head->variables));
         if ($invariant === null) {
             return null;
@@ -96,6 +100,90 @@ final class LoopIteration
         };
 
         return new self($loop, $context, $head, $havocked, $measure, $declared ? null : $intrinsic, $entry->heap);
+    }
+
+    /**
+     * Builds what every execution guarantees at the head about the objects held by variables, where the loop may
+     * change object state: those of unmodified variables stay well-formed, and class invariants are preserved.
+     *
+     * @param Stmt $loop Loop statement.
+     * @param SymbolicStateData $entry State entering the loop head for the first time.
+     * @param SymbolicStateData $head State at the head of an arbitrary iteration.
+     * @param array<string, true> $modified Modified variables that have a value at the head.
+     * @param ExecutionContextInterface $context Context of the body.
+     * @return string Boolean SMT term.
+     * @throws UnsupportedException When a class invariant is unsupported.
+     */
+    private static function preserved(Stmt $loop, SymbolicStateData $entry, SymbolicStateData $head, array $modified, ExecutionContextInterface $context): string
+    {
+        $heap = $head->heap;
+        if ($heap === null || $entry->heap === null || $heap->sameAs($entry->heap)) {
+            return SmtBuilder::true();
+        }
+
+        $contracts = $context->loops()->contracts();
+        $facts = SmtBuilder::and(
+            ...array_values(array_map(static fn (ExpressionData $value): string => $context->heaps()->objectFacts($value, $heap), array_diff_key($head->variables, $modified))),
+            ...($contracts instanceof LoopObjectResolverInterface ? [$contracts->preserved($loop, $entry, $head, $modified)] : []),
+        );
+        $context->size()->reserve($facts);
+
+        return $facts;
+    }
+
+    /**
+     * Records that the candidate conditions about objects may fail where the loop is entered and builds them at the head.
+     * Every edge back to the head checks them again, so that assuming them is an induction over the iterations.
+     *
+     * @param Stmt $loop Loop statement.
+     * @param SymbolicStateData $entry State entering the loop head for the first time.
+     * @param SymbolicStateData $head State at the head of an arbitrary iteration.
+     * @param array<string, true> $modified Modified variables that have a value at the head.
+     * @param ExecutionContextInterface $context Context of the body.
+     * @return string Boolean SMT term; true when there are none.
+     * @throws UnsupportedException When a class invariant or transition is unsupported.
+     */
+    private static function establishCandidates(Stmt $loop, SymbolicStateData $entry, SymbolicStateData $head, array $modified, ExecutionContextInterface $context): string
+    {
+        self::requireCandidates($loop, $entry, $modified, $context);
+
+        return self::candidates($loop, $head, $modified, $context);
+    }
+
+    /**
+     * Records that the candidate conditions about objects may fail at a checkpoint.
+     *
+     * @param Stmt $loop Loop statement.
+     * @param SymbolicStateData $state State at the checkpoint.
+     * @param array<string, true> $modified Modified variables that have a value at the head.
+     * @param ExecutionContextInterface $context Context of the body.
+     * @throws UnsupportedException When a class invariant or transition is unsupported.
+     */
+    private static function requireCandidates(Stmt $loop, SymbolicStateData $state, array $modified, ExecutionContextInterface $context): void
+    {
+        $candidates = self::candidates($loop, $state, $modified, $context);
+        if ($candidates !== SmtBuilder::true()) {
+            $context->obligations()->add(ObligationEnum::ClassInvariant, SmtBuilder::and($state->path, SmtBuilder::not($candidates)));
+        }
+    }
+
+    /**
+     * Builds the candidate conditions about objects at a checkpoint.
+     *
+     * @param Stmt $loop Loop statement.
+     * @param SymbolicStateData $state State at the checkpoint.
+     * @param array<string, true> $modified Modified variables that have a value at the head.
+     * @param ExecutionContextInterface $context Context of the body.
+     * @return string Boolean SMT term.
+     * @throws UnsupportedException When a class invariant or transition is unsupported.
+     */
+    private static function candidates(Stmt $loop, SymbolicStateData $state, array $modified, ExecutionContextInterface $context): string
+    {
+        $contracts = $context->loops()->contracts();
+        $candidates = $contracts instanceof LoopObjectResolverInterface ? $contracts->candidates($loop, $state, $modified) : SmtBuilder::true();
+        $context->size()->reserve($candidates);
+
+        return $candidates;
     }
 
     /**
@@ -126,6 +214,7 @@ final class LoopIteration
         $this->requireInitializationFramed($state);
 
         self::establish($this->loop, $state, ObligationEnum::LoopInvariantPreservation, $this->context);
+        self::requireCandidates($this->loop, $state, $this->modified, $this->context);
         $this->decrease($state);
     }
 

@@ -29,6 +29,7 @@ final readonly class ExplorationData
      * @param list<string> $abstractions Descriptions of what approximates the function's behaviour; empty when the paths are exact.
      * @param ExpressionData|null $result Free constant of the return type, which the admitted conditions constrain; null unless requested or when nothing is returned.
      * @param ExpressionData|null $constructed Object a constructor initializes, whose state is that of each path; null for other functions.
+     * @param bool $refinable Whether loops had conditions about objects that the analysis did not try to establish.
      */
     public function __construct(
         public SignatureData $signature,
@@ -41,5 +42,6 @@ final readonly class ExplorationData
         public array $abstractions,
         public ?ExpressionData $result = null,
         public ?ExpressionData $constructed = null,
+        public bool $refinable = false,
     ) {}
 }
