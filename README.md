@@ -91,7 +91,7 @@ Before 1.0, `^0.11` accepts patch releases of 0.11 only; a new minor release mus
 | 1 | A contract is disproved, and nothing is unknown. | A file is edited, not generated, undecided or obsolete. | As before, or a file is missing, outdated or retained. |
 | 2 | Something is unknown, a problem occurred, or nothing annotated was found. | A problem made the run incomplete. | A problem made the run incomplete. |
 
-Invalid arguments, an invalid configuration and a Z3 that cannot be started always give 2. `generate-tests` does not fail for a declaration that is not verified; `verify` does.
+Invalid arguments, an invalid configuration and a Z3 that cannot be started or does not work always give 2. `generate-tests` does not fail for a declaration that is not verified; `verify` does.
 
 ### Composer scripts
 

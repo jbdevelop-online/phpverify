@@ -63,12 +63,12 @@ enum RunnerCommandEnum: string
             self::Verify => [
                 0 => 'every selected contract is verified',
                 1 => 'a contract is disproved, and nothing is unknown',
-                2 => 'something is unknown or could not be analysed, the arguments are invalid, or Z3 is missing',
+                2 => 'something is unknown or could not be analysed, the arguments are invalid, or Z3 is missing or does not work',
             ],
             self::GenerateTests => [
                 0 => 'every test file is as generated',
                 1 => 'a test file is edited, not generated, undecided or obsolete; with --check also missing, outdated or retained',
-                2 => 'the run is incomplete: a problem occurred, the arguments are invalid, or Z3 is missing',
+                2 => 'the run is incomplete: a problem occurred, the arguments are invalid, or Z3 is missing or does not work',
             ],
         };
     }

@@ -152,6 +152,40 @@ final class StandaloneApplicationTest extends TestCase
         yield 'generate-tests --check' => [['generate-tests', '--check']];
     }
 
+    /** @param list<string> $arguments */
+    #[DataProvider('failingSolvers')]
+    public function testFailingSolverIsReportedOnceAndNothingIsWritten(array $arguments, string $script, string $reason): void
+    {
+        $project = "{$this->directory}/project";
+        mkdir($project);
+        file_put_contents("{$project}/phpverify.json", '{"paths": ["a.php"], "tests": {"path": "tests", "namespace": "Tests"}}');
+        file_put_contents("{$project}/a.php", "<?php\n#[PHPVerify\\Ensures('\$result === 1')]\nfunction one(): int { return 1; }\n#[PHPVerify\\Ensures('\$result === 2')]\nfunction two(): int { return 2; }\n");
+        file_put_contents("{$project}/z3", "#!/bin/sh\n{$script}\n");
+        chmod("{$project}/z3", 0o755);
+        try {
+            [$exit, $output, $errors] = $this->execute($arguments, 'project', "{$project}/z3");
+
+            self::assertSame([2, ''], [$exit, $output]);
+            self::assertStringStartsWith("The Z3 executable \"{$project}/z3\" does not work, so nothing was verified: {$reason}. ", $errors);
+            self::assertStringContainsString('PHPVERIFY_Z3', $errors);
+            self::assertSame(1, substr_count($errors, "\n"));
+            self::assertSame(['.', '..', 'a.php', 'phpverify.json', 'z3'], scandir($project));
+        } finally {
+            array_map(unlink(...), glob("{$project}/*"));
+            rmdir($project);
+        }
+    }
+
+    /** @return iterable<string, array{list<string>, string, string}> */
+    public static function failingSolvers(): iterable
+    {
+        foreach (self::runs() as $name => [$arguments]) {
+            yield "{$name}, error" => [$arguments, 'echo "unknown option" >&2; exit 3', 'Z3 failed: unknown option'];
+            yield "{$name}, killed" => [$arguments, 'kill -9 $$', 'Z3 failed'];
+            yield "{$name}, no answer" => [$arguments, 'exit 0', 'it gives no answer'];
+        }
+    }
+
     public function testMissingCommandNeverPasses(): void
     {
         [$exit, $output, $errors] = $this->execute([]);
@@ -176,9 +210,9 @@ final class StandaloneApplicationTest extends TestCase
      * @param list<string> $arguments
      * @return array{int, string, string} Exit code, output and error output.
      */
-    private function execute(array $arguments, string $directory = '.'): array
+    private function execute(array $arguments, string $directory = '.', string $solver = '/nonexistent/z3'): array
     {
-        $process = proc_open([PHP_BINARY, __DIR__ . '/../bin/phpverify', ...$arguments], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes, "{$this->directory}/{$directory}", ['PHPVERIFY_Z3' => '/nonexistent/z3'] + getenv());
+        $process = proc_open([PHP_BINARY, __DIR__ . '/../bin/phpverify', ...$arguments], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes, "{$this->directory}/{$directory}", ['PHPVERIFY_Z3' => $solver] + getenv());
         [$output, $errors] = [stream_get_contents($pipes[1]), stream_get_contents($pipes[2])];
 
         return [proc_close($process), $output, $errors];

@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace PHPVerify\Runner;
 
+use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Runner\Data\ProblemData;
+use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\VerificationStatus;
 
@@ -35,9 +37,9 @@ final readonly class SolverEnvironment
     }
 
     /**
-     * Explains that a project could not be verified because the executable does not start.
+     * Explains that a project could not be verified because the executable does not start or answer a trivial query.
      *
-     * Without a solver every declaration is unknown, so it is started once more only when all of them are.
+     * Without a working solver every declaration is unknown, so it is tried once more only when all of them are.
      *
      * @param VerifiedProjectData $project Verified project.
      * @return ProblemData|null Problem, or null when the solver is not the cause.
@@ -47,8 +49,17 @@ final readonly class SolverEnvironment
         $declarations = array_merge(...array_map(static fn (VerifiedFileData $file): array => $file->declarations, $project->files));
         $decided = array_filter($declarations, static fn (VerifiedDeclarationData $declaration): bool => $declaration->result->status !== VerificationStatus::Unknown);
 
-        return $declarations === [] || $decided !== [] || $this->solver()->starts()
+        if ($declarations === [] || $decided !== []) {
+            return null;
+        }
+        if (!$this->solver()->starts()) {
+            return new ProblemData("Cannot start the Z3 executable \"{$this->binary}\", so nothing was verified. Install Z3 (https://github.com/Z3Prover/z3) so that z3 is on the PATH, or set the environment variable PHPVERIFY_Z3 to its path.");
+        }
+        $answer = $this->solver()->check([], SmtBuilder::true());
+        $reason = trim($answer->diagnostic ?? '', ": \n\r") ?: 'it gives no answer';
+
+        return $answer->status === SolverStatus::Satisfiable
             ? null
-            : new ProblemData("Cannot start the Z3 executable \"{$this->binary}\", so nothing was verified. Install Z3 (https://github.com/Z3Prover/z3) so that z3 is on the PATH, or set the environment variable PHPVERIFY_Z3 to its path.");
+            : new ProblemData("The Z3 executable \"{$this->binary}\" does not work, so nothing was verified: {$reason}. Check it, or set the environment variable PHPVERIFY_Z3 to the path of another one.");
     }
 }
