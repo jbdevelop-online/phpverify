@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `generate-tests` and `generate-tests --check` exit with 2 when Z3 cannot be started or fails a trivial query, so that a broken setup never passes; they could exit with 0 before. They write nothing then.
+- `generate-tests` and `generate-tests --check` exit with 2 when Z3 cannot be started or fails a trivial query; they could exit with 0 before. They write nothing then. A Z3 that fails only on other queries is not recognised: the declarations are unknown, and only `verify` is certain to fail.
 - When Z3 cannot be started or fails a trivial query, the commands report this once, with the executable tried and how to set it, instead of an unknown result for each declaration. The JSON report then lists the problem and no results.
 
 ### Fixed
