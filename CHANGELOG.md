@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
+Eleventh experimental release: application state. Classes declare which changes of state are permitted, contracts may call queries, loops keep class invariants, and generated tests reach object states through real calls and compare the state after a call. It contains the corrections of 0.10.3 and breaking changes for extensions; each entry under Changed states its migration where one is needed. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+
 ### Added
 
 - `#[Transition('...')]` on a class states which changes one method call may make, relating `\PHPVerify\old()` of a property to its resulting state. Every instance method, private ones included, must establish it at each return and exception; constructors are exempt for the object they create. Callers may rely on the transitions of verified methods, and generated tests compare values that only a transition determines. See [Objects](README.md#objects).
@@ -20,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `AnalysisLimitsPolicy` bounds how many queries one function's contracts expand and how deeply they nest.
 - Loops keep the class invariants of objects they do not reassign, and the PHPDoc refinements of their array properties, without restating them in `@invariant`. Where a loop writes `$this` itself, reassigns a variable holding an object or changes an object with transitions, a function that is not verified is analysed once more with the class invariants and transitions proven on entry and in every iteration. See [Objects](README.md#objects).
 - `LoopObjectResolverInterface`, which a loop contract resolver may implement to supply these conditions.
+- Examples of an [order workflow](examples/order-workflow.php) and of the [state behind a search screen](examples/ui-state.php), without rendering.
 
 ### Changed
 
@@ -42,12 +47,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Known limitations
 
 - Transitions are declared on final classes over private, protected or readonly properties that hold no objects. A transition that is always true is not reported, and code without contracts outside the class is not checked.
-- Queries in contracts need a postcondition of exactly the form `$result === expression`; an equivalent one, such as with exchanged sides or inside `&&`, is not recognised. Class invariants and transitions may not call them.
+- Queries in contracts need a postcondition of exactly the form `$result === expression`; an equivalent one, such as with exchanged sides or inside `&&`, is not recognised. Class invariants and transitions may not call them. A query that a literal result keeps from being evaluated, as in `$result || $this->covers(1)` on a path returning `true`, gives unknown.
 - State is compared only where a contract determines it and a public property or a verified method without arguments shows it. Objects in arrays are not compared, and objects a query returns are not followed.
 - Objects given to setup calls are used as constructed, and states that hold an object created inside a method are not established.
 - The limit on integers for code with loops is a heuristic and does not bound the running time.
 - A loop that leaves an object violating its class invariant at its head, to be repaired later, needs its state restated in the invariants of the loops where the function depends on class invariants elsewhere.
 - A function whose loops have such conditions and that stays unknown is analysed twice, so it can take twice as long.
+- Trust in classes is lost for the whole run, not for one class: a single call such as `$callable($object)` of a callable the analysis does not resolve makes every result relying on an invariant unknown.
+- A callable that analysed code only passes on, as in `\array_map([$o, 'exchange' . 'Array'], $objects)`, is not found when its name is assembled, so a result relying on a class can still be verified although such code breaks it. See the trust boundary under [Objects](README.md#objects).
 
 ## [0.10.3] - 2026-12-28
 
@@ -426,7 +433,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.10.3...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/jbumaniss/phpverify/compare/v0.10.3...v0.11.0
 [0.10.3]: https://github.com/jbumaniss/phpverify/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/jbumaniss/phpverify/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/jbumaniss/phpverify/compare/v0.10.0...v0.10.1

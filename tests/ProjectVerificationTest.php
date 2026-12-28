@@ -375,6 +375,52 @@ final class ProjectVerificationTest extends TestCase
         self::assertFalse(\Shop\Checkout::payTwice(5));
     }
 
+    public function testOrderWorkflowExampleVerifiesAndBehavesAsProved(): void
+    {
+        self::assertExampleVerifies('order-workflow.php', 9);
+
+        $order = \Workflow\fulfil(250);
+        self::assertSame(\Workflow\OrderStatus::Shipped, $order->status());
+        self::assertSame(250, $order->total());
+        self::assertFalse($order->cancel());
+
+        $order = new \Workflow\Order();
+        self::assertTrue($order->cancel());
+        $this->expectException(\Workflow\StepNotAllowed::class);
+        $order->confirm();
+    }
+
+    public function testUiStateExampleVerifiesAndBehavesAsProved(): void
+    {
+        self::assertExampleVerifies('ui-state.php', 11);
+
+        self::assertSame(7, \Ui\searchTwice(3, 7));
+
+        $screen = new \Ui\SearchScreen();
+        self::assertTrue($screen->succeed($screen->search(), 5));
+        $screen->select(4);
+        self::assertSame(4, $screen->selected());
+        $request = $screen->search();
+        self::assertNull($screen->selected());
+        self::assertFalse($screen->fail($request - 1));
+        self::assertSame(\Ui\Phase::Loading, $screen->phase());
+        self::assertTrue($screen->fail($request));
+        self::assertSame(\Ui\Phase::Failed, $screen->phase());
+    }
+
+    private static function assertExampleVerifies(string $file, int $declarations): void
+    {
+        $path = __DIR__ . '/../examples/' . $file;
+        $results = self::declarations([$path => (string) file_get_contents($path)]);
+
+        self::assertCount($declarations, $results);
+        foreach ($results as $name => $result) {
+            self::assertSame(VerificationStatus::Verified, $result->status, "{$name}: {$result->message}");
+        }
+
+        require_once $path;
+    }
+
     /**
      * @param array<string, string> $files
      * @return array<string, VerificationResult>

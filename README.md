@@ -4,7 +4,7 @@ Experimental, framework-independent verification of PHP functions against explic
 
 ## Release status
 
-The current release line is **0.10**, an experimental release of the symbolic verification engine that adds enums and PHPUnit tests generated from verified contracts to the verification of functions and final classes across the files of a project. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+The current release line is **0.11**, an experimental release of the symbolic verification engine that adds the verification of application state: permitted transitions of objects, queries in contracts, class invariants kept through loops, and generated tests that reach object states and compare the state after a call. It verifies the [supported subset](#supported-subset) only and has not been independently validated; do not use it as the only evidence of correctness in production. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Requirements
 
@@ -24,10 +24,10 @@ The package is not yet published on Packagist. Install a tagged release from Git
 
 ```sh
 composer config repositories.phpverify vcs https://github.com/jbumaniss/phpverify
-composer require --dev jbumaniss/phpverify:^0.10
+composer require --dev jbumaniss/phpverify:^0.11
 ```
 
-Before 1.0, `^0.10` accepts patch releases of 0.10 only; a new minor release must be required explicitly.
+Before 1.0, `^0.11` accepts patch releases of 0.11 only; a new minor release must be required explicitly.
 
 ## Contracts
 
@@ -495,6 +495,8 @@ final class Order
 
 A transition may read what an invariant may read, and must read a property both inside and outside `\PHPVerify\old()`. Those properties can be written only through `$this`: a write through a parameter, an alias or another object of the class, as in a static method or a constructor, gives **unknown**. A transition that is not established gives **unknown** and is named (`Cannot establish class transition: $this->total >= \PHPVerify\old($this->total) at a return.`), as does one that may be undefined or that the solver cannot decide. In a class with transitions, a method without a contract is reported as **unknown** when it may break one: an instance method that may write properties or calls other code, any other instance method where the transitions are not known to permit a call that changes nothing, and a static method or constructor that may write an existing object, put one into an `ArrayObject` or run its constructor again. A transition declared on an enum, on a method or on an interface of the source is not supported: the methods with contracts it concerns give **unknown**.
 
+Two examples combine invariants, transitions and queries. [`examples/order-workflow.php`](examples/order-workflow.php) fixes the total of an order once it is confirmed and keeps shipped and cancelled orders as they are. [`examples/ui-state.php`](examples/ui-state.php) models the state behind a search screen: an answer to an earlier search is ignored, and the selection always names an existing result. It describes state only; PHPVerify knows nothing about rendering, events or concurrency.
+
 What transitions do not show: a rule that is always true, such as `$this->n >= \PHPVerify\old($this->n) || true`, restricts nothing and is not reported; a method with no reachable exit establishes every rule; and code without contracts outside the class is not checked, nor are writes outside the [trust boundary](#objects).
 
 #### Interfaces
@@ -552,7 +554,7 @@ The method must belong to a supported final class or enum, be **verified** in th
 - **Access.** A contract may call the methods its own declaration may call. A public method's contract may use a private query, and callers from outside may still rely on it. The contract of an interface method may call only public methods of the class implementing it.
 - **Cycles.** A query that is needed to verify itself, directly or through others, is not verified. In particular, a query that relies on properties being initialized or on an invariant needs the verified constructor of its class, so the contract of that constructor cannot call it: write the property there, as above. If a query turns out to be unverified, every result that used it is unknown.
 
-Queries may be used in `#[Requires]`, `#[Ensures]`, `#[Throws]` and loop annotations. Not supported (always **unknown**): calls of functions, static methods and constructors in contracts, queries in `#[Invariant]` and `#[Transition]`, queries returning objects or arrays, `?->`, first-class callables, named or unpacked arguments, and unsupported calls even where a literal such as `true ||` makes them irrelevant.
+Queries may be used in `#[Requires]`, `#[Ensures]`, `#[Throws]` and loop annotations. Not supported (always **unknown**): calls of functions, static methods and constructors in contracts, queries in `#[Invariant]` and `#[Transition]`, queries returning objects or arrays, `?->`, first-class callables, named or unpacked arguments, and calls that are never evaluated because a literal decides the condition before them, as in `true || $this->covers(1)`. This also concerns `$result || $this->covers(1)` where a path returns the literal `true`: write the query first, or read the property instead.
 
 ## Limits
 
@@ -631,6 +633,8 @@ docker compose run --rm phpverify composer install
 docker compose run --rm phpverify composer test
 docker compose run --rm phpverify php bin/phpverify verify examples/reservation.php
 docker compose run --rm phpverify php bin/phpverify verify examples/account.php
+docker compose run --rm phpverify php bin/phpverify verify examples/order-workflow.php
+docker compose run --rm phpverify php bin/phpverify verify examples/ui-state.php
 ```
 
 Docker is used for development and testing only.
@@ -678,8 +682,8 @@ Provisional milestones, not release commitments. Actual versions follow the chan
 | 0.7.0 | Exceptions, `try`/`catch`/`finally` and `void` functions |
 | 0.8.0 | Advanced control flow: `switch`, `match`, ternaries, `throw` expressions, effects in conditional operands and loose comparison |
 | 0.9.0 | Project-wide verification, shared runner, default parameters, Laravel and Symfony integrations |
-| 0.10.0 | Enums and automated test generation (current) |
-| 0.11.0 | Application state and UI model verification |
+| 0.10.0 | Enums and automated test generation |
+| 0.11.0 | Application state and UI model verification (current) |
 | 1.0.0 | Stable, independently validated public API |
 
 ## License
