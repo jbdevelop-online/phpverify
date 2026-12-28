@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Classes were trusted, and results relying on their invariants verified, although analysed code could write private properties by passing an object to `mb_convert_variables()`, by name or through a computed function name. While analysed code may do so, no class is trusted and results relying on one are unknown. Migration: convert the strings themselves, or exclude files with such calls from the run.
+- The same held for code putting an object into an `ArrayObject` or `ArrayIterator` through a computed class or method name, such as `new $class($object)`, `$o->$method($object)` or `[$o, $method]($object)`. Such code now counts wherever an argument may be an object, except for methods of `$this`. Migration: name the class or method, or exclude such files from the run.
+
 ## [0.10.2] - 2026-12-28
 
 Corrective release for the trust in classes. It adds no functionality. All releases from 0.6.0 to 0.10.1 could report a result as verified although it relies on an invariant, refinement or initialized property that analysed code can break. After upgrading, verify again; results that relied on such a class are now unknown, which can change the exit status of a run.

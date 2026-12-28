@@ -13,8 +13,9 @@ use PhpParser\NodeFinder;
  * Finds code that may put an object into an ArrayObject or ArrayIterator, whose elements then are the properties of the
  * object: any code can read, write and unset them, private ones included.
  *
- * The scan is syntactic and conservative: only arguments that are certainly arrays are known not to be objects. Names
- * that the analysed code receives from elsewhere are not followed.
+ * The scan is syntactic and conservative: only arguments that are certainly arrays are known not to be objects, and a
+ * class or method whose name is computed may be a wrapper or refill one. Computed names passed on, as in a callback, are
+ * not followed.
  */
 class ArrayWrapperScanner
 {
@@ -41,15 +42,18 @@ class ArrayWrapperScanner
      *
      * @param Node $node Any node.
      * @param array<int, true> $arrays Property fetches that yield arrays, by object id.
-     * @return bool True for a wrapper created or refilled with a possible object, a subclass of one and a name of one.
+     * @return bool True for a wrapper created or refilled with a possible object, also where the class or method is computed, a subclass of one and a name of one.
      */
     private function wraps(Node $node, array $arrays): bool
     {
         return match (true) {
+            $node instanceof Expr\New_ && $node->class instanceof Expr => $this->mayPassObjects($node->getArgs(), $arrays),
             $node instanceof Expr\New_ => $this->isWrapper($node->class) && ($this->wrapsElements($node->class) || $this->mayPassObject($node, $arrays)),
-            $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall => $node->name instanceof Node\Identifier
-                && in_array($node->name->toLowerString(), self::REPLACING_METHODS, true)
+            ($node instanceof Expr\MethodCall || $node instanceof Expr\NullsafeMethodCall) && !$node->name instanceof Node\Identifier => !$this->isThis($node->var)
+                && ($node->isFirstClassCallable() || $this->mayPassObjects($node->getArgs(), $arrays)),
+            $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall => in_array($node->name->toLowerString(), self::REPLACING_METHODS, true)
                 && ($node->isFirstClassCallable() || $node->name->toLowerString() === '__unserialize' || $this->mayPassObject($node, $arrays)),
+            $node instanceof Expr\FuncCall => $this->callsComputedMethod($node, $arrays),
             $node instanceof Stmt\Class_ => $this->isWrapper($node->extends),
             $node instanceof Expr\ClassConstFetch => $this->isWrapper($node->class) && !($node->name instanceof Node\Identifier && $node->name->toLowerString() !== 'class'),
             $node instanceof Node\Scalar\String_ => in_array(strtolower(ltrim($node->value, '\\')), [...self::WRAPPERS, ...self::REPLACING_METHODS], true),
@@ -89,9 +93,79 @@ class ArrayWrapperScanner
     private function mayPassObject(Expr\CallLike $call, array $arrays): bool
     {
         $argument = $call->getArgs()[0] ?? null;
-        $value = $argument?->value;
 
-        return $argument !== null && ($argument->unpack || !($value instanceof Expr\Array_ || $value instanceof Expr\Cast\Array_ || isset($arrays[spl_object_id($value)])));
+        return $argument !== null && ($argument->unpack || !$this->isArray($argument->value, $arrays));
+    }
+
+    /**
+     * Tells whether a function call calls a method whose name is computed, by an array callable, with a possible object.
+     *
+     * @param Expr\FuncCall $call Function call.
+     * @param array<int, true> $arrays Property fetches that yield arrays, by object id.
+     * @return bool True for such a callable called itself or by call_user_func() and its relatives.
+     */
+    private function callsComputedMethod(Expr\FuncCall $call, array $arrays): bool
+    {
+        if ($call->isFirstClassCallable()) {
+            return $this->isComputedMethod($call->name);
+        }
+
+        $arguments = $call->getArgs();
+        if (!$call->name instanceof Node\Name) {
+            return $this->isComputedMethod($call->name) && $this->mayPassObjects($arguments, $arrays);
+        }
+
+        $forwards = in_array(strtolower($call->name->getLast()), ['call_user_func', 'call_user_func_array', 'forward_static_call', 'forward_static_call_array'], true);
+
+        return $forwards && array_filter($arguments, fn (Node\Arg $argument): bool => $this->isComputedMethod($argument->value)) !== [];
+    }
+
+    /**
+     * Tells whether an expression is an array callable whose method name is computed.
+     *
+     * @param Node $callable Called expression.
+     * @return bool False for a literal method name and for methods of `$this`.
+     */
+    private function isComputedMethod(Node $callable): bool
+    {
+        [$object, $method] = $callable instanceof Expr\Array_ && count($callable->items) === 2 ? $callable->items : [null, null];
+
+        return $object !== null && $method !== null && !$this->isThis($object->value) && !$method->value instanceof Node\Scalar\String_;
+    }
+
+    /**
+     * Tells whether an expression is `$this`, whose class is analysed and found on its own when it extends a wrapper.
+     *
+     * @param Node $node Expression.
+     * @return bool True for the variable `$this`.
+     */
+    private function isThis(Node $node): bool
+    {
+        return $node instanceof Expr\Variable && $node->name === 'this';
+    }
+
+    /**
+     * Tells whether some argument may be an object.
+     *
+     * @param array<Node\Arg> $arguments Arguments of a call.
+     * @param array<int, true> $arrays Property fetches that yield arrays, by object id.
+     * @return bool False where every argument is certainly an array or a scalar.
+     */
+    private function mayPassObjects(array $arguments, array $arrays): bool
+    {
+        return array_filter($arguments, fn (Node\Arg $argument): bool => $argument->unpack || !($argument->value instanceof Node\Scalar || $this->isArray($argument->value, $arrays))) !== [];
+    }
+
+    /**
+     * Tells whether an expression certainly yields an array.
+     *
+     * @param Node $value Expression.
+     * @param array<int, true> $arrays Property fetches that yield arrays, by object id.
+     * @return bool True for array literals and casts and the given property fetches.
+     */
+    private function isArray(Node $value, array $arrays): bool
+    {
+        return $value instanceof Expr\Array_ || $value instanceof Expr\Cast\Array_ || isset($arrays[spl_object_id($value)]);
     }
 
     /**
