@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-29
+
+Twelfth experimental release: first use and diagnostics. The command has help and a version, mistyped arguments and a Z3 that is missing or fails a trivial query are reported clearly, and unknown results name more of their causes. Which constructs are supported and which results they give is unchanged. Exit statuses change only where Z3 is missing or fails that query, and JSON reports there and for invalid arguments; the entries under Changed state the migration. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+
 ### Added
 
 - Help and version of the standalone command: `phpverify help [<command>]`, `--help` and `-h`, also after a command, and `--version` and `-V`. Help shows the options, examples and exit statuses. Both need no configuration, sources or Z3.
@@ -17,12 +21,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- `generate-tests` and `generate-tests --check` exit with 2 when Z3 cannot be started or fails a trivial query; they could exit with 0 before. They write nothing then. A Z3 that fails only on other queries is not recognised: the declarations are unknown, and only `verify` is certain to fail.
-- When Z3 cannot be started or fails a trivial query, the commands report this once, with the executable tried and how to set it, instead of an unknown result for each declaration. The JSON report then lists the problem and no results.
+- `generate-tests` and `generate-tests --check` exit with 2 when Z3 cannot be started or fails a trivial query; they could exit with 0 before. They write nothing then. A Z3 that fails only on other queries is not recognised: the declarations are unknown, and only `verify` is certain to fail. Migration: none where Z3 works; elsewhere install Z3 or correct `PHPVERIFY_Z3`.
+- When Z3 cannot be started or fails a trivial query, the commands report this once, with the executable tried and how to set it, instead of an unknown result for each declaration. The JSON report then lists the problem and no results. Migration: a consumer of the JSON report must read `problems` and not expect a result for each declaration.
+- `Z3Solver` has `starts()`, `PropertyWriteScanner` `firstWalk()` and `ArrayWrapperScanner` `firstWrap()`. Migration: a subclass that already has a method of such a name must rename it. `VerificationRunner` takes a `SolverEnvironment` last, optional.
+- `CommandLine::USAGE` is removed. Migration: use `HelpText::usage()`.
 
 ### Fixed
 
 - The installation instructions work without a GitHub token: they use the repository type `git`, which does not use the GitHub API.
+
+### Known limitations
+
+- Whether Z3 works is tested with a trivial query, and only when every declaration is unknown. A Z3 that answers it but fails on real queries, for instance for lack of memory, gives unknown declarations with the reason for each. `verify` then exits with 2, but `generate-tests` can exit with 0, also with `--check` when there are no generated tests yet. Run `verify` as well; see [Exit statuses](README.md#exit-statuses).
+- Only the first place that may change any object is named. After it is corrected, a further one may be reported.
+- The limitations of 0.11.0 still apply.
 
 ## [0.11.0] - 2026-12-28
 
@@ -451,7 +463,8 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/jbumaniss/phpverify/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/jbumaniss/phpverify/compare/v0.10.3...v0.11.0
 [0.10.3]: https://github.com/jbumaniss/phpverify/compare/v0.10.2...v0.10.3
 [0.10.2]: https://github.com/jbumaniss/phpverify/compare/v0.10.1...v0.10.2
