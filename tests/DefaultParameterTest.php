@@ -196,7 +196,7 @@ final class DefaultParameterTest extends TestCase
             PHP);
 
         self::assertSame(VerificationStatus::Verified, $results[0]->status);
-        self::assertSame([VerificationStatus::Unknown, 'Cannot establish callee precondition. '], [$results[1]->status, $results[1]->message]);
+        self::assertSame([VerificationStatus::Unknown, 'Cannot establish callee precondition.'], [$results[1]->status, $results[1]->message]);
     }
 
     /** @param list<VerificationStatus> $expected */
