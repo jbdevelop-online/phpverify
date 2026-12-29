@@ -40,6 +40,7 @@ use PHPVerify\Analysis\Type\ThrowableType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\Data\ThrowsClauseData;
 use PHPVerify\Contract\SignatureReader;
@@ -72,7 +73,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
      * @param SignatureReader $signatures Reader of callee signatures and owner of symbol names.
      * @param ContractReader $contracts Reader of callee contracts.
      * @param IntegerSemanticsInterface $integers Program integer semantics defining the result domain.
-     * @param \Closure(list<string>, array<string, ExpressionData>): ExpressionData $clauses Compiles the conjunction of contract expressions in a scope.
+     * @param \Closure(list<ContractExpressionData>, array<string, ExpressionData>): ExpressionData $clauses Compiles the conjunction of contract expressions in a scope.
      * @param HeapScope $heaps Heap services the contracts read object state through.
      * @param \Closure(Expr): ExpressionData $constant Compiles a constant expression, such as a property default.
      * @param SymbolicSizeBudget $size Budget charged for what the calls add to object state.
@@ -178,7 +179,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
      * Compiles contract expressions of a declaration, whose queries may call what the declaration may call.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $owner Declaration the expressions belong to.
-     * @param list<string> $expressions Contract expressions.
+     * @param list<ContractExpressionData> $expressions Contract expressions.
      * @param array<string, ExpressionData> $scope Variables visible to them.
      * @return ExpressionData Conjunction.
      * @throws UnsupportedException When an expression is unsupported.
@@ -536,11 +537,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
         }
 
         [$reference, $after, $allocated] = $heap->allocate($type->model());
-        foreach ($type->model()->properties as $property) {
-            $after = $property->default === null
-                ? $after->withInitialized($property, $reference, false)
-                : $after->withStored($property, $reference, $this->defaultValue($property));
-        }
+        $after = (new DefaultInitialization($this->constant))->initialize($type->model(), $after, $reference);
 
         return new CallInstanceData(SmtBuilder::true(), new ExpressionData($type, $reference), $allocated, [], $after);
     }
@@ -587,20 +584,6 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
             $this->invariantsOf(array_values($scope), $before, $state->path),
         );
-    }
-
-    /**
-     * Compiles the default of a property, which PHP evaluates as a constant expression.
-     *
-     * @param PropertyModelData $property Property with a default.
-     * @return string SMT term of the default, of the property's type.
-     * @throws UnsupportedException When the default is not a supported, safe constant of the property's type.
-     */
-    private function defaultValue(PropertyModelData $property): string
-    {
-        $value = ($this->constant)($property->default ?? throw new \LogicException('No default.'))->convertTo($property->type);
-
-        return $value->isSafe() ? $value->term : throw new UnsupportedException("Unsupported default of {$property->slot()}.");
     }
 
     /**

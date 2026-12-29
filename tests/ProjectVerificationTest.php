@@ -119,7 +119,60 @@ final class ProjectVerificationTest extends TestCase
         ];
         yield 'unqualified call of a PHP function' => [
             ['a' => '<?php namespace Lib; #[\PHPVerify\Requires(\'$x > 0\')] #[\PHPVerify\Ensures(\'$result >= 0\')] function half(int $x): int { return intdiv(10, $x); }'],
-            'Lib\half', $unknown, 'To call the PHP function, write \intdiv().',
+            'Lib\half', $verified,
+        ];
+        $least = '<?php namespace Lib; #[\PHPVerify\Requires(\'$a < $b\')] #[\PHPVerify\Ensures(\'$result === $a\')] function least(int $a, int $b): int { return min($a, $b); }';
+        yield 'PHP function that the calling file shadows' => [['a' => $least . ' #[\PHPVerify\Ensures(\'$result === $b\')] function min(int $a, int $b): int { return $b; }'], 'Lib\least', $unknown, 'do not follow from the callee contracts'];
+        yield 'PHP function that the calling file may shadow' => [['a' => $least . ' if (\PHP_VERSION_ID > 1) { function min(int $a, int $b): int { return $b; } }'], 'Lib\least', $unknown, 'Unsupported call to min()'];
+        yield 'PHP function shadowed only once another function has run' => [['a' => $least . ' function install(): void { function MIN(int $a, int $b): int { return $b; } }'], 'Lib\least', $unknown, 'Unsupported call to min()'];
+        yield 'PHP function that another file may shadow' => [['a' => $least, 'b' => '<?php namespace Lib; function min(int $a, int $b): int { return $b; }'], 'Lib\least', $unknown, 'Unsupported call to min()'];
+        yield 'function of the same name in another namespace shadows nothing' => [['a' => $least, 'b' => '<?php namespace Other; function min(int $a, int $b): int { return $b; }'], 'Lib\least', $verified];
+        yield 'imported function in place of a PHP function' => [['a' => str_replace('namespace Lib;', 'namespace Lib; use function Other\min;', $least), 'b' => '<?php namespace Other; #[\PHPVerify\Ensures(\'$result === $b\')] function min(int $a, int $b): int { return $b; }'], 'Lib\least', $unknown, 'do not follow from the callee contracts'];
+
+        $limit = '<?php namespace Lib; #[\PHPVerify\Ensures(\'$result === min($a, $b)\')] function least(int $a, int $b): int { return $a < $b ? $a : $b; }';
+        yield 'PHP function in a contract' => [['a' => $limit], 'Lib\least', $verified];
+        yield 'PHP function in a contract that another file may shadow' => [['a' => $limit, 'b' => '<?php namespace Lib; function min(int $a, int $b): int { return $b; }'], 'Lib\least', $unknown, 'Expr_FuncCall'];
+        yield 'PHP function in a contract that the file shadows' => [['a' => $limit . ' function min(int $a, int $b): int { return $b; }'], 'Lib\least', $unknown, 'Expr_FuncCall'];
+        yield 'function imported into a contract' => [['a' => '<?php namespace Lib; use function PHPVerify\old as before; final class N { #[\PHPVerify\Ensures(\'$this->n === 0\')] public function __construct(private int $n = 0) { $this->n = 0; } #[\PHPVerify\Modifies(\'$this\')] #[\PHPVerify\Requires(\'$this->n < 5\')] #[\PHPVerify\Ensures(\'$this->n === before($this->n) + 1\')] public function up(): void { ++$this->n; } }'], 'Lib\N::up', $verified];
+
+        $level = '<?php namespace Shared; enum Level: int { case Low = 1; case High = 2; public const TOP = 2; } final class Bounds { public const int LEAST = 3; }';
+        $graded = '<?php namespace Lib; use Shared\{Level as Grade, Bounds}; final class Gauge { private const int LIMIT = 9; #[\PHPVerify\Requires(\'$n >= Bounds::LEAST && $n <= self::LIMIT\')] #[\PHPVerify\Ensures(\'$result === Grade::High\')] public static function grade(int $n): Grade { return Grade::High; } }';
+        yield 'imported and enclosing classes in a contract' => [['a' => $level, 'b' => $graded], 'Lib\Gauge::grade', $verified];
+        $elsewhere = static fn (int $argument): string => "<?php namespace App; enum Grade { case High; } final class Bounds { public const int LEAST = 0; } final class Caller { private const int LIMIT = 99; #[\\PHPVerify\\Ensures('\$result === \\Shared\\Level::High')] public static function run(): \\Shared\\Level { return \\Lib\\Gauge::grade({$argument}); } }";
+        yield 'callers read a contract with the names of its own file' => [['a' => $level, 'b' => $graded, 'c' => $elsewhere(9)], 'App\Caller::run', $verified];
+        yield 'a constant of the caller does not replace that of the contract' => [['a' => $level, 'b' => $graded, 'c' => $elsewhere(10)], 'App\Caller::run', $unknown, 'Cannot establish callee precondition.'];
+        yield 'a class of the caller does not replace that of the contract' => [['a' => $level, 'b' => $graded, 'c' => $elsewhere(2)], 'App\Caller::run', $unknown, 'Cannot establish callee precondition.'];
+        yield 'class that is not imported' => [['a' => $level, 'b' => str_replace('Level as Grade, ', 'Level, ', str_replace('): Grade { return Grade::High', '): Level { return Level::High', $graded))], 'Lib\Gauge::grade', $unknown, 'lib\grade is not declared in the analysed source'];
+        yield 'contract of an interface names classes of its own file' => [
+            ['a' => $level, 'b' => '<?php namespace Api; use Shared\Bounds; interface Bounded { const int MOST = 7; #[\PHPVerify\Ensures(\'$result >= Bounds::LEAST && $result <= self::MOST\')] public function n(): int; }', 'c' => '<?php namespace Lib; final class Five implements \Api\Bounded { private const int MOST = 1; #[\PHPVerify\Ensures(\'$result === 5\')] public function n(): int { return 5; } }'],
+            'Lib\Five::n', $verified,
+        ];
+        yield 'invariants, transitions, exceptions and loops name classes and functions as the code around them' => [
+            ['a' => $level, 'b' => <<<'PHP'
+                <?php
+                namespace Lib;
+                use Shared\Bounds as Limits;
+                use function PHPVerify\old;
+                #[\PHPVerify\Invariant('$this->n >= Limits::LEAST && $this->n <= self::MOST')]
+                #[\PHPVerify\Transition('$this->n >= old($this->n)')]
+                final class Meter
+                {
+                    private const int MOST = 9;
+                    private int $n = Limits::LEAST;
+                    #[\PHPVerify\Modifies('$this')]
+                    #[\PHPVerify\Ensures('$this->n === max(old($this->n), min($by, self::MOST))')]
+                    #[\PHPVerify\Throws(\DomainException::class, ensures: '$by < Limits::LEAST && $this->n === old($this->n)')]
+                    public function raise(int $by): void
+                    {
+                        if ($by < Limits::LEAST) { throw new \DomainException(); }
+                        $i = $this->n;
+                        /** @invariant $i >= $this->n && $i <= self::MOST && $i <= max($this->n, min($by, self::MOST)) @variant self::MOST - $i */
+                        while ($i < self::MOST && $i < $by) { ++$i; }
+                        $this->n = $i;
+                    }
+                }
+                PHP],
+            'Lib\Meter::raise', $verified,
         ];
         yield 'unqualified call within one file' => [['a' => self::TWICE . self::CALL_TWICE], 'Lib\ten', $verified];
 

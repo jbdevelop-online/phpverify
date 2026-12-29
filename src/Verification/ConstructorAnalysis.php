@@ -10,7 +10,6 @@ use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
-use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
@@ -25,9 +24,9 @@ final readonly class ConstructorAnalysis
 {
     /**
      * @param AnalysisHeaps $heaps Object state of the analysis.
-     * @param \Closure(Node\Expr): ExpressionData $constant Compiles a constant expression, such as a property default.
+     * @param DefaultInitialization $defaults State of the object when the body starts.
      */
-    public function __construct(private AnalysisHeaps $heaps, private \Closure $constant) {}
+    public function __construct(private AnalysisHeaps $heaps, private DefaultInitialization $defaults) {}
 
     /**
      * Allocates the object a constructor creates: properties with defaults and promoted parameters are initialized,
@@ -51,13 +50,7 @@ final readonly class ConstructorAnalysis
         $class = $scope->classes()->model($key);
         $type = $scope->classes()->objectType(new Node\Name\FullyQualified($class->name));
         [$reference, $heap, $allocated] = $entry->allocate($class);
-        foreach ($class->properties as $property) {
-            $heap = match (true) {
-                $property->promoted => $heap->withStored($property, $reference, $signature->parameters[$property->name]->convertTo($property->type)->term),
-                $property->default !== null => $heap->withStored($property, $reference, $this->defaultValue($property)),
-                default => $heap->withInitialized($property, $reference, false),
-            };
-        }
+        $heap = $this->defaults->initialize($class, $heap, $reference, $signature->parameters);
         $this->heaps->construct($class, $reference);
 
         return new ConstructionData(new ExpressionData($type, $reference), $heap, $allocated);
@@ -99,19 +92,5 @@ final readonly class ConstructorAnalysis
                 $execution->obligations->add(ObligationEnum::PropertyRefinement, SmtBuilder::and($return->path, $initialized, SmtBuilder::not($refined)));
             }
         }
-    }
-
-    /**
-     * Compiles the default of a property, which PHP evaluates as a constant expression.
-     *
-     * @param PropertyModelData $property Property with a default.
-     * @return string SMT term of the default, of the property's type.
-     * @throws UnsupportedException When the default is not a supported, safe constant of the property's type.
-     */
-    private function defaultValue(PropertyModelData $property): string
-    {
-        $value = ($this->constant)($property->default ?? throw new \LogicException('No default.'))->convertTo($property->type);
-
-        return $value->isSafe() ? $value->term : throw new UnsupportedException("Unsupported default of {$property->slot()}.");
     }
 }

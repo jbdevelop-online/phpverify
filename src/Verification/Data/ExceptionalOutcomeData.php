@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Verification\Data;
 
 use PHPVerify\Analysis\Type\ThrowableType;
+use PHPVerify\Contract\Data\ContractExpressionData;
 
 /**
  * One way a call may throw, as its callee's contract describes it.
@@ -13,7 +14,7 @@ final readonly class ExceptionalOutcomeData
 {
     /**
      * @param ThrowableType $exception What is known of the exception's class.
-     * @param list<string> $ensures Conditions in PHP syntax that hold when it leaves the callee.
+     * @param list<ContractExpressionData> $ensures Conditions that hold when it leaves the callee.
      */
     public function __construct(
         public ThrowableType $exception,

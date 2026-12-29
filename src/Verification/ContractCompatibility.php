@@ -20,6 +20,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\SignatureReader;
@@ -37,7 +38,7 @@ class ContractCompatibility
      * @param ContractReader $contracts Reader of both contracts.
      * @param IntegerSemanticsInterface $integers Program integer semantics.
      * @param HeapScope $heaps Heap services of contract compilation.
-     * @param \Closure(list<string>, array<string, ExpressionData>): ExpressionData $clauses Compiles a conjunction of contract expressions.
+     * @param \Closure(list<ContractExpressionData>, array<string, ExpressionData>): ExpressionData $clauses Compiles a conjunction of contract expressions.
      * @param FrameResolver $frames Resolves modification targets.
      * @param QueryScope $queries Queries contracts may call, told whose contract is compiled.
      */
@@ -124,7 +125,7 @@ class ContractCompatibility
      * the private methods of the implementation.
      *
      * @param Stmt\ClassMethod $abstract Interface method.
-     * @param list<string> $expressions Contract expressions.
+     * @param list<ContractExpressionData> $expressions Contract expressions.
      * @param array<string, ExpressionData> $scope Variables visible to them.
      * @return ExpressionData Conjunction.
      * @throws UnsupportedException When an expression is unsupported.

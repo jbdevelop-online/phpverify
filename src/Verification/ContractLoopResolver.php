@@ -18,6 +18,7 @@ use PHPVerify\Analysis\Loop\LoopObjectResolverInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\Data\LoopContractsData;
 use PHPVerify\Contract\LoopContractReader;
 use PHPVerify\Contract\Policy\SymbolNamingPolicy;
@@ -41,8 +42,8 @@ final class ContractLoopResolver implements LoopContractResolverInterface, LoopO
     /**
      * @param LoopContractReader $reader Reader of loop annotations.
      * @param SymbolNamingPolicy $naming Owner of solver constant names.
-     * @param \Closure(list<string>, array<string, ExpressionData>): ExpressionData $clauses Compiles the conjunction of contract expressions in a scope.
-     * @param \Closure(string, array<string, ExpressionData>): ExpressionData $expression Compiles one contract expression in a scope.
+     * @param \Closure(list<ContractExpressionData>, array<string, ExpressionData>): ExpressionData $clauses Compiles the conjunction of contract expressions in a scope.
+     * @param \Closure(ContractExpressionData, array<string, ExpressionData>): ExpressionData $expression Compiles one contract expression in a scope.
      * @param InvariantChecker|null $objects Class invariants of objects; null guarantees nothing about them.
      * @param PropertyWriteScanner $writes Scanner recognising property writes.
      * @param LoopHeapEffects $effects Decides which loops may change object state.

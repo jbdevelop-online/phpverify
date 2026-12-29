@@ -259,7 +259,7 @@ final class FunctionCallTest extends TestCase
             #[\PHPVerify\Requires('$y > 0 && $y < 100')]
             #[\PHPVerify\Ensures('$result === abs($y)')]
             function unqualifiedBuiltin(int $y): int { return $y; }
-            PHP, 'unqualifiedBuiltin', $unknown, 'Expr_FuncCall. Write \\abs(...) to call the built-in function.'];
+            PHP, 'unqualifiedBuiltin', $verified];
 
         yield 'argument of another type' => [self::POSITIVE_ONLY . <<<'PHP'
             #[\PHPVerify\Ensures('true')]
@@ -303,12 +303,24 @@ final class FunctionCallTest extends TestCase
             function contractCall(int $y): int { return $y - 1; }
             PHP, 'contractCall', $unknown, 'Unsupported call in an expression evaluated without side effects'];
 
-        yield 'unqualified call falling back to a global function' => [<<<'PHP'
+        yield 'unqualified call of a global function that nothing shadows' => [<<<'PHP'
             namespace {
                 #[\PHPVerify\Ensures('$result === $x')]
                 function identity(int $x): int { return $x; }
             }
             namespace App {
+                #[\PHPVerify\Ensures('true')]
+                function usesGlobal(int $y): int { return identity($y); }
+            }
+            PHP, 'App\usesGlobal', $verified];
+
+        yield 'unqualified call of a global function that the namespace may shadow' => [<<<'PHP'
+            namespace {
+                #[\PHPVerify\Ensures('$result === $x')]
+                function identity(int $x): int { return $x; }
+            }
+            namespace App {
+                if (\PHP_VERSION_ID > 1) { function identity(int $x): int { return 0; } }
                 #[\PHPVerify\Ensures('true')]
                 function usesGlobal(int $y): int { return identity($y); }
             }

@@ -7,9 +7,12 @@ namespace PHPVerify\Generation\PhpUnit;
 use PhpParser\Error;
 use PhpParser\Node\Expr\Array_;
 use PhpParser\Node\Expr\Yield_;
+use PhpParser\Node\Identifier;
 use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PhpParser\PrettyPrinter\Standard;
@@ -32,7 +35,8 @@ final readonly class GeneratedTestReader
 
     /**
      * Lists the tests: one for each data set, and one for each test method without any. Every value compared after the
-     * call is listed too, so that a test that lost one is told from the same test.
+     * call is listed too, so that a test that lost one is told from the same test. Tests that differ only in how their
+     * names are written, by imports or the case of method names, are listed alike.
      *
      * @param string $content Content of a generated file.
      * @return array<string, string> Code of each test, or value, by its name, which starts with that of the test method.
@@ -40,19 +44,20 @@ final readonly class GeneratedTestReader
     public function tests(string $content): array
     {
         try {
-            $nodes = $this->parser->parse($content) ?? [];
+            $nodes = (new NodeTraverser(new NameResolver()))->traverse($this->parser->parse($content) ?? []);
         } catch (Error) {
             return [];
         }
         $finder = new NodeFinder();
         $methods = [];
         foreach ($finder->findInstanceOf($nodes, ClassMethod::class) as $method) {
+            $method->name = new Identifier(TestClassNamer::snake($method->name->toString()));
             $methods[$method->name->toString()] = $method;
         }
         $tests = [];
-        foreach (array_filter($methods, static fn (string $name): bool => str_starts_with($name, 'test'), ARRAY_FILTER_USE_KEY) as $name => $method) {
+        foreach (array_filter($methods, static fn (string $name): bool => str_starts_with($name, 'test_'), ARRAY_FILTER_USE_KEY) as $name => $method) {
             $code = $this->printer->prettyPrint([$method]);
-            $provider = $methods['provide' . substr($name, strlen('test'))] ?? null;
+            $provider = $methods['provide_' . substr($name, strlen('test_'))] ?? null;
             if ($provider === null) {
                 $tests[$name] = $code;
             }

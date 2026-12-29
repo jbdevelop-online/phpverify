@@ -33,6 +33,7 @@ use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\LoopContractReader;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Data\SignatureData;
@@ -54,6 +55,7 @@ use PHPVerify\Verification\Data\PreparedAnalysisData;
 use PHPVerify\Verification\Data\ReturnPathData;
 use PHPVerify\Verification\Data\ThrowPathData;
 use PHPVerify\Verification\DeclarationRegistry;
+use PHPVerify\Verification\DefaultInitialization;
 use PHPVerify\Verification\ExceptionalContract;
 use PHPVerify\Verification\ExitObligations;
 use PHPVerify\Verification\ForeignWriteScanner;
@@ -167,7 +169,11 @@ readonly class FunctionVerifier
         try {
             $class = $scope->classes()->model($scope->declarations()->classOf($method) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.'));
 
-            return $this->unchanged[$class] ??= $this->establishesNoChange($class, $method, $scope);
+            if (!$this->unchanged->offsetExists($class)) {
+                $this->unchanged->offsetSet($class, $this->establishesNoChange($class, $method, $scope));
+            }
+
+            return $this->unchanged->offsetGet($class);
         } catch (UnsupportedException) {
             return false;
         }
@@ -256,20 +262,20 @@ readonly class FunctionVerifier
      */
     protected function verifySupported(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
     {
-        unset($this->inductive[$function]);
+        $this->inductive->offsetUnset($function);
         [$result, $refinable] = $this->decided($function, $scope);
         if (!$refinable || $result->status !== VerificationStatus::Unknown) {
             return $result;
         }
 
-        $this->inductive[$function] = true;
+        $this->inductive->offsetSet($function, true);
         try {
             $refined = $this->decided($function, $scope)[0];
         } catch (UnsupportedException) {
             $refined = $result;
         }
         if ($refined->status !== VerificationStatus::Verified) {
-            unset($this->inductive[$function]);
+            $this->inductive->offsetUnset($function);
 
             return $result;
         }
@@ -290,7 +296,7 @@ readonly class FunctionVerifier
         $exploration = $this->explored($function, $scope, false);
         $violation = $this->obligations->firstViolation($exploration->symbols, $exploration->precondition, $exploration->obligations, $exploration->operations);
         if ($violation !== null) {
-            return [$this->results->violated($function, $violation, $exploration, $this->distrustHint($scope)), $exploration->refinable];
+            return [$this->disproved($function, $exploration) ?? $this->results->violated($function, $violation, $exploration, $this->distrustHint($scope)), $exploration->refinable];
         }
 
         $check = $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $exploration->violation()));
@@ -298,6 +304,35 @@ readonly class FunctionVerifier
         $scope?->rely($function, $this->heaps->relied());
 
         return [$outcome, $exploration->refinable];
+    }
+
+    /**
+     * Searches an execution that violates the contract although other inputs leave the function unverified, as an overflow does.
+     *
+     * A contract that may be undefined for some input is itself in question, so nothing is concluded from it.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
+     * @param ExplorationData $exploration Explored function, some obligation of which is not established.
+     * @return VerificationResult|null Disproved result, or null when the paths are not exact or no such execution was found.
+     */
+    private function disproved(Stmt\Function_|Stmt\ClassMethod $function, ExplorationData $exploration): ?VerificationResult
+    {
+        if ($exploration->abstractions !== []) {
+            return null;
+        }
+        $undefined = $exploration->obligations->conditions(ObligationEnum::ContractDefinedness);
+        if ($undefined !== [] && $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, SmtBuilder::or(...$undefined)))->status !== SolverStatus::Unsatisfiable) {
+            return null;
+        }
+        $modelled = $exploration->modelled();
+        foreach ($modelled->contractViolations() as $part => $violation) {
+            $check = $this->solver->check($modelled->symbols, SmtBuilder::and($modelled->precondition, $violation));
+            if ($check->status === SolverStatus::Satisfiable) {
+                return $this->results->disproved($function, $part, $check, $modelled, $violation);
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -422,9 +457,9 @@ readonly class FunctionVerifier
         $abstracts = $this->implementedContracts($function, $scope);
         $compatibility = $this->compatibility($prepared->signatures);
         $this->assertEntryCompatible($compatibility, $abstracts, $signature, $contracts, $entry);
-        $constructors = new ConstructorAnalysis($this->heaps, $this->constant(...));
+        $constructors = new ConstructorAnalysis($this->heaps, new DefaultInitialization($this->constant(...)));
         $construction = SignatureReader::isConstructor($function) ? $constructors->begin($function, $scope, $signature, $entry) : null;
-        $inductive = isset($this->inductive[$function]);
+        $inductive = $this->inductive->offsetExists($function);
         $loops = $inductive ? $this->loopResolver()->withCandidates() : $this->loopResolver();
         $variables = $construction === null ? $signature->parameters : [...$signature->parameters, 'this' => $construction->object];
         $execution = $this->engine->analyse($this->body($function), $variables, $signature->returnSort, $calls, $loops, $construction?->heap ?? $entry, $this->throwables($scope), $precondition);
@@ -852,7 +887,7 @@ readonly class FunctionVerifier
             $compiled = $this->contractCompiler->heaps()->within($return->heap, fn (): array => $this->clauses->each($contracts->ensures, $scope), $return->path);
             $ensures = ContractClauses::conjunction($compiled);
             $ensured[] = new ExpressionData(SortEnum::Bool, SmtBuilder::and($signature->returnRefinement($return->value->term), $ensures->term), $ensures->safe);
-            $clauses[] = array_combine($contracts->ensures, array_map(static fn (ExpressionData $clause): string => $clause->term, $compiled));
+            $clauses[] = array_combine(array_map(static fn (ContractExpressionData $ensures): string => $ensures->text, $contracts->ensures), array_map(static fn (ExpressionData $clause): string => $clause->term, $compiled));
         }
 
         return [$ensured, $clauses];

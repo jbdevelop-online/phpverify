@@ -121,23 +121,46 @@ final readonly class ReachableViolationFinder
                 $declaration,
             );
             $this->solver->proceed();
-            $modelled = $exploration->modelled();
-            foreach ($this->violations($exploration) as $violated => $condition) {
-                $inputs = $this->inputs($modelled, $condition, $material);
-                if ($inputs !== null) {
-                    return self::reached($result, VerificationStatus::Disproved, ucfirst($violated) . ' violated for an object that its constructor and methods build.', null, $inputs);
-                }
+            $found = $this->reachable($result, $exploration, $material);
+            if ($found?->status === VerificationStatus::Disproved) {
+                return $found;
             }
-            $unsafe = SmtBuilder::or(...$exploration->obligations->conditions(ObligationEnum::IntegerSafety));
-            $inputs = $this->inputs($exploration, $unsafe, $material);
-            if ($inputs !== null) {
-                return $this->unsafe($result, $exploration, new InputData($inputs, ObligationEnum::IntegerSafety->description()));
+            $result = $found ?? $result;
+            $extended = $this->objects->extend($material, $exploration->modelled(), array_values($exploration->contractViolations()), $project);
+            if ($extended !== $material) {
+                $this->solver->proceed();
+                $found = $this->reachable($result, $exploration, $extended);
             }
         } catch (UnsupportedException|UnestablishedException|GenerationLimitException) {
             return $result;
         }
 
-        return $result;
+        return $found ?? $result;
+    }
+
+    /**
+     * Searches given objects for one with which the declaration fails.
+     *
+     * @param VerificationResult $result Present result.
+     * @param ExplorationData $exploration Explored declaration whose paths are exact for given objects.
+     * @param MaterialData $material Literals and objects to use.
+     * @return VerificationResult|null Disproved result, or unknown one naming an operation that fails; null when no object was found.
+     * @throws UnsupportedException When a parameter's type has no candidates.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function reachable(VerificationResult $result, ExplorationData $exploration, MaterialData $material): ?VerificationResult
+    {
+        $modelled = $exploration->modelled();
+        foreach ($exploration->contractViolations() as $violated => $condition) {
+            $inputs = $this->inputs($modelled, $condition, $material);
+            if ($inputs !== null) {
+                return self::reached($result, VerificationStatus::Disproved, ucfirst($violated) . ' violated for an object that its constructor and methods build.', null, $inputs);
+            }
+        }
+        $unsafe = SmtBuilder::or(...$exploration->obligations->conditions(ObligationEnum::IntegerSafety));
+        $inputs = $this->inputs($exploration, $unsafe, $material);
+
+        return $inputs === null ? null : $this->unsafe($result, $exploration, new InputData($inputs, ObligationEnum::IntegerSafety->description()));
     }
 
     /**
@@ -167,23 +190,6 @@ final readonly class ReachableViolationFinder
         }
 
         return null;
-    }
-
-    /**
-     * Lists the parts of the contract an execution may violate.
-     *
-     * @param ExplorationData $exploration Explored declaration whose paths are exact for given objects.
-     * @return array<string, string> Boolean SMT condition by description.
-     */
-    private function violations(ExplorationData $exploration): array
-    {
-        $obligation = static fn (ObligationEnum $obligation): string => SmtBuilder::or(...$exploration->obligations->conditions($obligation));
-
-        return [
-            'postcondition' => $exploration->violation(),
-            ObligationEnum::ClassInvariant->description() => $obligation(ObligationEnum::ClassInvariant),
-            ObligationEnum::ClassTransition->description() => $obligation(ObligationEnum::ClassTransition),
-        ];
     }
 
     /**

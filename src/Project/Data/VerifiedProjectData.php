@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Project\Data;
 
 use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Verification\VerificationScope;
 
 /**
@@ -35,5 +36,23 @@ final readonly class VerifiedProjectData
         }
 
         return null;
+    }
+
+    /**
+     * Finds the verification result of the constructor that creates objects of a class.
+     *
+     * @param ClassModelData $class Class.
+     * @return VerifiedDeclarationData|null Declared constructor, or the implicit one of a class creating objects from its property defaults; null when it has no result.
+     */
+    public function constructor(ClassModelData $class): ?VerifiedDeclarationData
+    {
+        $constructor = $this->scope->constructor($class);
+        $result = $constructor === null || !$this->scope->isImplicit($constructor) ? null : $this->scope->result($constructor);
+
+        return match (true) {
+            $constructor === null => null,
+            $result !== null => new VerifiedDeclarationData($constructor, $class->declaration, $result),
+            default => $this->declaration($constructor),
+        };
     }
 }

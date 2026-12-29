@@ -41,4 +41,15 @@ class TestClassNamer
     {
         return str_replace('_', '', ucwords($name, '_'));
     }
+
+    /**
+     * Converts a method name to lowercase words separated by underscores, as the methods of generated tests are named.
+     *
+     * @param string $name Name such as `reserveStockURL` or `reserve_stock_url`.
+     * @return string Name such as `reserve_stock_url`; both forms give the same.
+     */
+    public static function snake(string $name): string
+    {
+        return strtolower(preg_replace('/(?<=[^\p{Lu}_])(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}[^\p{Lu}\d_])/u', '_', $name) ?? $name);
+    }
 }

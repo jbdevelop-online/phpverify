@@ -14,6 +14,8 @@ use PhpParser\Node\Param;
 use PhpParser\Node\Stmt;
 use PhpParser\Node\UnionType;
 use PhpParser\PrettyPrinter\Standard;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
 use PHPVerify\Generation\Data\ObservedValueData;
 use PHPVerify\Generation\Data\TestCaseData;
 use PHPVerify\Generation\Data\TestPlanData;
@@ -63,33 +65,33 @@ final readonly class TestClassRenderer
      */
     public function render(array $plans, string $namespace, string $source): ?GeneratedFileData
     {
+        $relative = $this->names->name($plans[0]->declaration);
+        $parts = explode('\\', ltrim("{$namespace}\\{$relative}", '\\'));
+        $short = array_pop($parts);
+        $imports = new ImportedNames(implode('\\', $parts), $short);
+        $parent = $imports->reference(TestCase::class);
         $methods = $used = $undecided = [];
         $tests = 0;
         foreach ($plans as $plan) {
             $method = TestClassNamer::studly(ltrim($plan->declaration->function->name->toString(), '_'));
             if (!$plan->decided) {
-                array_push($undecided, "test{$method}" . self::RETURNS, "test{$method}" . self::THROWS);
+                array_push($undecided, self::testName($method . self::RETURNS), self::testName($method . self::THROWS));
             }
             foreach ($this->groups($plan->cases) as $cases) {
                 $name = self::unused($method . self::suffix($cases[0]), $used);
-                $methods[] = $this->testMethods($plan, $name, $cases);
+                $methods[] = $this->testMethods($plan, $name, $cases, $imports);
                 $tests += count($cases);
             }
         }
         if ($methods === []) {
             return null;
         }
-        $relative = $this->names->name($plans[0]->declaration);
-        $class = ltrim("{$namespace}\\{$relative}", '\\');
-        $parts = explode('\\', $class);
-        $short = array_pop($parts);
-        $providers = str_contains(implode('', $methods), '#[DataProvider(') ? "use PHPUnit\\Framework\\Attributes\\DataProvider;\n" : '';
         $subject = $plans[0]->declaration->class?->namespacedName?->toString() ?? $plans[0]->declaration->function->namespacedName?->toString() . '()';
         $code = "declare(strict_types=1);\n\n"
             . ($parts === [] ? '' : 'namespace ' . implode('\\', $parts) . ";\n\n")
-            . "{$providers}use PHPUnit\\Framework\\TestCase;\n\n"
+            . implode("\n", $imports->statements()) . "\n\n"
             . "/**\n * Samples of the verified contracts of \\{$subject}.\n */\n"
-            . "final class {$short} extends TestCase\n{\n" . implode("\n", $methods) . "}\n";
+            . "final class {$short} extends {$parent}\n{\n" . implode("\n", $methods) . "}\n";
 
         return new GeneratedFileData($this->path($plans[0]), $this->marker->mark($code, $source, self::NOTICE), $tests, $undecided);
     }
@@ -140,15 +142,17 @@ final readonly class TestClassRenderer
      * @param TestPlanData $plan Plan of the declaration.
      * @param string $name Unique part of the method names.
      * @param non-empty-list<TestCaseData> $cases Cases with the same kind of expectation.
+     * @param ImportedNames $imports Names of classes in the file.
      * @return string PHP code.
      */
-    private function testMethods(TestPlanData $plan, string $name, array $cases): string
+    private function testMethods(TestPlanData $plan, string $name, array $cases, ImportedNames $imports): string
     {
         $first = $cases[0]->expectation;
+        $test = self::testName($name);
         $variables = array_keys($cases[0]->input->values);
         $names = array_combine($variables, array_map(static fn (string $variable): string => $variable === 'this' ? self::free('subject', $variables) : $variable, $variables));
-        $call = $this->call($plan, $names);
-        $types = array_combine($variables, array_map(fn (string $variable): string => $this->type($plan, $variable), $variables));
+        $call = $imports->shorten($this->call($plan, $names));
+        $types = array_combine($variables, array_map(fn (string $variable): string => $this->type($plan, $variable, $imports), $variables));
         $prepared = array_filter($types, static fn (string $variable): bool => self::needsCalls($variable, $cases), ARRAY_FILTER_USE_KEY);
         $parameters = array_map(static fn (string $variable): string => (isset($prepared[$variable]) ? '\Closure' : $types[$variable]) . ' $' . $names[$variable], $variables);
         $names['result'] = self::free('result', $names);
@@ -159,7 +163,7 @@ final readonly class TestClassRenderer
             $isCompared = $first->value !== null;
             if ($isCompared) {
                 $expected = self::free('expected', $names);
-                $parameters[] = $this->printed($plan, $plan->declaration->function->returnType) . " \${$expected}";
+                $parameters[] = $this->printed($plan, $plan->declaration->function->returnType, $imports) . " \${$expected}";
                 $asserted[] = "self::assertSame(\${$expected}, " . ($observations === [] ? $call : "\${$names['result']}") . ');';
             }
             if ($observations !== []) {
@@ -167,10 +171,11 @@ final readonly class TestClassRenderer
             }
         } elseif ($first instanceof ThrowExpectation) {
             $exception = self::free('exception', $names);
+            $class = $imports->reference($first->class);
             $lines = $observations === []
-                ? ["\$this->expectException(\\{$first->class}::class);", '', "{$call};"]
-                : ["\${$exception} = null;", 'try {', "    {$call};", "} catch (\\{$first->class} \${$exception}) {", '}'];
-            $asserted = $observations === [] ? [] : ["self::assertInstanceOf(\\{$first->class}::class, \${$exception});"];
+                ? ["\$this->expectException({$class}::class);", '', "{$call};"]
+                : ["\${$exception} = null;", 'try {', "    {$call};", "} catch ({$class} \${$exception}) {", '}'];
+            $asserted = $observations === [] ? [] : ["self::assertInstanceOf({$class}::class, \${$exception});"];
         } else {
             throw new \LogicException('Unknown expectation ' . $first::class . '.');
         }
@@ -184,14 +189,14 @@ final readonly class TestClassRenderer
         $lines = [...array_map(static fn (string $variable): string => "\${$names[$variable]} = \${$names[$variable]}();", array_keys($prepared)), ...$lines, ...($lines === [] || $asserted === [] ? [] : ['']), ...$asserted];
         $body = implode('', array_map(static fn (string $line): string => $line === '' ? "\n" : "        {$line}\n", $lines));
         if ($parameters === []) {
-            return "    public function test{$name}(): void\n    {\n{$body}    }\n";
+            return "    public function {$test}(): void\n    {\n{$body}    }\n";
         }
 
-        return "    #[DataProvider('provide{$name}')]\n"
-            . "    public function test{$name}(" . implode(', ', $parameters) . "): void\n    {\n{$body}    }\n\n"
+        return "    #[{$imports->reference(DataProvider::class)}('provide{$name}')]\n"
+            . "    public function {$test}(" . implode(', ', $parameters) . "): void\n    {\n{$body}    }\n\n"
             . "    /**\n     * @return iterable<string, list<mixed>>\n     */\n"
             . "    public static function provide{$name}(): iterable\n    {\n"
-            . implode('', array_map(static fn (TestCaseData $case): string => self::dataSet($case, $prepared, $observations), $cases))
+            . implode('', array_map(static fn (TestCaseData $case): string => self::dataSet($case, $prepared, $observations, $imports), $cases))
             . "    }\n";
     }
 
@@ -215,9 +220,10 @@ final readonly class TestClassRenderer
      * @param TestCaseData $case Case.
      * @param array<string, string> $prepared Type by name of each parameter given as a closure that makes it.
      * @param list<string> $observations Code of the expressions whose values are compared after the call.
+     * @param ImportedNames $imports Names of classes in the file.
      * @return string PHP statement.
      */
-    private static function dataSet(TestCaseData $case, array $prepared, array $observations): string
+    private static function dataSet(TestCaseData $case, array $prepared, array $observations, ImportedNames $imports): string
     {
         $values = [];
         foreach ($case->input->values as $name => $value) {
@@ -233,6 +239,7 @@ final readonly class TestClassRenderer
         if ($observations !== []) {
             $values[] = '[' . implode(', ', array_map(static fn (string $observation, ObservedValueData $observed): string => var_export($observation, true) . " => {$observed->value->code()}", $observations, $case->expectation->state())) . ']';
         }
+        $values = array_map($imports->shorten(...), $values);
         $name = $case->input->values === [] ? 'no arguments' : $case->input->describe();
 
         $key = '        yield ' . var_export($name, true) . ' => [';
@@ -243,7 +250,9 @@ final readonly class TestClassRenderer
         foreach (array_keys($case->input->values) as $position => $name) {
             $value = $case->input->values[$name];
             if (isset($prepared[$name]) && $value instanceof ObjectValue && $value->calls !== []) {
-                $values[$position] = "static function (): {$prepared[$name]} {\n                " . implode("\n                ", $value->statements()) . "\n            }";
+                $statements = $value->statements();
+                $return = array_pop($statements);
+                $values[$position] = $imports->shorten("static function (): {$prepared[$name]} {\n                " . implode("\n                ", $statements) . "\n\n                {$return}\n            }");
             }
         }
 
@@ -291,15 +300,16 @@ final readonly class TestClassRenderer
      *
      * @param TestPlanData $plan Plan of the declaration.
      * @param string $name Parameter name, or `this`.
+     * @param ImportedNames $imports Names of classes in the file.
      * @return string PHP type.
      */
-    private function type(TestPlanData $plan, string $name): string
+    private function type(TestPlanData $plan, string $name, ImportedNames $imports): string
     {
         $parameter = array_values(array_filter($plan->declaration->function->params, static fn (Param $parameter): bool => $parameter->var instanceof Variable && $parameter->var->name === $name))[0] ?? null;
 
         return $parameter === null
-            ? '\\' . $plan->declaration->class?->namespacedName?->toString()
-            : $this->printed($plan, $parameter->type);
+            ? $imports->reference((string) $plan->declaration->class?->namespacedName?->toString())
+            : $this->printed($plan, $parameter->type, $imports);
     }
 
     /**
@@ -307,17 +317,30 @@ final readonly class TestClassRenderer
      *
      * @param TestPlanData $plan Plan of the declaration.
      * @param Identifier|Name|ComplexType|null $type Declared type, or null.
+     * @param ImportedNames $imports Names of classes in the file.
      * @return string PHP type.
      */
-    private function printed(TestPlanData $plan, Identifier|Name|ComplexType|null $type): string
+    private function printed(TestPlanData $plan, Identifier|Name|ComplexType|null $type, ImportedNames $imports): string
     {
         return match (true) {
             $type === null => 'mixed',
-            $type instanceof NullableType => '?' . $this->printed($plan, $type->type),
-            $type instanceof UnionType => implode('|', array_map(fn (Node $member): string => $this->printed($plan, $member), $type->types)),
-            $type instanceof Name && in_array($type->toLowerString(), ['self', 'static'], true) => '\\' . $plan->declaration->class?->namespacedName?->toString(),
+            $type instanceof NullableType => '?' . $this->printed($plan, $type->type, $imports),
+            $type instanceof UnionType => implode('|', array_map(fn (Node $member): string => $this->printed($plan, $member, $imports), $type->types)),
+            $type instanceof Name && in_array($type->toLowerString(), ['self', 'static'], true) => $imports->reference((string) $plan->declaration->class?->namespacedName?->toString()),
+            $type instanceof Name\FullyQualified => $imports->reference($type->toString()),
             default => $this->printer->prettyPrint([$type]),
         };
+    }
+
+    /**
+     * Names a test method.
+     *
+     * @param string $name Unique part of the names of the test method and its data provider.
+     * @return string Method name.
+     */
+    private static function testName(string $name): string
+    {
+        return 'test_' . TestClassNamer::snake($name);
     }
 
     /**

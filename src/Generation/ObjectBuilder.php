@@ -256,8 +256,7 @@ final readonly class ObjectBuilder
         if ($depth >= $this->limits->maxDepth()) {
             throw new UnsupportedException("objects are nested more than {$this->limits->maxDepth()} deep.");
         }
-        $constructor = $type->model()->method('__construct');
-        $declaration = $constructor === null ? null : $project->declaration($constructor);
+        $declaration = $project->constructor($type->model());
         if ($declaration?->result->status !== VerificationStatus::Verified || !$declaration->function->isPublic()) {
             throw new UnsupportedException('the class has no verified public constructor.');
         }

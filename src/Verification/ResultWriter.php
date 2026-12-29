@@ -80,6 +80,24 @@ final readonly class ResultWriter
     }
 
     /**
+     * Reports a part of the contract that some execution certainly violates.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Verified function.
+     * @param string $part Violated part.
+     * @param SolverResult $check Satisfiable outcome for the violation.
+     * @param ExplorationData $exploration Explored function whose paths are exact, restricted to inputs PHP treats as modelled.
+     * @param string $violation Boolean SMT condition of the violation.
+     * @return VerificationResult Disproved result with the solver's counterexample.
+     */
+    public function disproved(Stmt\Function_|Stmt\ClassMethod $function, string $part, SolverResult $check, ExplorationData $exploration, string $violation): VerificationResult
+    {
+        $clause = $violation === $exploration->violation() ? $this->violatedClause($exploration) : null;
+        $result = self::result($function, VerificationStatus::Disproved, ucfirst($part) . ' violated.' . ($clause === null ? '' : " It is {$clause}."));
+
+        return $this->explained($result, $check, $exploration, $violation);
+    }
+
+    /**
      * Converts the postcondition check into a result.
      *
      * A violation found while the paths approximate the executions is only a candidate, since the callees may never
@@ -98,11 +116,12 @@ final readonly class ResultWriter
                 ? self::result($function, VerificationStatus::Verified, 'All postconditions hold within the supported model.')
                 : self::result($function, VerificationStatus::Unknown, 'Solver could not decide. ' . $check->diagnostic);
         }
+        if ($exploration->abstractions === []) {
+            return $this->disproved($function, 'postcondition', $check, $exploration, $exploration->violation());
+        }
         $clause = $this->violatedClause($exploration);
         $abstractions = array_map(static fn (AbstractionEnum $abstraction): string => $abstraction->description(), $exploration->abstractions);
-        $result = $abstractions !== []
-            ? self::result($function, VerificationStatus::Unknown, 'Postconditions do not follow from ' . implode(' and ', $abstractions) . '.' . ($clause === null ? '' : " Not established: {$clause}.") . $hint)
-            : self::result($function, VerificationStatus::Disproved, 'Postcondition violated.' . ($clause === null ? '' : " It is {$clause}."));
+        $result = self::result($function, VerificationStatus::Unknown, 'Postconditions do not follow from ' . implode(' and ', $abstractions) . '.' . ($clause === null ? '' : " Not established: {$clause}.") . $hint);
 
         return $this->explained($result, $check, $exploration, $exploration->violation());
     }

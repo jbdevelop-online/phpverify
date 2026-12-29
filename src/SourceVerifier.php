@@ -53,7 +53,7 @@ readonly class SourceVerifier
      */
     public function verify(string $source): array
     {
-        $nodes = $this->parse($source);
+        $nodes = (new DeclarationIndex([$this->parse($source)]))->nodes();
 
         return (new VerifiedFileData('', $this->declarationsOf($nodes, $this->verifyNodes($nodes))))->results()->results;
     }
@@ -234,7 +234,7 @@ readonly class SourceVerifier
             }
 
             $visited[spl_object_id($function)] = true;
-            $callees = [...$scope->declarations()->callees($function), ...$scope->classes()->constructorsUsedBy($function), ...$scope->classes()->methodsCalledBy($function)];
+            $callees = [...$scope->declarations()->callees($function), ...$scope->constructorsUsedBy($function), ...$scope->classes()->methodsCalledBy($function)];
             foreach ($callees as $callee) {
                 if ($this->functions->hasContract($callee)) {
                     $visit($callee);
@@ -249,14 +249,16 @@ readonly class SourceVerifier
     }
 
     /**
-     * Parses the source and resolves names, `self` in classes included.
+     * Parses the source and resolves names, `self` in classes included, except for functions whose declaration depends on other files.
      *
      * @param string $source PHP source code.
      * @return list<Node> Name-resolved top-level nodes.
      */
     private function parse(string $source): array
     {
-        return array_values((new NodeTraverser(new NameResolver(), new SelfTypeResolver()))->traverse($this->parser->parse($source) ?? []));
+        $names = new NameResolver();
+
+        return array_values((new NodeTraverser($names, new SelfTypeResolver($names->getNameContext())))->traverse($this->parser->parse($source) ?? []));
     }
 
     /**

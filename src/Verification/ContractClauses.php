@@ -11,6 +11,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\SymbolicSizeBudget;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\Data\ContractExpressionData;
 
 /**
  * Compiles the expressions of contracts together with the conditions under which they are defined.
@@ -27,12 +28,12 @@ final readonly class ContractClauses
     /**
      * Compiles one expression of any type.
      *
-     * @param string $expression Expression in PHP syntax.
+     * @param ContractExpressionData $expression Expression.
      * @param array<string, ExpressionData> $scope Variables visible to the expression.
      * @return ExpressionData Compiled expression.
      * @throws UnsupportedException When the expression is unsupported.
      */
-    public function expression(string $expression, array $scope): ExpressionData
+    public function expression(ContractExpressionData $expression, array $scope): ExpressionData
     {
         $compiled = $this->compiler->compileSideEffectFree($this->contracts->parse($expression), $scope);
         $this->size->reserve($compiled->term, $compiled->safe);
@@ -43,20 +44,20 @@ final readonly class ContractClauses
     /**
      * Compiles Boolean expressions one by one.
      *
-     * @param list<string> $expressions Contract expressions in PHP syntax.
+     * @param list<ContractExpressionData> $expressions Contract expressions.
      * @param array<string, ExpressionData> $scope Variables visible to the contracts.
      * @return list<ExpressionData> Boolean expressions in the same order.
      * @throws UnsupportedException When an expression is unsupported or not Boolean.
      */
     public function each(array $expressions, array $scope): array
     {
-        return array_map(fn (string $expression): ExpressionData => $this->expression($expression, $scope)->requireSort(SortEnum::Bool), $expressions);
+        return array_map(fn (ContractExpressionData $expression): ExpressionData => $this->expression($expression, $scope)->requireSort(SortEnum::Bool), $expressions);
     }
 
     /**
      * Compiles Boolean expressions into one conjunction.
      *
-     * @param list<string> $expressions Contract expressions in PHP syntax.
+     * @param list<ContractExpressionData> $expressions Contract expressions.
      * @param array<string, ExpressionData> $scope Variables visible to the contracts.
      * @return ExpressionData Conjunction that is safe only when every expression is safe.
      * @throws UnsupportedException When an expression is unsupported or not Boolean.

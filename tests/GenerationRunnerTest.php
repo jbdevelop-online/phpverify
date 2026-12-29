@@ -6,6 +6,7 @@ namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Generation\PhpUnit\GeneratedFileMarker;
 use PHPVerify\Generation\TestPlanner;
 use PHPVerify\Runner\Data\GenerationReportData;
 use PHPVerify\Runner\Data\GenerationRequestData;
@@ -156,6 +157,21 @@ final class GenerationRunnerTest extends TestCase
         self::assertStringNotContainsString('40', $this->read(self::STOCK_TEST));
     }
 
+    public function testFilesWithOtherNamingAreUpdatedWithoutLosingUndecidedTests(): void
+    {
+        $this->generate();
+        $current = $this->read(self::STOCK_TEST);
+        $code = strtr(substr($current, (int) strpos($current, 'declare(')), ['test_reserve_returns' => 'testReserveReturns', 'test_reserve_throws_domain_exception' => 'testReserveThrowsDomainException', "use Shop\\Stock;\n" => '', ' Stock::' => ' \\Shop\\Stock::']);
+        self::assertStringNotContainsString('test_', $code);
+        $former = (new GeneratedFileMarker())->mark($code, 'src/Stock.php', 'Generated');
+        $this->files([self::STOCK_TEST => $former]);
+
+        self::assertSame('retained', $this->states($this->generate(undecided: '3'))[self::STOCK_TEST]);
+        self::assertSame($former, $this->read(self::STOCK_TEST));
+        self::assertSame('updated', $this->states($this->generate())[self::STOCK_TEST]);
+        self::assertSame($current, $this->read(self::STOCK_TEST));
+    }
+
     public function testFilesNeedApprovalWhereAnUpdateWouldAlsoRemoveUndecidedTests(): void
     {
         $source = "<?php\nnamespace Shop;\nfinal class Stock {\n    #[\\PHPVerify\\Ensures('\$result === 1')]\n    public static function one(): int { return 1; }\n    #[\\PHPVerify\\Ensures('\$result === \$x')]\n    public static function same(int \$x): int { return \$x; }\n}\n";
@@ -173,7 +189,7 @@ final class GenerationRunnerTest extends TestCase
             }
         }
         self::assertSame('updated', $this->states($this->generate())[self::STOCK_TEST], 'Everything was decided.');
-        self::assertStringNotContainsString('testOne', $this->read(self::STOCK_TEST));
+        self::assertStringNotContainsString('test_one', $this->read(self::STOCK_TEST));
     }
 
     public function testTestsOfUnverifiedDeclarationsAreReportedAndKept(): void
