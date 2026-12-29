@@ -36,16 +36,16 @@ final class VerificationScope
     /**
      * @param DeclarationRegistry $declarations Declarations calls are resolved against.
      * @param ClassRegistry $classes Classes whose objects the source's functions may use.
-     * @param list<string> $foreignWrites Where code of the source may change properties of any object, private ones included, as ForeignWriteScanner locates it.
+     * @param ForeignWrites $foreignWrites What code of the source may do to objects of any class.
      */
-    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([]), private readonly array $foreignWrites = []) {}
+    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([]), private readonly ForeignWrites $foreignWrites = new ForeignWrites([])) {}
 
     /**
-     * Lists where code of the source, whichever class it is in, may change properties of any object.
+     * Returns what code of the source, whichever class it is in, may do to objects of any class.
      *
-     * @return list<string> Files and lines in source order; empty when each class restricts which code writes its properties.
+     * @return ForeignWrites Such code, by the class it concerns.
      */
-    public function foreignWrites(): array
+    public function foreignWrites(): ForeignWrites
     {
         return $this->foreignWrites;
     }

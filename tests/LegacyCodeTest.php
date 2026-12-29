@@ -45,7 +45,7 @@ final class LegacyCodeTest extends TestCase
         self::assertSame(['price::__construct', 'price_label::decimals', 'discount_amount', 'display_name'], array_keys(array_filter($results, static fn (array $result): bool => $result['status'] === 'verified')));
         self::assertSame('disproved', $results['discount_amount_wrong']['status']);
         self::assertStringContainsString('Objects of price are not assumed well-formed: ', $results['price::cents']['message']);
-        self::assertStringEndsWith('at modules/Orders/dispatch.php:10, modules/Orders/dispatch.php:19.', $results['price::cents']['message']);
+        self::assertStringContainsString('at modules/Orders/dispatch.php:10, modules/Orders/dispatch.php:19, since an object', $results['price::cents']['message']);
     }
 
     public function testCodePhpNoLongerParsesIsReportedBesideTheOtherResults(): void

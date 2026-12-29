@@ -62,7 +62,7 @@ use PHPVerify\Verification\DeclarationRegistry;
 use PHPVerify\Verification\DefaultInitialization;
 use PHPVerify\Verification\ExceptionalContract;
 use PHPVerify\Verification\ExitObligations;
-use PHPVerify\Verification\ForeignWriteScanner;
+use PHPVerify\Verification\ForeignWrites;
 use PHPVerify\Verification\InvariantChecker;
 use PHPVerify\Verification\ObligationChecker;
 use PHPVerify\Verification\ResultWriter;
@@ -290,7 +290,7 @@ readonly class FunctionVerifier
     {
         $classes = $this->classes($nodes, $outside ?? ProjectEvidenceData::none());
 
-        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions(), $classes->hierarchy()), $classes, (new ForeignWriteScanner())->locate($nodes));
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions(), $classes->hierarchy()), $classes, new ForeignWrites($nodes));
     }
 
     /**

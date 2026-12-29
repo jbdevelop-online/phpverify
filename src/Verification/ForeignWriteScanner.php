@@ -39,31 +39,31 @@ final readonly class ForeignWriteScanner
     ) {}
 
     /**
-     * Locates such code.
+     * Finds code that may write the properties of an object it is given, or call something that does.
      *
-     * @param list<Node> $nodes Name-resolved top-level nodes of the whole analysed source.
-     * @return list<string> Files and lines in source order; empty when no code may change the properties of any object.
+     * @param list<Node> $nodes Name-resolved nodes of the whole analysed source.
+     * @return list<Node> Calls and other nodes.
      */
-    public function locate(array $nodes): array
+    public function findWrites(array $nodes): array
     {
-        $locations = [];
         $harmless = $this->variables->harmlessCalls($nodes);
         $mayHarm = static fn (Node $node): bool => !isset($harmless[spl_object_id($node)]);
-        $causes = array_fill_keys(array_map(spl_object_id(...), [
-            ...array_filter($this->reflections->findReflections($nodes), $mayHarm),
-            ...$this->rebindings->findRebindings($nodes),
-            ...$this->hydrations->findHydrations($nodes),
-            ...(new NodeFinder())->findInstanceOf($nodes, Expr\Eval_::class),
-        ]), true);
-        foreach ($nodes as $node) {
-            $walks = array_filter($this->writes->findWalks([$node]), $mayHarm);
-            $others = $causes === [] ? [] : (new NodeFinder())->find([$node], static fn (Node $found): bool => isset($causes[spl_object_id($found)]));
-            $lines = array_map(static fn (Node $cause): int => $cause->getStartLine(), [...$walks, ...$this->wrappers->findWraps([$node]), ...$others]);
-            sort($lines);
-            $path = $node->getAttribute(VerificationScope::PATH_ATTRIBUTE);
-            array_push($locations, ...array_map(static fn (int $line): string => $path === null ? "line {$line}" : "{$path}:{$line}", $lines));
-        }
 
-        return array_values(array_unique($locations));
+        return [
+            ...array_values(array_filter([...$this->reflections->findReflections($nodes), ...$this->writes->findWalks($nodes)], $mayHarm)),
+            ...$this->wrappers->findWraps($nodes),
+            ...$this->rebindings->findRebindings($nodes),
+        ];
+    }
+
+    /**
+     * Finds code that may create an object of any class from data and not by its constructor, or that is not known.
+     *
+     * @param list<Node> $nodes Name-resolved nodes of the whole analysed source.
+     * @return list<Node> Calls and other nodes.
+     */
+    public function findCreations(array $nodes): array
+    {
+        return [...$this->hydrations->findHydrations($nodes), ...$this->reflections->findCreations($nodes), ...(new NodeFinder())->findInstanceOf($nodes, Expr\Eval_::class)];
     }
 }

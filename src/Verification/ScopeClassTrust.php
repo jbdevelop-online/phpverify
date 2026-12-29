@@ -20,8 +20,8 @@ use PHPVerify\VerificationStatus;
  * A class is trusted when its constructor is verified, or, without one, when its property defaults establish what a
  * constructor must, and every other method that may write its properties declares a contract that is verified. The
  * same holds for the classes it extends, for its subclasses, whose objects may be used as its own, and for the classes
- * sharing its protected properties. No class is trusted when code of the source may write private properties from anywhere
- * or create objects without their constructor, as ForeignWriteScanner finds it. While a source is being verified, a
+ * sharing its protected properties. Neither may other code of the source write private properties of its objects or
+ * create objects without their constructor, as ForeignWrites tells. While a source is being verified, a
  * writer not yet verified is presumed verified; SourceVerifier settles the presumption once every result is known.
  */
 class ScopeClassTrust implements ClassTrustInterface
@@ -202,9 +202,10 @@ class ScopeClassTrust implements ClassTrustInterface
     private function reasons(ClassModelData $class): iterable
     {
         $others = false;
-        if ($this->scope->foreignWrites() !== []) {
+        $foreign = $this->scope->foreignWrites()->reason($class->key);
+        if ($foreign !== null) {
             $others = true;
-            yield 'code of the analysed source may change its properties, or create objects without its constructor, through array_walk(), mb_convert_variables(), an ArrayObject, reflection, unserialization, a database fetch, eval, a closure bound to it or a callable the source does not name, at ' . implode(', ', $this->scope->foreignWrites());
+            yield $foreign;
         }
         foreach ($this->unknownCode($class) as $reason) {
             $others = true;

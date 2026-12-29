@@ -624,7 +624,7 @@ final class ConstructorTest extends TestCase
     #[DataProvider('codeOutsideTheClass')]
     public function testNoClassIsTrustedWhereCodeMayWalkObjects(string $code, bool $trusted): void
     {
-        $result = $this->resultOf(self::POSITIVE . " function set(mixed &\$v): void { \$v = -1; } {$code}", 'get');
+        $result = $this->resultOf(self::POSITIVE . " function set(mixed &\$v): void { \$v = -1; } {$code} " . (str_contains($code, 'namespace') ? '' : 'function hold(Positive $p): array { return [$p]; }'), 'get');
 
         self::assertSame($trusted ? VerificationStatus::Verified : VerificationStatus::Unknown, $result->status, $result->message);
     }

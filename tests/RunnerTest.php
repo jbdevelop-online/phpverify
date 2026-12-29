@@ -527,12 +527,12 @@ final class RunnerTest extends TestCase
     public function testLostClassTrustNamesItsCause(): void
     {
         $reader = "<?php\nnamespace Shop;\nuse PHPVerify\\Ensures;\nfinal class Purse {\n    private int \$n;\n    #[Ensures('\$this->n === 0')]\n    public function __construct() { \$this->n = 0; }\n    #[Ensures('\$result === \$this->n')]\n    public function n(): int { return \$this->n; }\n}\n";
-        $this->files(['src/Purse.php' => $reader, 'src/plain.php' => '<?php function plain(): void {}', 'src/zero/Dispatch.php' => "<?php\nnamespace Shop;\n\nfunction dispatch(callable \$f, object \$o): mixed\n{\n    return \$f(\$o);\n}\n\nfunction each(object \$o): void { \\array_walk(\$o, 'trim'); }\n", 'src/zero/Wrap.php' => "<?php\nreturn new \\ArrayObject(\$argv);\n"]);
+        $this->files(['src/Purse.php' => $reader, 'src/plain.php' => '<?php function plain(): void {}', 'src/zero/Dispatch.php' => "<?php\nnamespace Shop;\n\nfunction dispatch(callable \$f, object \$o): mixed\n{\n    return \$f(\$o);\n}\n\nfunction each(object \$o): void { \\array_walk(\$o, 'trim'); }\n", 'src/zero/Hold.php' => "<?php\nnamespace Shop;\nfunction hold(Purse \$p): array { return [\$p]; }\n", 'src/zero/Wrap.php' => "<?php\nreturn new \\ArrayObject(\$argv);\n"]);
 
         self::assertSame(0, $this->execute(['src/Purse.php', 'src/plain.php'])[0]);
         [$exit, $output] = $this->execute(['src']);
         self::assertSame(2, $exit);
-        self::assertMatchesRegularExpression('~Shop\\\\Purse::n \[unknown\] Cannot establish operation safety\. `\$this->n`: the property may be uninitialized\. Objects of Shop\\\\Purse are not assumed well-formed: .+, at src/zero/Dispatch\.php:6, src/zero/Dispatch\.php:9, src/zero/Wrap\.php:2\. \(line 9\)\n  Not excluded by the proof, and possibly never reached: \$this->n = uninitialized\n~', $output);
+        self::assertMatchesRegularExpression('~Shop\\\\Purse::n \[unknown\] Cannot establish operation safety\. `\$this->n`: the property may be uninitialized\. Objects of Shop\\\\Purse are not assumed well-formed: .+, at src/zero/Dispatch\.php:6, src/zero/Dispatch\.php:9, src/zero/Wrap\.php:2, since an object, .+, at src/zero/Hold\.php:3\. \(line 9\)\n  Not excluded by the proof, and possibly never reached: \$this->n = uninitialized\n~', $output);
     }
 
     #[DataProvider('untrustedClasses')]

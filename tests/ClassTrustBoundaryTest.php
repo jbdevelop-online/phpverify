@@ -34,6 +34,9 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         function pass(\Closure $next, object $o): mixed { return $next($o); }
         PHP;
 
+    /** Code through which an object of the class may be in a value whose type does not tell so. */
+    private const string ESCAPE = "<?php\nfunction hold(Purse \$p): array { return [\$p]; }";
+
     #[DataProvider('attacks')]
     public function testCodeThatBreaksAnInvariantCostsTrust(string $code, int $version = 80300): void
     {
@@ -184,7 +187,7 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
     #[DataProvider('harmless')]
     public function testCodeThatCannotReachOtherObjectsKeepsTrust(string $code): void
     {
-        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => '<?php ' . $code])['Purse::n'];
+        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => '<?php ' . $code, 'c' => self::ESCAPE])['Purse::n'];
 
         self::assertSame(VerificationStatus::Verified, $result->status, $result->message);
     }
@@ -220,12 +223,14 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
     }
 
     #[DataProvider('unresolved')]
-    public function testUnresolvedCallbacksCostTrust(string $code): void
+    public function testUnresolvedCallbacksCostTrustWhereAnObjectEscapes(string $code): void
     {
-        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => '<?php ' . $code])['Purse::n'];
+        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => '<?php ' . $code, 'c' => self::ESCAPE])['Purse::n'];
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
-        self::assertStringContainsString('b:1', $result->message);
+        self::assertStringContainsString('b:1, since an object', $result->message);
+        self::assertStringContainsString('at c:2.', $result->message);
+        self::assertSame(VerificationStatus::Verified, $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => '<?php ' . $code])['Purse::n']->status);
     }
 
     /** @return iterable<string, array{string}> */
@@ -240,6 +245,95 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'closure parameter comparing' => ['function f(\Closure $f, array $a): void { \usort($a, $f); }'];
         yield 'callable in a property' => ['final class C { public function __construct(private \Closure $f) {} public function g(array $a): array { return \array_map($this->f, $a); } }'];
         yield 'callable in a constant' => ['final class C { private const F = "array" . "_walk"; public function g(array $a): array { return \array_map(self::F, $a, $a); } }'];
+    }
+
+    #[DataProvider('escapes')]
+    public function testObjectsThatEscapeTheirTypeCanBeReached(string $code, int $version = 80300): void
+    {
+        $reach = 'function reach(mixed $o): void { if (\is_iterable($o)) { foreach ($o as $k => $x) { $k instanceof Purse ? reach($k) : reach($x); } } $f = "array" . "_walk"; if ($o instanceof Purse) { $f($o, "smash"); } } ';
+        $this->testCodeThatBreaksAnInvariantCostsTrust($reach . $code, $version);
+    }
+
+    /** @return iterable<string, array{0: string, 1?: int}> */
+    public static function escapes(): iterable
+    {
+        $attack = static fn (string $body, string $before = ''): string => "{$before} function attack(Purse \$p): void { {$body} }";
+        $holder = 'final class Holder { public function __construct(private Purse $held) {} public function all(): array { return \get_object_vars($this); } public function cast(): array { return (array) $this; } public function each(): void { foreach ($this as $x) { reach($x); } } }';
+
+        yield 'untyped parameter' => [$attack('reach($p);')];
+        yield 'array' => [$attack('$a = ["x" => $p]; reach($a);')];
+        yield 'element of an array' => [$attack('$a = []; $a[] = $p; reach($a);')];
+        yield 'chosen value' => [$attack('$x = $p ?? null; $y = \rand() < 0 ? null : $x; reach(match (true) { default => $y });')];
+        yield 'assignment as a value' => [$attack('reach($x = $p);')];
+        yield 'untyped property' => [$attack('$b = new Box(); $b->x = $p; reach($b->x);', 'final class Box { public $x; }')];
+        yield 'dynamic property' => [$attack('$b = new \stdClass(); $b->x = $p; reach($b->x);')];
+        yield 'property typed object' => [$attack('$b = new Box($p); reach($b->x);', 'final class Box { public function __construct(public object $x) {} }')];
+        yield 'static property' => [$attack('Box::$x = $p; reach(Box::$x);', 'final class Box { public static mixed $x; }')];
+        yield 'wider result' => [$attack('reach(same($p));', 'function same(Purse $p): object { return $p; }')];
+        yield 'result of a method without a type' => [$attack('reach((new Box())->same($p));', 'final class Box { public function same(Purse $p) { return $p; } }')];
+        yield 'result of a closure' => [$attack('$f = function () use ($p): Purse { return $p; }; reach($f());')];
+        yield 'result of an arrow function' => [$attack('$f = fn (): Purse => $p; reach($f());')];
+        yield 'generator' => [$attack('reach((function () use ($p) { yield $p; })());')];
+        yield 'variadic parameter' => [$attack('all($p);', 'function all(Purse ...$ps): void { reach($ps); }')];
+        yield 'reference parameter' => [$attack('$x = null; put($x, $p); reach($x);', 'function put(mixed &$x, Purse $p): void { $x = $p; }')];
+        yield 'reference to an element' => [$attack('$a = [null]; $x = &$a[0]; $x = $p; reach($a);')];
+        yield 'reference in an array' => [$attack('$x = null; $a = [&$x]; $x = $p; reach($a);')];
+        yield 'reference of a loop' => [$attack('$a = [null]; foreach ($a as &$x) { $x = $p; } reach($a);')];
+        yield 'reference captured by a closure' => [$attack('$x = null; $f = function () use (&$x) { reach($x); }; $x = $p; $f();')];
+        yield 'global variable' => [$attack('global $g; $g = $p; use_it();', 'function use_it(): void { reach($GLOBALS["g"]); }')];
+        yield 'compact' => [$attack('reach(\compact("p"));')];
+        yield 'all variables' => [$attack('reach(\get_defined_vars());')];
+        yield 'all arguments' => [$attack('reach(\func_get_args());')];
+        yield 'variable variable' => [$attack('$n = "p"; reach($$n);')];
+        yield 'included code' => [$attack('$f = \tempnam("/tmp", "x"); \file_put_contents($f, "<?php reach(\$p);"); include $f; \unlink($f);')];
+        yield 'arguments of an exception' => [$attack('try { fail($p); } catch (\LogicException $e) { reach($e->getTrace()[0]["args"]); }', 'function fail(Purse $p): never { throw new \LogicException(); }')];
+        yield 'call stack' => [$attack('stack($p);', 'function stack(Purse $p): void { reach(\debug_backtrace()[0]["args"]); }')];
+        yield 'properties of a holder' => [$attack('reach((new Holder($p))->all());', $holder)];
+        yield 'holder as an array' => [$attack('reach((new Holder($p))->cast());', $holder)];
+        yield 'loop over a holder' => [$attack('(new Holder($p))->each();', $holder)];
+        yield 'property read by reflection' => [$attack('reach((new \ReflectionProperty("Holder", "held"))->getValue(new Holder($p)));', $holder)];
+        yield 'variables of a closure' => [$attack('$f = function () use ($p) { return 1; }; reach((new \ReflectionFunction($f))->getStaticVariables());')];
+        yield 'array access' => [$attack('reach((new Box($p))["x"]);', 'final class Box implements \ArrayAccess { public function __construct(private Purse $p) {} public function offsetGet(mixed $k): Purse { return $this->p; } public function offsetSet(mixed $k, mixed $v): void {} public function offsetExists(mixed $k): bool { return true; } public function offsetUnset(mixed $k): void {} }')];
+        yield 'magic property' => [$attack('reach((new Box($p))->any);', 'final class Box { public function __construct(private Purse $p) {} public function __get(string $n): Purse { return $this->p; } }')];
+        yield 'object called as a function' => [$attack('$b = new Box($p); reach($b());', 'final class Box { public function __construct(private Purse $p) {} public function __invoke(): Purse { return $this->p; } }')];
+        yield 'method named by a string' => [$attack('$b = new Box($p); reach(\call_user_func([$b, "purse"]));', 'final class Box { public function __construct(private Purse $p) {} public function purse(): Purse { return $this->p; } }')];
+        yield 'method with a computed name' => [$attack('$b = new Box($p); $m = \strrev("esrup"); reach($b->$m());', 'final class Box { public function __construct(private Purse $p) {} public function purse(): Purse { return $this->p; } }')];
+        yield 'property with a computed name' => [$attack('$b = new Box($p); $m = \strrev("esrup"); reach($b->$m);', 'final class Box { public function __construct(public Purse $purse) {} }')];
+        yield 'closure of a method' => [$attack('$b = new Box($p); $f = $b->purse(...); reach($f());', 'final class Box { public function __construct(private Purse $p) {} public function purse(): Purse { return $this->p; } }')];
+        yield 'function with a computed name' => [$attack('Box::$p = $p; $f = \strrev("esrup"); reach($f());', 'final class Box { public static Purse $p; } function purse(): Purse { return Box::$p; }')];
+        yield 'object created by a computed name' => [$attack('$c = "Pur" . "se"; reach($GLOBALS["p"] = new $c(1));')];
+        yield 'object created by a class name passed on' => [$attack('$GLOBALS["p"] = make(Purse::class);', 'function make(string $c): object { $o = new $c(1); reach($o); return $o; }')];
+        yield 'object in storage' => [$attack('$s = new \SplObjectStorage(); $s->attach($p); reach($s);')];
+        yield 'argument by name' => [$attack('two(b: $p, a: 1);', 'function two(int $a, object $b): void { reach($b); }')];
+        yield 'overriding method with a wider parameter' => [$attack('(new User(new Wide()))->run($p);', 'class Narrow { public function take(Purse $p): void {} } final class Wide extends Narrow { public function take(object $p): void { reach($p); } } final class User { public function __construct(private Narrow $n) {} public function run(Purse $p): void { $this->n->take($p); } }')];
+        yield 'method of a class PHP declares' => [$attack('(new User($p))->run();', 'final class User extends \ArrayIterator { public function __construct(private Purse $p) { parent::__construct([$p]); } public function run(): void { reach($this); } }')];
+        yield 'property hook' => [$attack('$b = new Box(); $b->x = $p;', 'final class Box { public ?Purse $x { set { reach($value); $this->x = $value; } } }'), 80400];
+        yield 'static variable' => [$attack('keep($p); reach((new \ReflectionFunction("keep"))->getStaticVariables());', 'function keep(Purse $p): void { static $s; $s = $p; }')];
+    }
+
+    #[DataProvider('kept')]
+    public function testObjectsWhoseTypeIsAlwaysDeclaredStayTrusted(string $code): void
+    {
+        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => '<?php function tamper(array $a, callable $c, $o): void { \array_map($c, $a); $c($o, 1); }', 'c' => "<?php {$code}"])['Purse::n'];
+
+        self::assertSame(VerificationStatus::Verified, $result->status, $result->message);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function kept(): iterable
+    {
+        yield 'nothing' => ['function f(): void {}'];
+        yield 'local variables' => ['function f(int $n): int { $p = new Purse($n); $q = $p; if ($q === $p && $q instanceof Purse) { $p = clone $q; } return $p->n() + ($p?->n() ?? 0); }'];
+        yield 'parameters and results' => ['final class Purses { public static function or(?Purse $p, int $n = 1): Purse { return $p ?? new Purse($n); } } function f(): int { return Purses::or(Purses::or(null), n: 2)->n(); }'];
+        yield 'properties' => ['final class Shop { private ?Purse $spare = null; public function __construct(private Purse $p) {} public function swap(Purse $p): self { $this->spare = $this->p; $this->p = $p; return $this; } public function n(): int { return $this->p->n(); } }'];
+        yield 'holder kept too' => ['final class Shop { public function __construct(private Purse $p) {} } final class Mall { public function __construct(private Shop $s) {} public function shop(): Shop { return $this->s; } }'];
+        yield 'method of a declared class' => ['final class Till { public function put(Purse $p): void {} } final class Shop { public function __construct(private readonly Till $till) {} public function run(): void { $this->till->put(new Purse(1)); $this->own(new Purse(2)); self::shared(new Purse(3)); } private function own(Purse $p): void {} private static function shared(Purse $p): void {} }'];
+        yield 'interface with declared implementations' => ['interface Till { public function put(Purse $p): void; } final class Shop implements Till { public function put(Purse $p): void {} } final class User { public function __construct(private Till $t) {} public function run(Purse $p): void { $this->t->put($p); } }'];
+        yield 'other objects and numbers in arrays' => ['function f(Purse $p, \DateTimeInterface $d): array { return [$p->n(), $d, "n" => $p->n() > 1]; }'];
+        yield 'class name in a comparison and in other text' => ['function f(object $o): string { return $o::class === Purse::class ? "The purse, Purse no. 1" : "purses"; }'];
+        yield 'closure using the object' => ['function f(Purse $p): \Closure { return function (int $n) use ($p): bool { return $p->n() > $n; }; }'];
+        yield 'static factory' => ['final class Purses { public static function one(): Purse { return new Purse(1); } } function f(): int { return Purses::one()->n(); }'];
+        yield 'an array holding a class of a similar name' => ['namespace Lib; final class Purse {} function f(Purse $p): array { return [$p, Purse::class]; }'];
     }
 
     #[DataProvider('reconstructions')]
