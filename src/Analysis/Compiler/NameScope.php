@@ -13,9 +13,9 @@ use PHPVerify\Analysis\Type\EnumModelsInterface;
 use PHPVerify\Analysis\Type\EnumType;
 
 /**
- * The enums and class constants one analysis may name, shared by the program and contract compilers.
+ * What the class names and class constants in the analysed code denote, shared by the program and contract compilers.
  */
-final class EnumScope
+final class NameScope
 {
     /** Attribute of a class constant node: lower-case fully qualified name of the class whose code contains it. */
     public const string ENCLOSING_CLASS = 'enclosingClass';
@@ -46,7 +46,7 @@ final class EnumScope
      * @param Name $name Class name in an expression.
      * @return EnumType|null Enum type, or null when the name is not fully qualified or relative, or not an enum of the source.
      */
-    public function named(Name $name): ?EnumType
+    public function enum(Name $name): ?EnumType
     {
         $key = match (true) {
             $name instanceof Name\FullyQualified => $name->toLowerString(),

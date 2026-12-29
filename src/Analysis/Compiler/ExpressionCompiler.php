@@ -17,7 +17,7 @@ use PHPVerify\Analysis\Compiler\Rule\CoalesceRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
 use PHPVerify\Analysis\Compiler\Rule\ConcatRule;
 use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
-use PHPVerify\Analysis\Compiler\Rule\EnumCaseRule;
+use PHPVerify\Analysis\Compiler\Rule\ClassConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\EnumStaticCallRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
@@ -68,7 +68,7 @@ class ExpressionCompiler
      * @param FunctionCallPolicy $functions Policy deciding which function or static method a call certainly invokes.
      * @param BuiltinFunctionRegistry $builtins Supported built-in global functions.
      * @param HeapScope $heaps Heap services of the current analysis; share it with the contract compiler.
-     * @param EnumScope $enums Enums the current analysis may name; share it with the contract compiler.
+     * @param NameScope $names Enums and class constants the current analysis may name; share it with the contract compiler.
      * @param QueryScope $queries Query methods contracts may call; only the rules of the contract compiler use it.
      */
     public function __construct(
@@ -79,7 +79,7 @@ class ExpressionCompiler
         private readonly FunctionCallPolicy $functions = new FunctionCallPolicy(),
         private readonly BuiltinFunctionRegistry $builtins = new BuiltinFunctionRegistry(),
         private readonly HeapScope $heaps = new HeapScope(),
-        private readonly EnumScope $enums = new EnumScope(),
+        private readonly NameScope $names = new NameScope(),
         private readonly QueryScope $queries = new QueryScope(),
     ) {
         $this->evaluation = new EvaluationContext();
@@ -295,13 +295,13 @@ class ExpressionCompiler
     }
 
     /**
-     * Returns the enums shared by program and contract compilation.
+     * Returns the names shared by program and contract compilation.
      *
-     * @return EnumScope Enums of the current analysis.
+     * @return NameScope Enums and class constants of the current analysis.
      */
-    public function enums(): EnumScope
+    public function names(): NameScope
     {
-        return $this->enums;
+        return $this->names;
     }
 
     /**
@@ -418,7 +418,7 @@ class ExpressionCompiler
             new ArrayLiteralRule(),
             new BooleanConstantRule(),
             new NullConstantRule(),
-            new EnumCaseRule(),
+            new ClassConstantRule(),
             new IssetRule($this->variables),
             new EmptyRule($this->variables),
             new CoalesceRule(),
@@ -435,7 +435,7 @@ class ExpressionCompiler
             new ConcatRule(),
             new IntegerDivisionRule(),
             new BuiltinFunctionRule($this->functions, $this->builtins),
-            new EnumStaticCallRule($this->enums, $this->functions),
+            new EnumStaticCallRule($this->names, $this->functions),
             new OffsetReadRule(),
             new PropertyFetchRule(),
             new ComparisonRule(),

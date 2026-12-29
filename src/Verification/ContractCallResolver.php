@@ -10,7 +10,7 @@ use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Call\ObjectCallResolverInterface;
 use PHPVerify\Analysis\Call\QueryResolverInterface;
-use PHPVerify\Analysis\Compiler\EnumScope;
+use PHPVerify\Analysis\Compiler\NameScope;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\QueryScope;
 use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
@@ -76,7 +76,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
      * @param HeapScope $heaps Heap services the contracts read object state through.
      * @param \Closure(Expr): ExpressionData $constant Compiles a constant expression, such as a property default.
      * @param SymbolicSizeBudget $size Budget charged for what the calls add to object state.
-     * @param EnumScope $enums Enums the caller may name.
+     * @param NameScope $names Names the caller may use.
      * @param FunctionCallPolicy $positional Policy deciding whether arguments bind by position.
      * @param QueryScope $queries Queries contracts may call, told whose contract is compiled.
      */
@@ -92,7 +92,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
         private readonly FrameResolver $frames = new FrameResolver(),
         private readonly ?InvariantChecker $invariants = null,
         private readonly SymbolicSizeBudget $size = new SymbolicSizeBudget(),
-        private readonly EnumScope $enums = new EnumScope(),
+        private readonly NameScope $names = new NameScope(),
         private readonly FunctionCallPolicy $positional = new FunctionCallPolicy(),
         private readonly QueryScope $queries = new QueryScope(),
     ) {}
@@ -471,7 +471,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
     private function enumFrom(Expr $call, array $arguments): ?CallInstanceData
     {
         $enum = $call instanceof Expr\StaticCall && $call->class instanceof Node\Name && $call->name instanceof Node\Identifier && $call->name->toLowerString() === 'from'
-            ? $this->enums->named($call->class)
+            ? $this->names->enum($call->class)
             : null;
         if (!$call instanceof Expr\StaticCall || $enum === null || $enum->model->backing === null) {
             return null;

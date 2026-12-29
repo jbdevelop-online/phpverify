@@ -9,7 +9,7 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeVisitorAbstract;
-use PHPVerify\Analysis\Compiler\EnumScope;
+use PHPVerify\Analysis\Compiler\NameScope;
 
 /**
  * Replaces `self` by the name of the class whose declaration contains it, in parameter, return and property types, in
@@ -41,7 +41,7 @@ final class SelfTypeResolver extends NodeVisitorAbstract
             $node->class = $this->resolved($node->class);
         } elseif ($node instanceof Expr\ClassConstFetch) {
             $node->class = $this->resolved($node->class);
-            $node->setAttribute(EnumScope::ENCLOSING_CLASS, ($this->classes[array_key_last($this->classes) ?? 0] ?? null)?->toLowerString());
+            $node->setAttribute(NameScope::ENCLOSING_CLASS, ($this->classes[array_key_last($this->classes) ?? 0] ?? null)?->toLowerString());
         }
 
         return null;

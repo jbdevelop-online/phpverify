@@ -13,9 +13,9 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 
 /**
- * Compiles enum cases such as `Suit::Hearts` and class constants whose value is certain; `Suit::class` is not supported.
+ * Compiles class constants whose value is certain, enum cases such as `Suit::Hearts` included; `Suit::class` is not supported.
  */
-class EnumCaseRule implements ExpressionRuleInterface
+class ClassConstantRule implements ExpressionRuleInterface
 {
     /**
      * Accepts constants of a named class.
@@ -40,11 +40,11 @@ class EnumCaseRule implements ExpressionRuleInterface
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
         assert($node instanceof Expr\ClassConstFetch && $node->class instanceof Name && $node->name instanceof Identifier);
-        $case = $compiler->enums()->named($node->class)?->case($node->name->toString());
+        $case = $compiler->names()->enum($node->class)?->case($node->name->toString());
         if ($case !== null) {
             return $case;
         }
-        $value = $compiler->enums()->constant($node, $compiler->restrictsConstants());
+        $value = $compiler->names()->constant($node, $compiler->restrictsConstants());
 
         return $value !== null ? $compiler->compile($value, []) : throw new UnsupportedException(
             "Unsupported expression: Expr_ClassConstFetch. {$node->class->toString()}::{$node->name->toString()} is not certainly a case or constant declared in the analysed source"

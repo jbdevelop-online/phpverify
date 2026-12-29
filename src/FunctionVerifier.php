@@ -109,7 +109,7 @@ readonly class FunctionVerifier
             functions: $this->engine->functions(),
             builtins: $this->engine->builtins(),
             heaps: $this->engine->heaps(),
-            enums: $this->engine->enums(),
+            names: $this->engine->names(),
         );
         $this->obligations = $obligations ?? new ObligationChecker($solver);
         $this->unchanged = new \WeakMap();
@@ -183,7 +183,7 @@ readonly class FunctionVerifier
      */
     private function establishesNoChange(ClassModelData $class, Stmt\ClassMethod $method, VerificationScope $scope): bool
     {
-        $this->contractCompiler->enums()->begin($scope->classes()->enums(), $class->key, $scope->classes()->constants());
+        $this->contractCompiler->names()->begin($scope->classes()->enums(), $class->key, $scope->classes()->constants());
         $state = $this->beginHeap($method, $scope) ?? throw new UnsupportedException('Unsupported transition: object state is not available.');
         $type = $scope->classes()->objectType(new Node\Name\FullyQualified($class->name));
         $receiver = new ExpressionData($type, $this->signatures->naming()->receiverSymbol());
@@ -377,7 +377,7 @@ readonly class FunctionVerifier
         $this->engine->size()->begin();
         $signatures = $scope === null ? $this->signatures : $this->signatures->withEnums($scope->classes()->enums())->withClasses($scope->classes());
         $self = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
-        foreach ([$this->engine->enums(), $this->contractCompiler->enums()] as $names) {
+        foreach ([$this->engine->names(), $this->contractCompiler->names()] as $names) {
             $names->begin($scope?->classes()->enums(), $self, $scope?->classes()->constants());
         }
         $entry = $this->beginHeap($body, $scope, $trust);
@@ -545,7 +545,7 @@ readonly class FunctionVerifier
      */
     protected function callResolver(VerificationScope $scope, Stmt\Function_|Stmt\ClassMethod $function, SignatureReader $signatures): ContractCallResolver
     {
-        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses->all(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants(), $this->engine->size(), $this->engine->enums(), $this->engine->functions(), $this->contractCompiler->queries());
+        return new ContractCallResolver($scope, $function, $signatures, $this->contracts, $this->engine->integers(), $this->clauses->all(...), $this->contractCompiler->heaps(), $this->constant(...), $this->frameResolver(), $this->invariants(), $this->engine->size(), $this->engine->names(), $this->engine->functions(), $this->contractCompiler->queries());
     }
 
     /**

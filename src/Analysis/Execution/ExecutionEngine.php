@@ -10,7 +10,7 @@ use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Call\CallResolverInterface;
 use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
-use PHPVerify\Analysis\Compiler\EnumScope;
+use PHPVerify\Analysis\Compiler\NameScope;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExecutionResultData;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -178,13 +178,13 @@ class ExecutionEngine
     }
 
     /**
-     * Returns the enums of the program compiler, shared with the default contract compiler.
+     * Returns the names of the program compiler, shared with the default contract compiler.
      *
-     * @return EnumScope Enums of the current analysis.
+     * @return NameScope Enums and class constants of the current analysis.
      */
-    public function enums(): EnumScope
+    public function names(): NameScope
     {
-        return $this->compiler->enums();
+        return $this->compiler->names();
     }
 
     /**
