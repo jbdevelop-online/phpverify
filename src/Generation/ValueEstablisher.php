@@ -11,7 +11,10 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\EnumType;
+use PHPVerify\Analysis\Type\FloatType;
 use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\NullType;
+use PHPVerify\Analysis\Type\UnionType;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Exception\UndecidedException;
 use PHPVerify\Generation\Exception\UnestablishedException;
@@ -80,11 +83,35 @@ final readonly class ValueEstablisher
             $type instanceof NullableType => $this->isPossible($symbols, SmtBuilder::and($condition, $type->nullness($term->term)))
                 ? new ScalarValue(null)
                 : $this->propose($symbols, $condition, $type->withoutNull($term)),
+            $type instanceof UnionType => $this->proposeMember($symbols, $condition, $term, $type),
             $type instanceof ArrayType => $this->proposeArray($symbols, $condition, $term, $type),
-            $type->equals(SortEnum::Int), $type->equals(SortEnum::Bool), $type->equals(new ByteStringType()), $type instanceof EnumType => $this->values($symbols, $condition, [$term])[0]
+            $type->equals(SortEnum::Int), $type->equals(SortEnum::Bool), $type->equals(new ByteStringType()), $type instanceof FloatType, $type instanceof EnumType => $this->values($symbols, $condition, [$term])[0]
                 ?? throw new UndecidedException('the solver gave no readable value'),
             default => throw new UnestablishedException("results of type {$type->name()} are not compared"),
         };
+    }
+
+    /**
+     * Finds a possible value of a term that may be of several types.
+     *
+     * @param array<string, string> $symbols SMT sort by constant name.
+     * @param string $condition Boolean SMT condition.
+     * @param ExpressionData $term Term.
+     * @param UnionType $type Its type.
+     * @return ValueInterface Value of the first possible type.
+     * @throws UnestablishedException When none was found.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function proposeMember(array $symbols, string $condition, ExpressionData $term, UnionType $type): ValueInterface
+    {
+        foreach ($type->members as $member) {
+            $isMember = SmtBuilder::and($condition, UnionType::isMember($member, $term->term));
+            if ($this->isPossible($symbols, $isMember)) {
+                return $member instanceof NullType ? new ScalarValue(null) : $this->propose($symbols, $isMember, $type->member($term, $member));
+            }
+        }
+
+        throw new UnestablishedException('there is no value');
     }
 
     /**

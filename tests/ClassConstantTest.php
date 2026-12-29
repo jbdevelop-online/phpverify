@@ -120,8 +120,8 @@ final class ClassConstantTest extends ProjectTestCase
         yield 'protected' => ['class A { protected const MAX = 1; }', 'A::MAX', 'not visible'];
         yield 'private one of the parent' => ['class B { private const MAX = 1; } final class A extends B {}', 'A::MAX', 'does not declare it'];
         yield 'cycle' => ['final class A { const MAX = self::MIN; const MIN = self::MAX; }', 'A::MAX', 'refers to itself'];
-        yield 'overflow' => ['final class A { const MAX = 9223372036854775807 + 1; }', 'A::MAX', 'float or overflows'];
-        yield 'division giving a float' => ['final class A { const MAX = 7 / 2; }', 'A::MAX', 'float or overflows'];
+        yield 'overflow gives a float' => ['final class A { const MAX = 9223372036854775807 + 1; }', 'A::MAX', 'Expected Int, got float'];
+        yield 'division giving a float' => ['final class A { const MAX = 7 / 2; }', 'A::MAX', 'Expected Int, got float'];
         yield 'division by zero' => ['final class A { const MAX = 7 % 0; }', 'A::MAX', 'not a supported constant expression'];
         yield 'global constant' => ['final class A { const MAX = \PHP_INT_SIZE; }', 'A::MAX', 'not a supported constant expression'];
         yield 'type converting the value' => ['final class A { const float MAX = 1; }', 'A::MAX', 'does not certainly have the declared type'];

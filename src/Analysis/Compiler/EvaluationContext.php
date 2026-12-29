@@ -27,6 +27,8 @@ final class EvaluationContext
     /** @var list<OperationData> */
     private array $operations = [];
 
+    private bool $approximates = false;
+
     /**
      * Starts an analysis.
      *
@@ -36,6 +38,7 @@ final class EvaluationContext
     {
         $this->precondition = $precondition;
         $this->operations = [];
+        $this->approximates = false;
     }
 
     /**
@@ -86,20 +89,31 @@ final class EvaluationContext
     }
 
     /**
-     * Tells whether the code is evaluated only where a condition does not hold, judging by what the conditions say literally.
+     * Lists what holds wherever the code being compiled is evaluated.
      *
-     * @param string $condition Boolean SMT term.
-     * @return bool False when this is not known.
+     * @return list<string> Boolean SMT terms.
      */
-    public function excludes(string $condition): bool
+    public function facts(): array
     {
-        foreach ([$this->precondition, $this->state->path ?? SmtBuilder::true(), ...$this->tests] as $fact) {
-            if (SmtTerm::excludes($fact, $condition)) {
-                return true;
-            }
-        }
+        return [$this->precondition, $this->state->path ?? SmtBuilder::true(), ...$this->tests];
+    }
 
-        return false;
+    /**
+     * Records that a value is only partly modelled, so that a violation may not happen in PHP.
+     */
+    public function approximate(): void
+    {
+        $this->approximates = true;
+    }
+
+    /**
+     * Tells whether approximate() has been called since the analysis began.
+     *
+     * @return bool True when it has.
+     */
+    public function approximates(): bool
+    {
+        return $this->approximates;
     }
 
     /**

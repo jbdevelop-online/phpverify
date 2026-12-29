@@ -13,6 +13,7 @@ use PHPVerify\Analysis\Enum\InitializationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\OffsetReadableInterface;
 
 /**
@@ -49,7 +50,7 @@ abstract class AbstractPresenceRule implements ExpressionRuleInterface
 
         return $node instanceof Expr\ArrayDimFetch && $node->dim !== null
             ? $this->elementPresence($this->presence($node->var, $variables, $compiler), $compiler->compile($node->dim, $variables))
-            : $this->variablePresence($this->localName($node), $variables, $compiler);
+            : ($node instanceof Expr\ClassConstFetch ? PresenceData::present($compiler->compile($node, $variables)) : $this->variablePresence($this->localName($node), $variables, $compiler));
     }
 
     /**
@@ -87,6 +88,11 @@ abstract class AbstractPresenceRule implements ExpressionRuleInterface
             return PresenceData::absent(SmtBuilder::and($container->safe, $offset->safe));
         }
 
+        if ($value->sort instanceof NullableType && !$value->present) {
+            $isSet = SmtBuilder::not($value->sort->nullness($value->term));
+
+            return $this->elementPresence(new PresenceData(SmtBuilder::and($container->exists, $isSet), $value->present(), $container->safe), $offset);
+        }
         $type = $value->sort;
         $element = $type instanceof OffsetReadableInterface
             ? $type->offsetValue($value, $offset)

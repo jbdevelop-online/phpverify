@@ -81,10 +81,10 @@ final class ObjectTest extends TestCase
             function present(?Point $p): bool { return $p !== null; }
             PHP, 'present', $verified];
 
-        yield 'objects are not used as conditions' => [<<<'PHP'
+        yield 'objects are true in conditions' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === 1')]
             function truthy(Point $p): int { if ($p) { return 1; } return 2; }
-            PHP, 'truthy', $unknown, 'Expected Bool, got Point.'];
+            PHP, 'truthy', $verified];
 
         yield 'read in an unreachable branch is not checked' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === 1')]
@@ -228,7 +228,7 @@ final class ObjectTest extends TestCase
         yield 'trait use' => ['trait T {} final class WithTrait { use T; }', 'WithTrait', 'traits are not supported'];
         yield 'magic getter' => ['final class Magic { public function __get(string $n): int { return 1; } }', 'Magic', 'magic method __get is not supported'];
         yield 'destructor' => ['final class Finalizer { public function __destruct() {} }', 'Finalizer', 'magic method __destruct is not supported'];
-        yield 'untyped property' => ['final class Loose { public $x; }', 'Loose', 'Unsupported untyped property Loose::$x.'];
+        yield 'property of an unsupported type' => ['final class Loose { public iterable $x; }', 'Loose', 'Unsupported type iterable.'];
         yield 'self type' => ['final class Me { public static function m(self $o): int { return 1; } }', 'self', 'relative class name self is not supported'];
     }
 

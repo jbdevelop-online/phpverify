@@ -84,8 +84,8 @@ final class MatchExpressionTest extends PhpComparisonTestCase
         yield 'safety of an arm' => [$unknown, 'Cannot establish operation safety.', 'return match ($x) { 1 => 0, default => \intdiv(1, $x) };'];
         yield 'safety of an arm not selected' => [$verified, '', 'return match ($x) { 0 => 0, default => \intdiv(1, $x) };'];
         yield 'subject changed by a condition' => [$unknown, 'Unsupported evaluation order', 'return match ($x) { ($x = 1) => 1, 2 => 2, default => 3 };'];
-        yield 'incomparable types' => [$unknown, 'Expected Int, got String', 'return match ($x) { "a" => 1, default => 2 };'];
-        yield 'arms without a common type' => [$unknown, 'no common type', 'return match ($x) { 0 => 1, default => "a" };'];
+        yield 'a subject of another type never matches' => [$verified, '', 'return match ($x) { "a" => 1, default => 2 };', '$result === 2'];
+        yield 'arms without a common type' => [$unknown, 'Expected Int, got int|string', 'return match ($x) { 0 => 1, default => "a" };'];
         yield 'match in a contract' => [$verified, '', 'return $x > 0 ? 1 : 0;', '$result === match (true) { $x > 0 => 1, default => 0 }'];
         yield 'match in a contract without a default' => [$unknown, 'Expr_Throw', 'return 1;', 'match ($x) { 0 => true }'];
     }

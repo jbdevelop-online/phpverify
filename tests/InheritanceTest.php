@@ -94,7 +94,7 @@ final class InheritanceTest extends TestCase
         yield 'conditional subclass' => ['class Item {} if (PHP_VERSION_ID > 1) { class Sub extends Item {} } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'under no certain name extends it'];
         yield 'subclass that may be extended elsewhere' => ['class Item {} class Sub extends Item {} ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'its subclass Sub is not final either', new ProjectEvidenceData(extended: ['sub' => 'x.php'])];
         yield 'subclass with a destructor' => ['class Item {} final class Sub extends Item { public function __destruct() {} } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, '__destruct'];
-        yield 'subclass with an untyped property' => ['class Item {} final class Sub extends Item { public $x; } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'Unsupported untyped property Sub::$x'];
+        yield 'subclass with an unsupported property' => ['class Item {} final class Sub extends Item { public iterable $x; } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'Unsupported type iterable.'];
     }
 
     /** @return iterable<string, array{0: string, 1: string, 2: VerificationStatus, 3?: ?string}> Inherited state. */

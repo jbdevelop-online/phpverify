@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace PHPVerify\Generation;
 
 use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Semantics\FloatSemantics;
+use PHPVerify\Analysis\Smt\SmtTerm;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\EnumType;
+use PHPVerify\Analysis\Type\FloatType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Generation\Value\EnumCaseValue;
 use PHPVerify\Generation\Value\ScalarValue;
@@ -29,14 +32,15 @@ final readonly class ModelReader
      */
     public function read(string $model, string $name, TypeInterface $type): ?ValueInterface
     {
-        $literal = preg_match('/\(' . preg_quote($name, '/') . '\s+("(?:[^"]|"")*"|\(-\s+\d+\)|[^\s()"]+)\)/', $model, $match) === 1 ? $match[1] : null;
+        $literal = preg_match('/\(' . preg_quote($name, '/') . '\s+("(?:[^"]|"")*"|\(-\s+\d+\)|\(fp(?:\s+#[bx][0-9a-f]+){3}\)|\(_\s+\S+\s+11\s+53\)|[^\s()"]+)\)/', $model, $match) === 1 ? $match[1] : null;
 
         return match (true) {
             $literal === null => null,
-            $type->equals(SortEnum::Int) => self::scalar(self::integer($literal)),
+            $type->equals(SortEnum::Int) => self::scalar(SmtTerm::integerValue($literal)),
             $type->equals(SortEnum::Bool) => self::scalar(['true' => true, 'false' => false][$literal] ?? null),
-            $type->equals(new ByteStringType()) => self::scalar(self::string($literal)),
-            $type instanceof EnumType => self::enumCase($type, self::integer($literal)),
+            $type->equals(new ByteStringType()) => self::scalar(SmtTerm::stringValue($literal)),
+            $type instanceof FloatType => self::scalar(FloatSemantics::value($literal)),
+            $type instanceof EnumType => self::enumCase($type, SmtTerm::integerValue($literal)),
             default => null,
         };
     }
@@ -44,47 +48,12 @@ final readonly class ModelReader
     /**
      * Wraps a scalar.
      *
-     * @param int|bool|string|null $value Scalar, or null when it was not readable.
+     * @param int|float|bool|string|null $value Scalar, or null when it was not readable.
      * @return ScalarValue|null Value, or null.
      */
-    private static function scalar(int|bool|string|null $value): ?ScalarValue
+    private static function scalar(int|float|bool|string|null $value): ?ScalarValue
     {
         return $value === null ? null : new ScalarValue($value);
-    }
-
-    /**
-     * Reads an integer.
-     *
-     * @param string $literal SMT literal.
-     * @return int|null Integer within the range of PHP, or null.
-     */
-    private static function integer(string $literal): ?int
-    {
-        $value = filter_var(preg_replace('/^\(-\s+(\d+)\)$/', '-$1', $literal), FILTER_VALIDATE_INT);
-
-        return $value === false ? null : $value;
-    }
-
-    /**
-     * Reads a byte string.
-     *
-     * @param string $literal SMT literal with `""` for a quote and escapes for unprintable characters.
-     * @return string|null Bytes, or null for characters that are not bytes and other literals.
-     */
-    private static function string(string $literal): ?string
-    {
-        if (!str_starts_with($literal, '"')) {
-            return null;
-        }
-        $bytes = true;
-        $value = preg_replace_callback('/\\\\u(?:\{([0-9a-fA-F]{1,5})\}|([0-9a-fA-F]{4}))/', static function (array $match) use (&$bytes): string {
-            $code = (int) hexdec($match[1] !== '' ? $match[1] : $match[2]);
-            $bytes = $bytes && $code < 256;
-
-            return chr($code % 256);
-        }, str_replace('""', '"', substr($literal, 1, -1)));
-
-        return $bytes ? $value : null;
     }
 
     /**

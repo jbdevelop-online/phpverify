@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Generation\Value;
 
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Enum\TypeKindEnum;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
@@ -12,6 +13,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\UnionType;
 
 /**
  * An array with its elements in order.
@@ -52,6 +54,11 @@ final readonly class ArrayValue implements TermValueInterface
         if ($symbol->sort instanceof NullableType) {
             return SmtBuilder::and(SmtBuilder::not($symbol->sort->nullness($symbol->term)), $this->equals($symbol->sort->withoutNull($symbol), $heap));
         }
+        if ($symbol->sort instanceof UnionType) {
+            $array = $symbol->sort->asArray($symbol);
+
+            return SmtBuilder::and($symbol->sort->isOf($symbol->term, [TypeKindEnum::Array]), $this->equals($array, $heap));
+        }
         $conditions = [SmtBuilder::apply('=', PhpArraySmt::count($symbol->term), (string) count($this->elements))];
         foreach (array_keys($this->elements) as $position => $key) {
             $conditions[] = SmtBuilder::apply('=', PhpArraySmt::keyAt($symbol->term, (string) $position), self::key($key));
@@ -77,6 +84,12 @@ final readonly class ArrayValue implements TermValueInterface
             $term = $this->term($type->inner);
 
             return $term === null ? null : SmtBuilder::some($term, $type->smtSort());
+        }
+        if ($type instanceof UnionType) {
+            $array = new ArrayType(UnionType::mixed());
+            $term = $this->term($array);
+
+            return $term === null ? null : (new ExpressionData($array, $term))->convertTo($type)->term;
         }
         $elementType = self::arrayType($type)->value;
         $entries = [];

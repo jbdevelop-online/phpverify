@@ -9,9 +9,13 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\EnumType;
+use PHPVerify\Analysis\Type\FloatType;
 use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Type\OpaqueType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\UnionType;
 use PHPVerify\Generation\Data\MaterialData;
 use PHPVerify\Generation\Value\ArrayValue;
 use PHPVerify\Generation\Value\EnumCaseValue;
@@ -42,8 +46,11 @@ class CandidateValuePolicy
         }
 
         $typical = match (true) {
+            $type instanceof NullType => [new ScalarValue(null)],
             $type->equals(SortEnum::Int) => self::scalars(self::rotate([3, 5, 7, 12], $position)),
             $type->equals(SortEnum::Bool) => self::scalars(self::rotate([true, false], $position)),
+            $type instanceof FloatType => self::scalars(self::rotate([1.5, 2.25, 10.0, 0.1], $position)),
+            $type instanceof UnionType => self::alternating(array_map(fn (TypeInterface $member): array => $this->representative($member, $position, $material), $this->members($type))),
             $type->equals(new ByteStringType()) => self::scalars(self::rotate(['abc', 'hello', 'x', 'phpverify'], $position)),
             $type instanceof EnumType => self::rotate($this->cases($type), $position),
             $type instanceof ArrayType => $this->arrays($type, $position, $material),
@@ -68,6 +75,9 @@ class CandidateValuePolicy
             $type instanceof NullableType => [new ScalarValue(null), ...($this->isUnavailable($type->inner, $material) ? [] : $this->boundary($type->inner, $material))],
             $type->equals(SortEnum::Int) => self::scalars([...self::near($material->literals->integers), 0, 1, -1, PHP_INT_MAX, PHP_INT_MIN]),
             $type->equals(SortEnum::Bool) => self::scalars([true, false]),
+            $type instanceof NullType => [new ScalarValue(null)],
+            $type instanceof FloatType => self::scalars([...$material->literals->floats, ...array_map(static fn (int $integer): float => (float) $integer, $material->literals->integers), 0.0, 1.0, -1.0, PHP_FLOAT_MAX, INF, -INF, NAN]),
+            $type instanceof UnionType => self::alternating(array_map(fn (TypeInterface $member): array => $this->boundary($member, $material), $this->members($type))),
             $type->equals(new ByteStringType()) => self::scalars([...$material->literals->strings, '', '0', ' ', ...$this->lengths($material->literals->integers)]),
             $type instanceof EnumType => $this->cases($type),
             $type instanceof ArrayType => [ArrayValue::literal([]), ...$this->arrays($type, 0, $material), ...array_map(static fn (ValueInterface $value): ArrayValue => ArrayValue::literal([$value]), $this->boundary($type->value, $material))],
@@ -138,6 +148,33 @@ class CandidateValuePolicy
     }
 
     /**
+     * Lists the member types of a union of which values can be written.
+     *
+     * @param UnionType $type Union.
+     * @return list<TypeInterface> Types.
+     */
+    private function members(UnionType $type): array
+    {
+        return array_values(array_filter($type->members, static fn (TypeInterface $member): bool => !$member instanceof OpaqueType));
+    }
+
+    /**
+     * Merges lists by taking a value of each in turn.
+     *
+     * @param list<list<ValueInterface>> $lists Lists.
+     * @return list<ValueInterface> Values of all lists.
+     */
+    private static function alternating(array $lists): array
+    {
+        $values = [];
+        for ($index = 0; $index < max([0, ...array_map(count(...), $lists)]); ++$index) {
+            array_push($values, ...array_filter(array_column($lists, $index)));
+        }
+
+        return $values;
+    }
+
+    /**
      * Tells whether a type has no values because no object could be constructed.
      *
      * @param TypeInterface $type Type.
@@ -189,12 +226,12 @@ class CandidateValuePolicy
     /**
      * Wraps scalars.
      *
-     * @param list<int|bool|string> $values Values.
+     * @param list<int|float|bool|string> $values Values.
      * @return list<ScalarValue> Wrapped values.
      */
     private static function scalars(array $values): array
     {
-        return array_map(static fn (int|bool|string $value): ScalarValue => new ScalarValue($value), $values);
+        return array_map(static fn (int|float|bool|string $value): ScalarValue => new ScalarValue($value), $values);
     }
 
     /**

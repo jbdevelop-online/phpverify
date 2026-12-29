@@ -15,6 +15,7 @@ use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Loop\LoopObjectResolverInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\AbstractOpaqueType;
+use PHPVerify\Analysis\Type\ArrayType;
 
 /**
  * One loop abstracted by its invariant: checks it on entry, provides the state at the head of an arbitrary iteration and checks every edge back to the head.
@@ -76,12 +77,13 @@ final class LoopIteration
                 continue;
             }
 
-            $symbol = $loops->contracts()->fresh($name, $value->sort);
+            $type = $value->sort instanceof ArrayType ? $value->sort->withoutFields() : $value->sort;
+            $symbol = $loops->contracts()->fresh($name, $type);
             $havocked[$name] = true;
             $head = $head
-                ->assuming($value->sort->domain($symbol, $loops->integers()))
-                ->assuming($heap === null ? SmtBuilder::true() : $context->heaps()->objectFacts(new ExpressionData($value->sort, $symbol), $heap))
-                ->withVariable($name, new ExpressionData($value->sort, $symbol));
+                ->assuming($type->domain($symbol, $loops->integers()))
+                ->assuming($heap === null ? SmtBuilder::true() : $context->heaps()->objectFacts(new ExpressionData($type, $symbol), $heap))
+                ->withVariable($name, new ExpressionData($type, $symbol));
         }
 
         $head = $head->assuming(self::preserved($loop, $entry, $head, $havocked, $context));

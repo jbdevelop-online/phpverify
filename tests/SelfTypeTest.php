@@ -99,7 +99,7 @@ final class SelfTypeTest extends ProjectTestCase
         yield 'late static construction' => ["final class A { #[\\PHPVerify\\Ensures('true')] public static function m(): self { return new static(); } }", 'A::m', $unknown, "{$relative} static"];
         yield 'parent' => ["final class A { #[\\PHPVerify\\Ensures('true')] public static function m(): self { return new parent(); } }", 'A::m', $unknown, "{$relative} parent"];
         yield 'self in a contract' => ["final class A { #[\\PHPVerify\\Ensures('\$result === self::one()')] public static function m(): int { return 1; } }", 'A::m', $unknown];
-        yield 'self in PHPDoc' => ["final class A { /** @param list<self> \$l */ #[\\PHPVerify\\Ensures('true')] public static function m(array \$l): int { return 1; } }", 'A::m', $unknown];
+        yield 'self in PHPDoc' => ["final class A { /** @param list<self> \$l */ #[\\PHPVerify\\Ensures('true')] public static function m(array \$l): int { return \$l[0]->n ?? 1; } }", 'A::m', $unknown];
         yield 'self outside a class' => ["#[\\PHPVerify\\Ensures('true')] function m(self \$o): int { return 1; }", 'm', $unknown, "{$relative} self"];
         yield 'self outside a class after one' => ["final class A {} #[\\PHPVerify\\Ensures('true')] function m(self \$o): int { return 1; }", 'm', $unknown, "{$relative} self"];
     }

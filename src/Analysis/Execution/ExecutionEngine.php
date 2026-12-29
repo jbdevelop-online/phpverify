@@ -158,6 +158,16 @@ class ExecutionEngine
     }
 
     /**
+     * Tells whether the body analysed last contains conversions whose result is left open.
+     *
+     * @return bool True when it does.
+     */
+    public function approximates(): bool
+    {
+        return $this->compiler->evaluation()->approximates();
+    }
+
+    /**
      * Lists the operations of the body analysed last that PHP evaluates as modelled only under a condition.
      *
      * @return list<OperationData> Operations in evaluation order.

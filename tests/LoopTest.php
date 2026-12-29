@@ -495,11 +495,11 @@ final class LoopTest extends TestCase
             for ($i = 0; ; ) { }
             return $i;
             PHP, $unknown, 'Cannot establish termination.'];
-        yield 'for condition that is not Boolean' => ['$n >= 0', '$result === $n', <<<'PHP'
+        yield 'for condition PHP converts to a Boolean' => ['$n >= 0', '$result === $n', <<<'PHP'
             /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
             for ($i = 0; $n - $i; $i++) { }
             return $i;
-            PHP, $unknown, 'Expected Bool, got Int.'];
+            PHP, $verified];
 
         yield 'initializers of a nested for loop are changes of the outer loop' => ['$n >= 0 && $n <= 100', '$result === 7 || ($n === 0 && $result === 0)', <<<'PHP'
             $k = 0;

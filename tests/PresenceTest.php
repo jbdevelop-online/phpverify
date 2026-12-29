@@ -94,7 +94,7 @@ final class PresenceTest extends TestCase
         yield 'right operand must be safe where it is evaluated' => [self::fnTyped('?int $x', 'int', 'return $x ?? intdiv(1, 0);', 'true'), $unknown];
         yield 'right operand is safe where guarded' => [self::fnTyped('?int $x', 'int', 'return $x ?? intdiv(10, 2);', '$x !== null || $result === 5'), $verified];
         yield 'undefined right operand PHP never evaluates' => [self::fn('int', 'return $x ?? $z;', '$result === $x'), $verified];
-        yield 'coalescing unrelated types is unknown' => [self::fnTyped('?int $x', 'int', 'return $x ?? true;', 'true'), $unknown, 'Unsupported conditional expression: Int and Bool have no common type.'];
+        yield 'coalescing unrelated types is unknown' => [self::fnTyped('?int $x', 'int', 'return $x ?? true;', 'true'), $unknown, 'The value is of type bool|int: test before that it is not Bool.'];
         yield 'update in the right operand' => [self::fnTyped('?int $x', 'int', 'return $x ?? ($y = 1);', '$x === null ? $result === 1 : $result === $x'), $verified];
         yield 'coalescing in a contract' => [self::fnTyped('?int $x', '?int', 'return $x;', '($result ?? 0) === ($x ?? 0)'), $verified];
         yield 'isset of a result in a contract' => [self::fnTyped('?int $x', '?int', 'return $x;', 'isset($result) === isset($x)'), $verified];

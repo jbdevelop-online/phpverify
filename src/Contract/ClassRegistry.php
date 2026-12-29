@@ -9,6 +9,7 @@ use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Data\ClassModelData;
+use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
@@ -16,7 +17,9 @@ use PHPVerify\Analysis\Type\ClassModelsInterface;
 use PHPVerify\Analysis\Type\EnumType;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\UnionType;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
+use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\PhpDoc\PhpDocReader;
 
 /**
@@ -229,6 +232,27 @@ class ClassRegistry implements ClassModelsInterface
         }
 
         return null;
+    }
+
+    /**
+     * Fails for a function that works with modelled objects and may release an object whose destructor changes them.
+     *
+     * @param SignatureData $signature Signature of the function.
+     * @throws UnsupportedException When a class of the source has a destructor and a parameter or a property of one may be any object.
+     */
+    public function assertReleasable(SignatureData $signature): void
+    {
+        $types = array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, array_values($signature->parameters));
+        $objects = array_filter(array_map(ObjectType::of(...), $types));
+        foreach ($objects as $object) {
+            array_push($types, ...array_map(static fn (PropertyModelData $property): TypeInterface => $property->type, $object->model()->slots()));
+        }
+        $destructors = $objects === [] || array_filter($types, UnionType::mayHoldAnyObject(...)) === []
+            ? []
+            : array_filter($this->declarations, static fn (?Stmt\ClassLike $class): bool => $class?->getMethod('__destruct') !== null);
+        if ($destructors !== []) {
+            throw new UnsupportedException('Unsupported values of any class beside modelled objects: releasing one may run ' . array_key_first($destructors) . '::__destruct(). Declare their types.');
+        }
     }
 
     /**
@@ -789,10 +813,10 @@ class ClassRegistry implements ClassModelsInterface
      * @param Node|null $type Declared type.
      * @param string|null $doc Doc comment refining the type.
      * @param Stmt\Property|Node\Param $modifiers Declaration carrying the visibilities and `readonly`.
-     * @param Node\Expr|null $default Default value.
+     * @param Node\Expr|null $default Default value; a property without a type and a default starts as null.
      * @param bool $promoted Whether a constructor parameter declares it.
      * @return PropertyModelData Property model.
-     * @throws UnsupportedException For untyped properties, unsupported types or a set visibility PHP rejects.
+     * @throws UnsupportedException For unsupported types or a set visibility PHP rejects.
      */
     private function property(string $key, Stmt\Class_ $declaration, string $name, ?Node $type, ?string $doc, Stmt\Property|Node\Param $modifiers, ?Node\Expr $default, bool $promoted): PropertyModelData
     {
@@ -803,9 +827,7 @@ class ClassRegistry implements ClassModelsInterface
             throw new UnsupportedException("Unsupported property {$this->className($declaration)}::\${$name}: its visibility must not be weaker than its set visibility.");
         }
 
-        $declared = $type === null
-            ? throw new UnsupportedException("Unsupported untyped property {$this->className($declaration)}::\${$name}.")
-            : $this->types->declared($type, $this->documentation->variables($doc)[$name] ?? $this->documentation->varType($doc));
+        $declared = $this->types->declared($type, $this->documentation->variables($doc)[$name] ?? $this->documentation->varType($doc));
 
         return new PropertyModelData(
             $name,
@@ -816,7 +838,7 @@ class ClassRegistry implements ClassModelsInterface
             $visibility,
             $setVisibility,
             $readonly,
-            $default,
+            $default ?? ($type === null && !$promoted ? new Node\Expr\ConstFetch(new Node\Name('null')) : null),
             $promoted,
         );
     }

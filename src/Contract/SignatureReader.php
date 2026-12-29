@@ -9,7 +9,7 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
-use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\ExampleDomain;
 use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
@@ -115,7 +115,7 @@ class SignatureReader
         $returnDeclaration = match (true) {
             self::isConstructor($function) => new DeclaredTypeData(new NullType()),
             self::returnsNothing($function) => new DeclaredTypeData(new VoidType()),
-            default => $this->declared($types, $function->returnType, $this->documentation->returnType($doc), 'the return value'),
+            default => $types->declared($function->returnType, $this->documentation->returnType($doc)),
         };
         $returnSort = $returnDeclaration->type;
         $parameters = [];
@@ -126,37 +126,18 @@ class SignatureReader
 
         foreach ($function->params as $parameter) {
             $name = $this->parameterName($parameter, $parameters);
-            $declarations[$name] = $this->declared($types, $parameter->type, $documented[$name] ?? null, "parameter \${$name}");
+            $declarations[$name] = $types->declared($parameter->type, $documented[$name] ?? null);
             $sort = $declarations[$name]->type;
             $symbol = $this->naming->symbolFor($name);
             $parameters[$name] = new ExpressionData($sort, $symbol);
             $symbols[$symbol] = $sort->smtSort();
-            $domain[] = $sort->domain($symbol, $integers);
+            $domain[] = ExampleDomain::of($parameters[$name], $integers);
             if ($parameter->default !== null) {
                 $defaults[$name] = $this->defaultOf($parameter->default, $sort);
             }
         }
 
         return new SignatureData($parameters, $symbols, $domain, $returnSort, $declarations, $returnDeclaration, $defaults);
-    }
-
-    /**
-     * Maps a declared type, telling a missing one from one that is not supported.
-     *
-     * @param TypeMapper $types Mapper of the declaration's types.
-     * @param Node|null $native Native type; null when none is declared.
-     * @param string|null $documented PHPDoc type; null without a tag.
-     * @param string $subject What the type belongs to, for the message.
-     * @return DeclaredTypeData Declared type.
-     * @throws UnsupportedException When the type is missing or not supported.
-     */
-    private function declared(TypeMapper $types, ?Node $native, ?string $documented, string $subject): DeclaredTypeData
-    {
-        try {
-            return $types->declared($native, $documented);
-        } catch (UnsupportedException $exception) {
-            throw $native === null ? new UnsupportedException("Unsupported signature: {$subject} has no native type, and PHP does not enforce PHPDoc.") : $exception;
-        }
     }
 
     /**
@@ -171,7 +152,7 @@ class SignatureReader
     {
         $null = $default instanceof Node\Expr\ConstFetch && $default->name->toLowerString() === 'null';
 
-        return !$null || $type instanceof NullableType || $type instanceof NullType
+        return !$null || NullType::value()->convertsTo($type)
             ? $default
             : throw new UnsupportedException("Unsupported default null of a parameter of type {$type->name()}: declare the type nullable.");
     }

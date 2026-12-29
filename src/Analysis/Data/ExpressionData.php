@@ -6,9 +6,13 @@ namespace PHPVerify\Analysis\Data;
 
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Semantics\FloatSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ArrayType;
+use PHPVerify\Analysis\Type\FloatType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\UnionType;
 
 /**
  * Compiled expression: SMT term, its sort and the condition under which evaluating it is safe.
@@ -45,6 +49,8 @@ final readonly class ExpressionData
             $this->sort->equals($sort) => $this,
             $this->present && $this->sort instanceof NullableType && $this->sort->inner->equals($sort) => $this->sort->withoutNull($this),
             $this->sort instanceof NullableType && $this->sort->inner->equals($sort) => throw new UnsupportedException("Expected {$sort->name()}, got {$this->sort->name()}: no test before this excludes null."),
+            $this->sort instanceof UnionType && $this->convertsTo($sort) => $this->convertTo($sort),
+            $this->sort instanceof UnionType && $this->sort->admits($sort) => throw new UnsupportedException("Expected {$sort->name()}, got {$this->sort->name()}: no test before this excludes the other types."),
             default => throw new UnsupportedException("Expected {$sort->name()}, got {$this->sort->name()}."),
         };
     }
@@ -58,7 +64,28 @@ final readonly class ExpressionData
      */
     public function convertTo(TypeInterface $type): self
     {
-        return $type->accept($this);
+        return $this->sort instanceof UnionType && !$type instanceof UnionType && !$type->equals($this->sort)
+            ? $this->sort->distribute($this, static fn (self $value): self => $type->accept($value))
+            : $type->accept($this);
+    }
+
+    /**
+     * Converts the value as PHP does when it is passed, returned or assigned to a property as a declared type.
+     *
+     * @param TypeInterface $type Declared type.
+     * @return self Value of that type; an int becomes a float where the type admits only floats.
+     * @throws UnsupportedException When values of the expression's type are not values of the declared type.
+     */
+    public function assignedTo(TypeInterface $type): self
+    {
+        return match (true) {
+            $this->sort instanceof ArrayType && $type instanceof ArrayType => $this->sort->assigned($this, $type),
+            !FloatType::widensIntegers($type) => $this->convertTo($type),
+            $this->sort === SortEnum::Int => $type->accept(FloatSemantics::of($this)),
+            $this->sort instanceof UnionType => $this->sort->distribute($this, static fn (self $value): self => $value->assignedTo($type)),
+            $this->sort instanceof NullableType && $this->sort->inner === SortEnum::Int => $this->convertTo(UnionType::of([$this->sort, new FloatType()]))->assignedTo($type),
+            default => $this->convertTo($type),
+        };
     }
 
     /**
@@ -80,7 +107,7 @@ final readonly class ExpressionData
     public function convertsTo(TypeInterface $type): bool
     {
         try {
-            $type->accept($this);
+            $this->convertTo($type);
 
             return true;
         } catch (UnsupportedException) {
@@ -97,6 +124,16 @@ final readonly class ExpressionData
     public function truth(): string
     {
         return $this->sort->equals(SortEnum::Bool) ? $this->term : SmtBuilder::not($this->sort->falsy($this->term));
+    }
+
+    /**
+     * Returns the value as PHP tests it in a condition.
+     *
+     * @return self Boolean with the same safety.
+     */
+    public function asCondition(): self
+    {
+        return new self(SortEnum::Bool, $this->truth(), $this->safe);
     }
 
     /**
@@ -137,7 +174,7 @@ final readonly class ExpressionData
      */
     public function withoutNull(): self
     {
-        return $this->sort instanceof NullableType ? $this->sort->withoutNull($this) : $this;
+        return $this->sort instanceof NullableType || $this->sort instanceof UnionType ? $this->sort->withoutNull($this) ?? $this : $this;
     }
 
     /**

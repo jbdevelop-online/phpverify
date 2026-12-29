@@ -185,8 +185,8 @@ final class CollectionContractTest extends TestCase
             PHP, ['wrong' => $unknown], '$out of type array<Int> does not have the declared type array<String>.'];
         yield 'an unsupported declared variable type is unknown' => [<<<'PHP'
             #[\PHPVerify\Ensures('true')]
-            function wrong(int $x): int { /** @var list<float> $out */ $out = []; return 1; }
-            PHP, ['wrong' => $unknown], 'Unsupported PHPDoc type: list<float>.'];
+            function wrong(int $x): int { /** @var list<callable> $out */ $out = []; return 1; }
+            PHP, ['wrong' => $unknown], 'Unsupported PHPDoc type: list<callable>.'];
         yield 'an undeclared empty array keeps its type in a loop' => [<<<'PHP'
             /** @param list<int> $a */
             #[\PHPVerify\Ensures('true')]

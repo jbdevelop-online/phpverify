@@ -9,11 +9,12 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Smt\SmtTerm;
 
 /**
  * Type admitting `null` and every value of an inner type, such as `?int`.
  */
-final readonly class NullableType implements TypeInterface
+final readonly class NullableType implements TypeInterface, NarrowableInterface
 {
     /**
      * @param TypeInterface $inner Type of the non-null values; neither null nor nullable.
@@ -150,5 +151,13 @@ final readonly class NullableType implements TypeInterface
     private function some(ExpressionData $value): ExpressionData
     {
         return new ExpressionData($this, SmtBuilder::some($value->term, $this->smtSort()), $value->safe);
+    }
+
+    /** @inheritDoc */
+    public function narrow(ExpressionData $value, array $facts): ExpressionData
+    {
+        $isPresent = !$value->present && array_filter($facts, fn (string $fact): bool => SmtTerm::excludes($fact, $this->nullness($value->term))) !== [];
+
+        return $isPresent ? $value->present() : $value;
     }
 }

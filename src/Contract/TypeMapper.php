@@ -6,19 +6,26 @@ namespace PHPVerify\Contract;
 
 use PhpParser\Node;
 use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Enum\TypeKindEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\ClassModelsInterface;
 use PHPVerify\Analysis\Type\EnumModelsInterface;
 use PHPVerify\Analysis\Type\EnumType;
+use PHPVerify\Analysis\Type\FloatType;
 use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\NullType;
+use PHPVerify\Analysis\Type\OpaqueType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\UnionType;
 use PHPVerify\Contract\Data\DeclaredTypeData;
 use PHPVerify\Contract\PhpDoc\PhpDocTypeParser;
 
 /**
- * Maps declared PHP types to symbolic types: the mapped scalar types and their nullable forms (`?int`, `int|null`).
+ * Maps declared PHP types to symbolic types: named types, their nullable forms and unions.
+ *
+ * PHP does not enforce PHPDoc, so that a value without a native type may be anything, whatever its PHPDoc says.
  */
 class TypeMapper
 {
@@ -29,7 +36,16 @@ class TypeMapper
      */
     protected function sorts(): array
     {
-        return ['int' => SortEnum::Int, 'bool' => SortEnum::Bool, 'string' => new ByteStringType()];
+        return [
+            'int' => SortEnum::Int,
+            'bool' => SortEnum::Bool,
+            'float' => new FloatType(),
+            'string' => new ByteStringType(),
+            'null' => new NullType(),
+            'mixed' => UnionType::mixed(),
+            'object' => UnionType::of([new OpaqueType(TypeKindEnum::Object)]),
+            'array' => new ArrayType(UnionType::mixed()),
+        ];
     }
 
     private ?ClassModelsInterface $classes = null;
@@ -89,13 +105,14 @@ class TypeMapper
     /**
      * Returns the declared type of a parameter or return value from its native type and PHPDoc type.
      *
-     * A native `array` or `?array` needs a PHPDoc array type of the same nullability, such as `list<int>`, which
-     * gives the element type and refinements; for other native types the PHPDoc type is not used.
+     * A PHPDoc array type of the same nullability as a native `array` or `?array`, such as `list<int>`, gives the
+     * element type and refinements, which verified callers establish; without one, or with one outside the supported
+     * language, elements may be anything. For other native types the PHPDoc type is not used.
      *
      * @param Node|null $native Native type node; null when none is declared.
      * @param string|null $documented PHPDoc type; null without a tag.
      * @return DeclaredTypeData Declared type.
-     * @throws UnsupportedException When the type is not supported or an array lacks a matching PHPDoc type.
+     * @throws UnsupportedException When the type is not supported or the PHPDoc type of an array is another type.
      */
     public function declared(?Node $native, ?string $documented): DeclaredTypeData
     {
@@ -106,8 +123,12 @@ class TypeMapper
         }
 
         $declared = $documented === null
-            ? throw new UnsupportedException('An array type needs a PHPDoc element type, such as list<int> or array<string, int>.')
-            : $this->documentation->parse($documented);
+            ? null
+            : $this->documentation->find($documented);
+        if ($declared === null) {
+            return new DeclaredTypeData($this->sortFor($native));
+        }
+
         $expected = $nullable === null ? ArrayType::class : NullableType::class;
         $inner = NullableType::innerOf($declared->type);
 
@@ -119,25 +140,51 @@ class TypeMapper
     /**
      * Returns the symbolic type of a declared type.
      *
-     * @param Node|null $type Declared type node; null when no type is declared.
+     * @param Node|null $type Declared type node; null when no type is declared, so that values may be anything.
      * @return TypeInterface Type of the declaration.
-     * @throws UnsupportedException When the type is missing or not mapped.
+     * @throws UnsupportedException When the type is not mapped.
      */
     public function sortFor(?Node $type): TypeInterface
     {
         $nullable = $type instanceof Node\NullableType ? $type->type : $this->nonNullMember($type);
 
-        return $nullable !== null ? new NullableType($this->named($nullable)) : $this->named($type);
+        return match (true) {
+            $type === null => UnionType::mixed(),
+            $nullable !== null => UnionType::of([new NullType(), $this->named($nullable)]),
+            $type instanceof Node\UnionType => UnionType::of(
+                array_map($this->member(...), $type->types),
+                array_filter($type->types, static fn (Node $member): bool => $member instanceof Node\Identifier && $member->toLowerString() === 'false') !== [],
+            ),
+            default => $this->named($type),
+        };
+    }
+
+    /**
+     * Returns the type of a member of a union.
+     *
+     * @param Node $type Member.
+     * @return TypeInterface Its type; objects of any class for the name of a class.
+     * @throws UnsupportedException When the type is not mapped.
+     */
+    private function member(Node $type): TypeInterface
+    {
+        $relative = $type instanceof Node\Name && in_array($type->toLowerString(), ['self', 'static'], true) ? $this->self : null;
+
+        return match (true) {
+            $type instanceof Node\Name => $relative ?? $this->enums?->find($type->toLowerString()) ?? new OpaqueType(TypeKindEnum::Object),
+            $type instanceof Node\Identifier && $type->toLowerString() === 'false' => SortEnum::Bool,
+            default => $this->named($type),
+        };
     }
 
     /**
      * Returns the mapped type of a named type.
      *
-     * @param Node|null $type Declared type node.
+     * @param Node $type Declared type node.
      * @return TypeInterface Mapped type.
      * @throws UnsupportedException When the type is not a mapped name or a supported enum or class of the analysed source.
      */
-    protected function named(?Node $type): TypeInterface
+    protected function named(Node $type): TypeInterface
     {
         $enum = match (true) {
             !$type instanceof Node\Name => null,
@@ -151,7 +198,7 @@ class TypeMapper
             return $this->classes->objectType($type);
         }
 
-        return ($type instanceof Node\Identifier ? $this->sorts()[$type->toLowerString()] ?? null : null) ?? throw new UnsupportedException('Only int, bool, string, array, enum and final class types, optionally nullable, are supported.');
+        return ($type instanceof Node\Identifier ? $this->sorts()[$type->toLowerString()] ?? null : null) ?? throw new UnsupportedException('Unsupported type ' . ($type instanceof Node\Identifier || $type instanceof Node\Name ? $type->toString() : $type->getType()) . '.');
     }
 
     /**

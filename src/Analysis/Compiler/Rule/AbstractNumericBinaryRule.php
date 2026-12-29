@@ -10,30 +10,29 @@ use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
-use PHPVerify\Analysis\Enum\SortEnum;
-use PHPVerify\Analysis\Smt\SmtBuilder;
 
 /**
- * Shared compilation of binary operators over two integer operands.
+ * Shared compilation of binary operators over two numbers.
  */
-abstract class AbstractIntegerBinaryRule implements ExpressionRuleInterface, EvaluationOrderInterface
+abstract class AbstractNumericBinaryRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
     /**
-     * Maps supported PHP operator node classes to SMT function symbols.
+     * Maps supported PHP operator node classes to PHP operators.
      *
-     * @return array<class-string<BinaryOp>, string> Node class mapped to SMT operator.
+     * @return array<class-string<BinaryOp>, string> Node class mapped to its operator.
      */
     abstract protected function operators(): array;
 
     /**
-     * Builds the result expression from the applied term.
+     * Applies an operator to compiled operands.
      *
-     * @param string $term SMT application of the operator.
-     * @param string $safe Combined safety condition of the operands.
-     * @param ExpressionCompiler $compiler Compiler providing shared semantics.
-     * @return ExpressionData Result expression.
+     * @param string $operator PHP operator.
+     * @param ExpressionData $left Left operand.
+     * @param ExpressionData $right Right operand.
+     * @param ExpressionCompiler $compiler Compiler providing integer semantics.
+     * @return ExpressionData Result, whose safety includes that of the operands.
      */
-    abstract protected function result(string $term, string $safe, ExpressionCompiler $compiler): ExpressionData;
+    abstract protected function result(string $operator, ExpressionData $left, ExpressionData $right, ExpressionCompiler $compiler): ExpressionData;
 
     /**
      * Accepts binary operators listed in operators().
@@ -58,7 +57,7 @@ abstract class AbstractIntegerBinaryRule implements ExpressionRuleInterface, Eva
     }
 
     /**
-     * Compiles both integer operands and applies the mapped operator.
+     * Compiles both operands and applies the mapped operator.
      *
      * @param Expr $node Binary operator node.
      * @param array<string, ExpressionData> $variables Variable scope for the operands.
@@ -67,10 +66,8 @@ abstract class AbstractIntegerBinaryRule implements ExpressionRuleInterface, Eva
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
-        $left = $compiler->compile($node->left, $variables)->requireSort(SortEnum::Int);
-        $right = $compiler->compile($node->right, $variables)->requireSort(SortEnum::Int);
-        $term = SmtBuilder::apply($this->operators()[$node::class], $left->term, $right->term);
+        [$left, $right] = $compiler->compileOperands([$node->left, $node->right], $variables);
 
-        return $this->result($term, SmtBuilder::and($left->safe, $right->safe), $compiler);
+        return $this->result($this->operators()[$node::class], $left, $right, $compiler);
     }
 }

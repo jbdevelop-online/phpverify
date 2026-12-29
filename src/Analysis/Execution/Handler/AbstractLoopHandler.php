@@ -10,7 +10,6 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ConditionBranchData;
 use PHPVerify\Analysis\Data\LoopBodyData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
-use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\Loop\LoopIteration;
@@ -132,7 +131,7 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface, Variabl
         $branches = [];
         foreach ($states as $before) {
             foreach ($context->evaluations($deciding, $before) as $evaluation) {
-                $condition = $evaluation->value->requireSort(SortEnum::Bool);
+                $condition = $evaluation->value->asCondition();
                 $evaluated = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
                 $branches[] = new ConditionBranchData($evaluated->assuming($condition->term), $evaluated->assuming(SmtBuilder::not($condition->term)));
             }

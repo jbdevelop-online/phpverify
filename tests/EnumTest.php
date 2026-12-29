@@ -74,7 +74,7 @@ final class EnumTest extends ProjectTestCase
         yield 'cases of different enums are distinct' => [$ensures('$result === false'), '(Suit $s, Single $o): bool', 'return $s === $o;', $verified];
         yield 'a nullable case of another enum is distinct' => [$ensures('$result === false'), '(Suit $s, ?Single $o): bool', 'return $o === $s;', $verified];
         yield 'nullable values of different enums may both be null' => [$ensures('$result === false'), '(?Suit $s, ?Single $o): bool', 'return $o === $s;', $unknown];
-        yield 'a case is not its position' => [$ensures('$result'), '(): bool', 'return Suit::Hearts === 0;', $unknown];
+        yield 'a case is not its position' => [$ensures('$result'), '(): bool', 'return Suit::Hearts === 0;', VerificationStatus::Disproved];
         yield 'an integer parameter does not accept a case' => [$ensures('true'), '(): int', 'return Rank::Low;', $unknown, 'Expected Int, got App\Rank'];
         yield 'a parameter of one enum does not accept another' => [$ensures('true'), '(Single $o): Suit', 'return $o;', $unknown, 'Expected App\Suit, got App\Single'];
         yield 'arithmetic is not defined' => [$ensures('true'), '(Rank $r): int', 'return $r + 1;', $unknown];

@@ -15,6 +15,8 @@ enum AbstractionEnum
     case LoopInvariants;
     /** Objects a declaration receives are in any state their classes allow, whether or not an execution reaches it. */
     case SuppliedObjects;
+    /** Results of some conversions, such as of a string to a number, are left open. */
+    case OpenConversions;
 
     /**
      * Names what a result relies on.
@@ -27,6 +29,7 @@ enum AbstractionEnum
             self::CalleeContracts => 'the callee contracts',
             self::LoopInvariants => 'the loop invariants',
             self::SuppliedObjects => 'the state of supplied objects',
+            self::OpenConversions => 'the conversions of strings to numbers',
         };
     }
 }

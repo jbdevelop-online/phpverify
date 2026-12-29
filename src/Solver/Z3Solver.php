@@ -88,10 +88,32 @@ readonly class Z3Solver implements Solver
     public function check(array $variables, string $formula): SolverResult
     {
         try {
-            return $this->decide($this->script($variables, $formula), $variables);
+            return SmtBuilder::isExampled($formula) ? $this->decideByExamples($variables, $formula) : $this->decide($this->script($variables, $formula), $variables);
         } catch (RuntimeException $exception) {
             return new SolverResult(SolverStatus::Unknown, diagnostic: $exception->getMessage(), failed: true);
         }
+    }
+
+    /**
+     * Decides a formula that offers stronger conditions for finding examples, which only a satisfiable answer may use.
+     *
+     * @param array<string, string> $variables Constant name mapped to its SMT sort.
+     * @param string $formula Boolean SMT term to check.
+     * @return SolverResult Answer about the formula itself.
+     * @throws RuntimeException When Z3 fails.
+     */
+    private function decideByExamples(array $variables, string $formula): SolverResult
+    {
+        $first = $this->decide($this->script($variables, $formula, false, $this->minimumTimeout()), $variables);
+        if ($first->status !== SolverStatus::Unknown || $first->failed) {
+            return $first;
+        }
+        $example = $this->decide($this->script($variables, $formula, true), $variables);
+        if ($example->status === SolverStatus::Satisfiable || $this->timeoutSeconds === $this->minimumTimeout()) {
+            return $example->status === SolverStatus::Satisfiable ? $example : $first;
+        }
+
+        return $this->decide($this->script($variables, $formula), $variables);
     }
 
     /**
@@ -99,9 +121,11 @@ readonly class Z3Solver implements Solver
      *
      * @param array<string, string> $variables Constant name mapped to its SMT sort.
      * @param string $formula Boolean SMT term to check.
+     * @param bool $examples Whether to use the stronger conditions the formula offers for finding examples.
+     * @param int|null $seconds Timeout; null for that of the solver.
      * @return string SMT-LIB2 script ending with check-sat.
      */
-    protected function script(array $variables, string $formula): string
+    protected function script(array $variables, string $formula, bool $examples = false, ?int $seconds = null): string
     {
         $declarations = array_map(
             fn (string $name, string $sort): string => "(declare-const $name $sort)\n",
@@ -109,11 +133,12 @@ readonly class Z3Solver implements Solver
             $variables,
         );
 
+        $script = implode('', $declarations) . "(assert $formula)\n(check-sat)\n";
+
         return "(set-option :produce-models true)\n"
-            . '(set-option :timeout ' . ($this->timeoutSeconds * 1000) . ")\n"
-            . implode('', array_map(static fn (string $declaration): string => "{$declaration}\n", SmtBuilder::preamble()))
-            . implode('', $declarations)
-            . "(assert $formula)\n(check-sat)\n";
+            . '(set-option :timeout ' . (($seconds ?? $this->timeoutSeconds) * 1000) . ")\n"
+            . implode('', array_map(static fn (string $declaration): string => "{$declaration}\n", SmtBuilder::preamble($script, $examples)))
+            . $script;
     }
 
     /**

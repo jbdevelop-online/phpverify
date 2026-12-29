@@ -6,7 +6,6 @@ namespace PHPVerify\Analysis\Data;
 
 use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Enum\OutcomeEnum;
-use PHPVerify\Analysis\Enum\SortEnum;
 
 /**
  * The end of one branch of a conditional expression: the expression giving the result there, or a throw giving none.
@@ -29,7 +28,7 @@ final readonly class OutcomeData
     {
         return match ($this->kind) {
             OutcomeEnum::Value => $value,
-            OutcomeEnum::Truth => new ExpressionData(SortEnum::Bool, $value->truth(), $value->safe),
+            OutcomeEnum::Truth => $value->asCondition(),
             OutcomeEnum::Present => $value->sort->withoutNull($value)?->withoutSafety(),
         };
     }

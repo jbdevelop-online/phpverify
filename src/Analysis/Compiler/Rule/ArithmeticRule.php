@@ -7,16 +7,17 @@ namespace PHPVerify\Analysis\Compiler\Rule;
 use PhpParser\Node\Expr\BinaryOp;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Semantics\Numbers;
 
 /**
- * Compiles integer addition, subtraction and multiplication.
+ * Compiles addition, subtraction and multiplication of numbers.
  */
-class ArithmeticRule extends AbstractIntegerBinaryRule
+class ArithmeticRule extends AbstractNumericBinaryRule
 {
     /**
-     * Maps arithmetic operator nodes to SMT symbols.
+     * Maps arithmetic operator nodes to PHP operators.
      *
-     * @return array<class-string<BinaryOp>, string> Node class mapped to SMT operator.
+     * @return array<class-string<BinaryOp>, string> Node class mapped to its operator.
      */
     protected function operators(): array
     {
@@ -24,15 +25,16 @@ class ArithmeticRule extends AbstractIntegerBinaryRule
     }
 
     /**
-     * Applies the compiler's arithmetic semantics to the result.
+     * Calculates with ints or floats, as the operands require.
      *
-     * @param string $term SMT application of the operator.
-     * @param string $safe Combined safety condition of the operands.
+     * @param string $operator PHP operator.
+     * @param ExpressionData $left Left operand.
+     * @param ExpressionData $right Right operand.
      * @param ExpressionCompiler $compiler Compiler providing integer semantics.
-     * @return ExpressionData Integer result.
+     * @return ExpressionData Result.
      */
-    protected function result(string $term, string $safe, ExpressionCompiler $compiler): ExpressionData
+    protected function result(string $operator, ExpressionData $left, ExpressionData $right, ExpressionCompiler $compiler): ExpressionData
     {
-        return $compiler->integers()->arithmetic($term, $safe);
+        return Numbers::calculated($operator, $left, $right, $compiler->integers());
     }
 }

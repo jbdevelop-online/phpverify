@@ -36,7 +36,7 @@ final readonly class DefaultInitialization
     {
         foreach ($class->slots() as $property) {
             $heap = match (true) {
-                $promotes && $this->isOwnPromotion($class, $property) => $heap->withStored($property, $reference, $parameters[$property->name]->convertTo($property->type)->term),
+                $promotes && $this->isOwnPromotion($class, $property) => $heap->withStored($property, $reference, $parameters[$property->name]->assignedTo($property->type)->term),
                 $property->default !== null => $heap->withStored($property, $reference, $this->value($property, $property->default)),
                 default => $heap->withInitialized($property, $reference, false),
             };
@@ -67,7 +67,7 @@ final readonly class DefaultInitialization
      */
     private function value(PropertyModelData $property, Expr $default): string
     {
-        $value = ($this->constant)($default)->convertTo($property->type);
+        $value = ($this->constant)($default)->assignedTo($property->type);
 
         return $value->isSafe() ? $value->term : throw new UnsupportedException("Unsupported default of {$property->slot()}.");
     }

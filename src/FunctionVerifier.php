@@ -493,6 +493,7 @@ readonly class FunctionVerifier
     private function prepared(Stmt\Function_|Stmt\ClassMethod $function, Stmt\Function_|Stmt\ClassMethod $body, ?VerificationScope $scope, bool $complete, ?ClassTrustInterface $trust): PreparedAnalysisData
     {
         $this->engine->size()->begin();
+        $this->contractCompiler->evaluation()->begin(SmtBuilder::true());
         $signatures = $scope === null ? $this->signatures : $this->signatures->withEnums($scope->classes()->enums())->withClasses($scope->classes());
         $self = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
         foreach ([$this->engine->names(), $this->contractCompiler->names()] as $names) {
@@ -506,8 +507,9 @@ readonly class FunctionVerifier
             $this->heaps->describe(array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $signature->parameters)));
         }
         foreach ($signature->defaults as $name => $default) {
-            $this->constant($default)->convertTo($signature->parameters[$name]->sort);
+            $this->constant($default)->assignedTo($signature->parameters[$name]->sort);
         }
+        $scope?->classes()->assertReleasable($signature);
         $contracts = $this->contracts->read($function);
         if ($function instanceof Stmt\ClassMethod) {
             $scope?->classes()->assertTransitionsChecked($function);
@@ -576,6 +578,7 @@ readonly class FunctionVerifier
                 ...($calls?->hasAbstracted() === true ? [AbstractionEnum::CalleeContracts] : []),
                 ...($loops->hasAbstracted() ? [AbstractionEnum::LoopInvariants] : []),
                 ...($this->heaps->observes($signature->parameters) ? [AbstractionEnum::SuppliedObjects] : []),
+                ...($this->engine->approximates() || $this->contractCompiler->evaluation()->approximates() ? [AbstractionEnum::OpenConversions] : []),
             ],
             $result,
             $construction?->object,
@@ -769,7 +772,7 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Returns the statements to explore: a constructor returns null when its body completes.
+     * Returns the statements to explore: a constructor and a function without a return type return null when the body completes.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @return list<Stmt> Body statements.
@@ -778,7 +781,7 @@ readonly class FunctionVerifier
     {
         $statements = $function->stmts ?? [];
 
-        return SignatureReader::isConstructor($function)
+        return SignatureReader::isConstructor($function) || $function->returnType === null
             ? [...$statements, new Stmt\Return_(new Node\Expr\ConstFetch(new Node\Name('null')))]
             : $statements;
     }

@@ -856,7 +856,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
     private function argument(ExpressionData $argument, TypeInterface $type, string $callee, string $parameter): ExpressionData
     {
         try {
-            return $argument->convertTo($type);
+            return $argument->assignedTo($type);
         } catch (UnsupportedException) {
             throw new UnsupportedException("Call to {$callee}() passes a value of another type to \${$parameter}.");
         }

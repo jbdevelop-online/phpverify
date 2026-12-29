@@ -14,6 +14,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\CommonType;
+use PHPVerify\Analysis\Type\TypeInterface;
 
 /**
  * Compiles array literals by storing their items in order into the empty array, as PHP builds them.
@@ -74,10 +75,13 @@ class ArrayLiteralRule implements ExpressionRuleInterface, EvaluationOrderInterf
         );
         $array = $type->accept($array);
         foreach ($entries as [$key, $value]) {
+            $type = $array->sort instanceof ArrayType ? $array->sort : $type;
             $array = $type->writeOffset($array, $key, $value);
         }
+        $isList = array_filter($entries, static fn (array $entry): bool => $entry[0] !== null) === [];
+        $values = array_map(static fn (array $entry): TypeInterface => $entry[1]->sort, $entries);
 
-        return $array;
+        return $isList && $array->sort instanceof ArrayType ? new ExpressionData($array->sort->withFields($values, []), $array->term, $array->safe) : $array;
     }
 
     /**

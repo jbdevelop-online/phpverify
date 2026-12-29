@@ -198,13 +198,9 @@ class ClassConstantRegistry implements ClassConstantsInterface
      *
      * @param mixed $value Result of a constant expression.
      * @return Expr Literal of the value.
-     * @throws UnsupportedException When it contains a float.
      */
     private function literal(mixed $value): Expr
     {
-        $values = [$value];
-        array_walk_recursive($values, static fn (mixed $part) => is_float($part) ? throw new UnsupportedException('Unsupported class constant: its value is a float or overflows.') : null);
-
         return BuilderHelpers::normalizeValue($value);
     }
 
@@ -227,6 +223,7 @@ class ClassConstantRegistry implements ClassConstantsInterface
             $type instanceof Node\Identifier => match ($type->toLowerString()) {
                 'mixed' => true,
                 'int' => $value instanceof Node\Scalar\Int_,
+                'float' => $value instanceof Node\Scalar\Float_,
                 'string' => $value instanceof Node\Scalar\String_,
                 'array', 'iterable' => $value instanceof Expr\Array_,
                 'bool' => in_array($constant, ['true', 'false'], true),

@@ -49,7 +49,7 @@ class BooleanNotRule implements ExpressionRuleInterface, EvaluationOrderInterfac
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
-        $operand = $compiler->compile($node->expr, $variables)->requireSort(SortEnum::Bool);
+        $operand = $compiler->compile($node->expr, $variables)->asCondition();
 
         return new ExpressionData(SortEnum::Bool, SmtBuilder::not($operand->term), $operand->safe);
     }

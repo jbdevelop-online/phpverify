@@ -288,7 +288,7 @@ final class ProjectVerificationTest extends TestCase
     {
         $use = static fn (string $name, string $padding): string => "<?php\n{$padding}#[\\PHPVerify\\Ensures('true')]\nfunction {$name}(): int {\n\$value = new \\Lib\\Untyped();\nreturn 1; }";
         $results = self::declarations([
-            'class' => '<?php namespace Lib; final class Untyped { public $value; }',
+            'class' => '<?php namespace Lib; final class Untyped { public iterable $value; }',
             'first' => $use('first', ''),
             'second' => $use('second', "\n\n\n\n\n\n"),
         ]);

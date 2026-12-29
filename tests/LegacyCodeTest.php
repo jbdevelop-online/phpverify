@@ -66,19 +66,8 @@ final class LegacyCodeTest extends TestCase
     /** @return iterable<string, array{string, string, string}> */
     public static function reasons(): iterable
     {
-        yield 'function without a return type' => ['includes/functions.inc.php', 'untyped_length', 'Unsupported signature: the return value has no native type, and PHP does not enforce PHPDoc.'];
-        yield 'method without a return type' => ['lib/Order_Line.inc', 'Order_Line::total', 'Unsupported signature: the return value has no native type, and PHP does not enforce PHPDoc.'];
-    }
-
-    public function testParameterWithoutATypeIsNamed(): void
-    {
-        $file = tempnam(sys_get_temp_dir(), 'phpverify');
-        file_put_contents($file, "<?php /** @param int \$count */ #[\\PHPVerify\\Ensures('\$result >= 0')] function f(int \$a, \$count): int { return 0; }");
-        try {
-            self::assertSame('Unsupported signature: parameter $count has no native type, and PHP does not enforce PHPDoc.', $this->verify([$file])['results'][0]['message']);
-        } finally {
-            unlink($file);
-        }
+        yield 'parameter without a type used as a string' => ['includes/functions.inc.php', 'untyped_length', 'Expected String, got mixed: no test before this excludes the other types.'];
+        yield 'method without a return type' => ['lib/Order_Line.inc', 'Order_Line::total', 'Unsupported access to Order_Line::$quantity: magic method __get is not supported, as in its parent Order_Entity.'];
     }
 
     /**

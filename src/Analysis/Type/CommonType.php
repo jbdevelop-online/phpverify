@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Type;
 
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Exception\UnsupportedException;
 
 /**
  * Finds one type for values that may take each other's place, as branches of an expression or elements of an array.
@@ -43,9 +44,17 @@ final class CommonType
                 $candidates[] = $type->inner;
             }
             $candidates[] = $type;
-            if (!$type instanceof NullType && !$type instanceof NullableType) {
-                $candidates[] = new NullableType($type);
+            if ($type instanceof ArrayType) {
+                $candidates[] = $type->withoutFields();
             }
+            if (!$type instanceof NullType && !$type instanceof NullableType && !$type instanceof UnionType) {
+                $candidates[] = new NullableType($type instanceof ArrayType ? $type->withoutFields() : $type);
+            }
+        }
+        try {
+            $candidates[] = UnionType::of(array_map(static fn (ExpressionData $value): TypeInterface => $value->sort, $values));
+        } catch (UnsupportedException) {
+            return $candidates;
         }
 
         return $candidates;

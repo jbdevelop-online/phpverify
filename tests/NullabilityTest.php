@@ -118,10 +118,10 @@ final class NullabilityTest extends ProjectTestCase
         yield 'arithmetic on a nullable value is unknown' => [self::fn('?int $x', 'int', 'return $x + 1;', 'true'), $unknown, 'Expected Int, got ?Int: no test before this excludes null.'];
         yield 'returning null from an int function is unknown' => [self::fn('int $x', 'int', 'return null;', 'true'), $unknown, 'Expected Int, got null.'];
         yield 'returning a nullable value from an int function is unknown' => [self::fn('?int $x', 'int', 'return $x;', 'true'), $unknown, 'Expected Int, got ?Int: no test before this excludes null.'];
-        yield 'comparing incompatible types is unknown' => [self::fn('int $x', 'bool', 'return $x === true;', 'true'), $unknown, 'Expected Int, got Bool.'];
+        yield 'values of different types are never identical' => [self::fn('int $x', 'bool', 'return $x === true;', '!$result'), $verified];
         yield 'an int is never identical to null' => [self::fn('int $x', 'bool', 'return $x === null;', '$result === false'), $verified];
         yield 'an int identical to null is disproved' => [self::fn('int $x', 'bool', 'return $x === null;', '$result'), VerificationStatus::Disproved];
-        yield 'union with other types is unknown' => [self::fn('int|bool $x', 'int', 'return 1;', 'true'), $unknown, 'Only int, bool, string, array, enum and final class types, optionally nullable, are supported.'];
+        yield 'union with an unsupported type is unknown' => [self::fn('int|iterable $x', 'int', 'return 1;', 'true'), $unknown, 'Unsupported type iterable.'];
         yield 'nullable variable in a loop keeps its type' => [self::fn('?int $x', '?int', <<<'PHP'
             $i = 0; $y = $x;
             /** @invariant $i >= 0 && $i <= 3 && $y === $x @variant 3 - $i */

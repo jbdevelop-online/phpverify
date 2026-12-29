@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Compiler;
 
-use PhpParser\Node;
-use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
 use PHPVerify\Analysis\Compiler\Rule\ArithmeticRule;
 use PHPVerify\Analysis\Compiler\Rule\ArrayLiteralRule;
@@ -13,12 +11,14 @@ use PHPVerify\Analysis\Compiler\Rule\BooleanConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanNotRule;
 use PHPVerify\Analysis\Compiler\Rule\BuiltinFunctionRule;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
+use PHPVerify\Analysis\Compiler\Rule\CastRule;
+use PHPVerify\Analysis\Compiler\Rule\ClassConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\CoalesceRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
 use PHPVerify\Analysis\Compiler\Rule\ConcatRule;
 use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
-use PHPVerify\Analysis\Compiler\Rule\ClassConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\EnumStaticCallRule;
+use PHPVerify\Analysis\Compiler\Rule\FloatLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IssetRule;
@@ -26,8 +26,10 @@ use PHPVerify\Analysis\Compiler\Rule\LooseEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\MatchRule;
 use PHPVerify\Analysis\Compiler\Rule\NullConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\OffsetReadRule;
+use PHPVerify\Analysis\Compiler\Rule\PhpConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
+use PHPVerify\Analysis\Compiler\Rule\SpaceshipRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\StringLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\SwitchDispatchRule;
@@ -50,9 +52,11 @@ use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
-use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\NarrowableInterface;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Contract\FunctionNameResolver;
+use PhpParser\Node;
+use PhpParser\Node\Expr;
 
 /**
  * Compiles PHP expressions by dispatching each node to the first rule that supports it.
@@ -129,9 +133,7 @@ class ExpressionCompiler
     {
         $expression = $variables[self::evaluatedName($node)] ?? $this->ruleFor($node)->compile($node, $variables, $this);
         $this->evaluation->record($node, $expression);
-        $narrows = $expression->sort instanceof NullableType && !$expression->present && $this->evaluation->excludes($expression->sort->nullness($expression->term));
-
-        return $this->bounded($narrows ? $expression->present() : $expression);
+        return $this->bounded($expression->sort instanceof NarrowableInterface ? $expression->sort->narrow($expression, $this->evaluation->facts()) : $expression);
     }
 
     /**
@@ -437,10 +439,12 @@ class ExpressionCompiler
     {
         return [
             new IntegerLiteralRule(),
+            new FloatLiteralRule(),
             new StringLiteralRule(),
             new ArrayLiteralRule(),
             new BooleanConstantRule(),
             new NullConstantRule(),
+            new PhpConstantRule(),
             new ClassConstantRule(),
             new IssetRule($this->variables),
             new EmptyRule($this->variables),
@@ -456,12 +460,14 @@ class ExpressionCompiler
             new LooseEqualityRule(),
             new ArithmeticRule(),
             new ConcatRule(),
+            new CastRule(),
             new IntegerDivisionRule(),
             new BuiltinFunctionRule($this->functions, $this->builtins),
             new EnumStaticCallRule($this->names, $this->functions),
             new OffsetReadRule(),
             new PropertyFetchRule(),
             new ComparisonRule(),
+            new SpaceshipRule(),
             new UpdateValueRule(),
             new CallResultRule(),
         ];

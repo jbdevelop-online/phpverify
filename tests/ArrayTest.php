@@ -94,8 +94,8 @@ final class ArrayTest extends TestCase
         yield 'unset of an element of null' => [self::fn('int $x', 'int', '$b = null; unset($b[1]); return 1;', '$result === 1'), $verified];
         yield 'unset of a string offset is unknown' => [self::fn('string $s', 'string', 'unset($s[0]); return $s;', 'true'), $unknown, 'Unsupported unset of an offset of String.'];
         yield 'nested unset is unknown' => [self::fn('int $x', 'int', '$a = [[1]]; unset($a[0][0]); return 1;', 'true'), $unknown, 'Unsupported statement'];
-        yield 'mixed element types are unknown' => [self::fn('int $x', 'int', '$a = [1, "x"]; return 1;', 'true'), $unknown, 'Unsupported array literal: its values have no common type.'];
-        yield 'storing another element type is unknown' => [self::fn('int $x', 'int', '$a = [1]; $a[] = "x"; return 1;', 'true'), $unknown, 'Unsupported element of type String in array<Int>.'];
+        yield 'elements of different types keep theirs' => [self::fn('int $x', 'int', '$a = [$x, "x"]; return $a[0];', '$result === $x'), $verified];
+        yield 'storing an element of another type' => [self::fn('int $x', 'string', '$a = [1]; $a[1] = "x"; return $a[1];', '$result === "x"'), $verified];
         yield 'nullable elements' => [self::fn('int $x', 'bool', '$a = [1, null]; $a[] = 3; $a[] = null; return count($a) === 4 && !isset($a[1]);'), $verified];
         yield 'Boolean keys are unknown' => [self::fn('int $x', 'int', '$a = [true => 1]; return 1;', 'true'), $unknown, 'Unsupported array key of type Bool.'];
         yield 'array to string conversion is unknown' => [self::fn('int $x', 'string', 'return "" . [1];', 'true'), $unknown, 'Unsupported conversion of an array to a string.'];
@@ -112,9 +112,9 @@ final class ArrayTest extends TestCase
         yield 'count of a nullable array is unknown' => [self::doc('@param ?list<int> $a', '?array $a', 'int', 'return count($a);', 'true'), $unknown, 'Unsupported argument of type ?array<Int> to count().'];
         yield 'appending to an empty list need not give a list' => [self::doc("@param list<int> \$a\n * @return list<int>", 'array $a', 'array', '$a[] = $x; return $a;', '\array_is_list($result)', null, ', int $x'), $disproved];
         yield 'element values keep their domain' => [self::doc('@param list<int> $a', 'array $a', 'int', 'return $a[0] + 1;', 'true', '\count($a) > 0 && $a[0] < 100'), $verified];
-        yield 'array parameter without PHPDoc is unknown' => [self::fn('array $a', 'int', 'return 1;', 'true'), $unknown, 'An array type needs a PHPDoc element type'];
+        yield 'elements without PHPDoc may be anything' => [self::fn('array $a', 'int', 'return $a[0];', 'true', 'isset($a[0])'), $unknown, 'The value is of type mixed'];
         yield 'mismatched PHPDoc is unknown' => [self::doc('@param ?list<int> $a', 'array $a', 'int', 'return 1;', 'true'), $unknown, 'does not match the declared array type'];
-        yield 'unsupported PHPDoc type is unknown' => [self::doc('@param list<float> $a', 'array $a', 'int', 'return 1;', 'true'), $unknown, 'Unsupported PHPDoc type: list<float>.'];
+        yield 'unsupported PHPDoc says nothing about elements' => [self::doc('@param list<callable> $a', 'array $a', 'int', 'return count($a);', '$result === \count($a) && \array_is_list($a)'), VerificationStatus::Disproved];
         yield 'loop over a list parameter' => [self::doc('@param list<int> $a', 'array $a', 'int', <<<'PHP'
             $i = 0; $n = count($a);
             /** @invariant $i >= 0 && $i <= $n && \count($a) === $n && \array_is_list($a) @variant $n - $i */
@@ -240,7 +240,7 @@ final class ArrayTest extends TestCase
         yield 'the string "0" element is not non-empty' => [$stored('if (empty($a[0])) { return 1; } return 0;', '$result === 0', '$s === "0"'), $disproved];
         yield 'an int|string element converts to its string' => [$stored('return strlen("k" . $a[0]);', '$result === 3', '$s === "05"'), $verified];
         yield 'an int element converts to its decimal string' => [self::doc('@param list<int|string> $a', 'int $i', 'int', '/** @var list<int|string> $a */ $a = []; $a[] = $i; return strlen("k" . $a[0]);', '$result === 3', '$i === 10'), $verified];
-        yield 'a string literal list is not converted to int|string elements' => [self::doc('@return list<int|string>', '', 'array', '$a = ["5"]; return $a;', '$result[0] === "5"'), $unknown, 'Expected array<int|string>, got array<String>.'];
+        yield 'a string literal list is one of int|string elements' => [self::doc('@return list<int|string>', '', 'array', '$a = ["5"]; return $a;', '$result[0] === "5"'), $verified];
         yield 'foreach keys compare with int|string elements by identity' => [$list('int|string', '$r = 0; /** @invariant $r === 0 || (\\count($a) > 0 && $a[0] === 5) */ foreach (["5" => 1] as $k => $v) { if (count($a) > 0 && $k === $a[0]) { $r = 1; } } return $r;', '$result === 0 || (\count($a) > 0 && $a[0] === 5)'), $verified];
         yield 'foreach keys may be appended to an int|string list' => [self::doc('@return list<int|string>', '', 'array', '/** @var list<int|string> $keys */ $keys = []; /** @invariant \\PHPVerify\\nextKey($keys) === \\PHPVerify\\position() && \\count($keys) === \\PHPVerify\\position() && \\array_is_list($keys) */ foreach (["5" => 1, "a" => 2] as $k => $v) { $keys[] = $k; } return $keys;', '\count($result) === 2'), $verified];
         yield 'an int|string variable declared with @var' => [self::doc('@param list<int> $a', 'string $s', 'int', '/** @var int|string $v */ $v = $s; if ($v === "5") { return 1; } return 0;', '$result === 1', '$s === "5"'), $verified];
