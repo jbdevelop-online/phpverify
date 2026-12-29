@@ -150,9 +150,8 @@ class TypeMapper
         if ($type instanceof Node\Name && $this->classes !== null) {
             return $this->classes->objectType($type);
         }
-        $name = $type instanceof Node\Identifier ? $type->toLowerString() : null;
 
-        return $this->sorts()[$name] ?? throw new UnsupportedException('Only int, bool, string, array, enum and final class types, optionally nullable, are supported.');
+        return ($type instanceof Node\Identifier ? $this->sorts()[$type->toLowerString()] ?? null : null) ?? throw new UnsupportedException('Only int, bool, string, array, enum and final class types, optionally nullable, are supported.');
     }
 
     /**

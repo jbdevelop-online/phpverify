@@ -16,6 +16,7 @@ Findings of the first use in a real Laravel application. More code is supported,
 - Compound assignments, increments and `??=` of properties.
 - Results name the operation that may fail, its line and what may happen, the postcondition that is violated where there are several, and the values of the counterexample in PHP. The JSON report has the new fields `inputs` and `counterexampleKind`, which tells values that certainly fail from those that may never occur.
 - A declaration that violates its contract for an object its class can really build is disproved by the commands, with the calls that build it. It was unknown before. `SourceVerifier` alone still gives unknown; `ReachableViolationFinder` does the search.
+- Contracts in applications without namespaces, Composer or complete types are tested and described. See [Existing applications](README.md#existing-applications).
 - How to install Z3 locally, in Docker and in continuous integration.
 
 ### Changed
@@ -23,14 +24,20 @@ Findings of the first use in a real Laravel application. More code is supported,
 - `verify` can exit with 1 where it exited with 2, since declarations can now be disproved that were unknown. Migration: none where any status but 0 fails.
 - Generated tests have other inputs and long data sets span several lines, so `generate-tests --check` reports existing files as outdated. Migration: run `generate-tests` once and commit the result.
 - All places and methods for which objects are not assumed well-formed are named, not only the first. Messages of failed operations are longer. Migration: read `status`, `causeLine` and `inputs` of the JSON report instead of matching messages.
-- A call `$next($object)` of a by-value `\Closure` parameter that is only called, as in a middleware, no longer makes the classes of all objects untrusted, nor does an unresolved call whose first argument is cast to a scalar.
-- For extensions: `PropertyWriteScanner::firstWalk()`, `ArrayWrapperScanner::firstWrap()` and `VerificationScope::walkLocation()` are replaced by `findWalks()`, `findWraps()` and `walkLocations()`, which return all. `SolverEnvironment::solver()` returns a `Solver` that records failures. Migration: use the new methods; a subclass of `VerificationScope` or a scanner that overrides an old one must override the new one.
+- The repository has moved to `https://github.com/jbdevelop-online/phpverify`. The package keeps the name `jbumaniss/phpverify`. Migration: change the repository URL in `composer.json`; GitHub redirects the old one.
+- Objects are no longer assumed well-formed beside code that gives PHP a callback the source does not name, as `\array_map($callback, $objects)` and `\usort($objects, $compare)`, binds a closure that writes properties with `bind()`, `bindTo()` or `call()`, or gives a class it does not name an alias. Results that were verified can become unknown; the message names the places. Migration: name the callback, write it in place, declare a callback given one value as `\Closure`, or exclude the file. See [Objects](README.md#objects).
+- A call `$next($object)` of a by-value `\Closure` parameter that is only called, as in a middleware, no longer makes the classes of all objects untrusted. Neither do callbacks in local variables that only hold closures written in place or named callables, nor an unresolved call whose arguments are cast to numbers.
+- A parameter or result without a native type is reported as such instead of as an unsupported type.
+- For extensions: `EnumScope` is `NameScope` and `EnumCaseRule` is `ClassConstantRule`, since both also handle class constants. `ExpressionCompiler::enums()` and `ExecutionEngine::enums()` are `names()`, the argument `enums:` of `ExpressionCompiler` and `ContractCallResolver` is `names:`, and `EnumScope::named()` is `NameScope::enum()`. Migration: use the new names.
+- For extensions: `PropertyWriteScanner::firstWalk()`, `ArrayWrapperScanner::firstWrap()` and `VerificationScope::walkLocation()` are replaced by `findWalks()`, `findWraps()` and `foreignWrites()`, which return all; the latter also replaces `VerificationScope::walksObjects()`. `SolverEnvironment::solver()` returns a `Solver` that records failures. Migration: use the new methods; a subclass of `VerificationScope` or a scanner that overrides an old one must override the new one.
 - For extensions: `VerificationScope` takes the list of these locations third instead of a Boolean, and `ExplorationData::$abstractions` holds `AbstractionEnum` cases instead of texts. `LiteralReader::read()` takes the `ClassRegistry` instead of the enums. Migration: pass `ForeignWriteScanner::locate()`, call `description()` for the text and pass `VerificationScope::classes()`.
 
 ### Fixed
 
+- A method could be verified although analysed code changed the private state it relies on through a callback of a PHP function, such as `\array_map('array_' . 'walk', $objects, $callbacks)`, through a rebound closure or through an alias of `ArrayObject`.
+- A static method of a class with transitions could run a constructor again through a computed callback without being reported.
+- On PHP 8.5, a contract on a function without a return type printed a deprecation into the report, which made the JSON invalid.
 - A Z3 that answers the trivial query and fails on a later one is reported as a problem, with exit status 2, by `verify`, `generate-tests` and `generate-tests --check`. The last two could exit with 0 before.
-
 - An array callable with explicit keys, such as `[1 => $method, 0 => $class]`, counts as one whose method is computed. Such a method could be taken for a literal one before.
 
 ### Known limitations
@@ -38,6 +45,8 @@ Findings of the first use in a real Laravel application. More code is supported,
 - Whether an input exists for an outcome is not always decided: such outcomes are reported as unresolved. The state of an object must be one a constructor creates or few calls reach.
 - Loops and the results of calls are not divided into outcomes.
 - The value of an enum case cannot use constants.
+- Arrays that hold PHP references, which only code outside verified declarations can create, must not reach verified code. See [Arrays](README.md#arrays).
+- Reflection, unserialization, cloning and drivers that fetch rows into objects can still change private state unnoticed. See [Objects](README.md#objects).
 - An unresolved callable that is given an object, other than the closures described under [Objects](README.md#objects), still leaves every class untrusted.
 - The limitations of 0.12.0 still apply, except those about a Z3 that fails on real queries and about naming only the first place.
 
@@ -498,20 +507,20 @@ First experimental release. The verification engine is not yet independently val
 - A verified result covers only the specified contracts, typed inputs and supported model.
 - Public API and extension contracts may still change in 0.x minor releases; changes are documented here with migration notes.
 
-[Unreleased]: https://github.com/jbumaniss/phpverify/compare/v0.12.0...HEAD
-[0.12.0]: https://github.com/jbumaniss/phpverify/compare/v0.11.0...v0.12.0
-[0.11.0]: https://github.com/jbumaniss/phpverify/compare/v0.10.3...v0.11.0
-[0.10.3]: https://github.com/jbumaniss/phpverify/compare/v0.10.2...v0.10.3
-[0.10.2]: https://github.com/jbumaniss/phpverify/compare/v0.10.1...v0.10.2
-[0.10.1]: https://github.com/jbumaniss/phpverify/compare/v0.10.0...v0.10.1
-[0.10.0]: https://github.com/jbumaniss/phpverify/compare/v0.9.0...v0.10.0
-[0.9.0]: https://github.com/jbumaniss/phpverify/compare/v0.8.0...v0.9.0
-[0.8.0]: https://github.com/jbumaniss/phpverify/compare/v0.7.0...v0.8.0
-[0.7.0]: https://github.com/jbumaniss/phpverify/compare/v0.6.1...v0.7.0
-[0.6.1]: https://github.com/jbumaniss/phpverify/compare/v0.6.0...v0.6.1
-[0.6.0]: https://github.com/jbumaniss/phpverify/compare/v0.5.0...v0.6.0
-[0.5.0]: https://github.com/jbumaniss/phpverify/compare/v0.4.0...v0.5.0
-[0.4.0]: https://github.com/jbumaniss/phpverify/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/jbumaniss/phpverify/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/jbumaniss/phpverify/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/jbumaniss/phpverify/releases/tag/v0.1.0
+[Unreleased]: https://github.com/jbdevelop-online/phpverify/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.11.0...v0.12.0
+[0.11.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.10.3...v0.11.0
+[0.10.3]: https://github.com/jbdevelop-online/phpverify/compare/v0.10.2...v0.10.3
+[0.10.2]: https://github.com/jbdevelop-online/phpverify/compare/v0.10.1...v0.10.2
+[0.10.1]: https://github.com/jbdevelop-online/phpverify/compare/v0.10.0...v0.10.1
+[0.10.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.9.0...v0.10.0
+[0.9.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.8.0...v0.9.0
+[0.8.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.6.1...v0.7.0
+[0.6.1]: https://github.com/jbdevelop-online/phpverify/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.5.0...v0.6.0
+[0.5.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.4.0...v0.5.0
+[0.4.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/jbdevelop-online/phpverify/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/jbdevelop-online/phpverify/releases/tag/v0.1.0
