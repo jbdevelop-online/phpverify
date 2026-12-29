@@ -494,8 +494,8 @@ class ExpressionCompiler
             throw new UnsupportedException('Symbolic expression node limit exceeded.');
         }
 
-        if ($node instanceof Expr && $this->isUnsupportedEffect($node)) {
-            throw new UnsupportedException('Unsupported side-effecting expression: ' . $node->getType());
+        if ($node instanceof Expr) {
+            $this->assertEffectSupported($node);
         }
 
         if ($node instanceof Expr\Variable && is_string($node->name)) {
@@ -572,6 +572,33 @@ class ExpressionCompiler
     public function ruleFor(Expr $node): ExpressionRuleInterface
     {
         return $this->findRule($node) ?? throw new UnsupportedException('Unsupported expression: ' . $node->getType());
+    }
+
+    /**
+     * Requires an expression of this kind to be supported, which says nothing about its operands and types.
+     *
+     * @param Expr $node PHP expression node.
+     * @throws UnsupportedException When neither a rule nor the side-effect evaluator handles it.
+     */
+    public function assertSupported(Expr $node): void
+    {
+        $this->assertEffectSupported($node);
+        if (!UpdateValueRule::isUpdate($node) && !$node instanceof Expr\Throw_ && !CallResultRule::isCall($node)) {
+            $this->ruleFor($node);
+        }
+    }
+
+    /**
+     * Requires an expression to have no effect that would be discarded.
+     *
+     * @param Expr $node PHP expression node.
+     * @throws UnsupportedException When it has one.
+     */
+    private function assertEffectSupported(Expr $node): void
+    {
+        if ($this->isUnsupportedEffect($node)) {
+            throw new UnsupportedException('Unsupported side-effecting expression: ' . $node->getType());
+        }
     }
 
     /**

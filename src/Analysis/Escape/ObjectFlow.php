@@ -113,11 +113,12 @@ final class ObjectFlow
     private function escapeFrom(CodeUnitData $unit): ?Node
     {
         $finder = new NodeFinder();
+        $nodes = $unit->nodes();
         $this->isFunction = $unit->isFunction;
-        $this->hasNested = $finder->findFirst($unit->nodes, static fn (Node $node): bool => $node instanceof Stmt\ClassLike) !== null;
+        $this->hasNested = $finder->findFirst($nodes, static fn (Node $node): bool => $node instanceof Stmt\ClassLike) !== null;
         $this->variables = $this->shared = [];
         $writes = [];
-        foreach ($finder->findInstanceOf($unit->nodes, Node::class) as $node) {
+        foreach ($finder->findInstanceOf($nodes, Node::class) as $node) {
             $this->share($node);
             match (true) {
                 $node instanceof Node\Param && $node->var instanceof Expr\Variable => $this->declare($node->var, $this->family->isNamedBy($node->type, $unit->class) || $this->namesNested($node->type)),
@@ -133,12 +134,12 @@ final class ObjectFlow
                 $this->declare($variable, $this->mayHold($value, $unit->class));
             }
         } while (count($this->variables) > $known);
-        $hidden = $this->variables === [] && !($unit->isFunction && $this->family->runs($unit->class)) ? null : $finder->findFirst($unit->nodes, static fn (Node $node): bool => ($node instanceof Expr\Variable && !is_string($node->name)) || $node instanceof Expr\Include_ || $node instanceof Expr\Eval_
+        $hidden = $this->variables === [] && !($unit->isFunction && $this->family->runs($unit->class)) ? null : $finder->findFirst($nodes, static fn (Node $node): bool => ($node instanceof Expr\Variable && !is_string($node->name)) || $node instanceof Expr\Include_ || $node instanceof Expr\Eval_
             || ($node instanceof Expr\FuncCall && $node->name instanceof Node\Name && in_array(strtolower($node->name->getLast()), self::READING_VARIABLES, true)));
         if ($hidden !== null) {
             return $hidden;
         }
-        foreach ($unit->nodes as $node) {
+        foreach ($nodes as $node) {
             $escape = $this->visit($node, [], $unit->class);
             if ($escape !== null) {
                 return $escape;

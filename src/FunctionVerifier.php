@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace PHPVerify;
 
 use PhpParser\Error;
-use PhpParser\Node;
 use PhpParser\Node\Stmt;
+use PhpParser\Node;
+use PhpParser\Node\Expr;
+use PhpParser\Node\Name;
 use PhpParser\NodeFinder;
 use PhpParser\Parser;
 use PHPVerify\Analysis\Compiler\ContractExpressionCompiler;
@@ -30,14 +32,15 @@ use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\Analysis\Heap\ReflectionScanner;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\SourceTreeInterface;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\Data\ContractsData;
-use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\Data\LexicalScopeData;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\Contract\LoopContractReader;
@@ -64,6 +67,7 @@ use PHPVerify\Verification\ExceptionalContract;
 use PHPVerify\Verification\ExitObligations;
 use PHPVerify\Verification\ForeignWrites;
 use PHPVerify\Verification\InvariantChecker;
+use PHPVerify\Verification\LoadedTree;
 use PHPVerify\Verification\ObligationChecker;
 use PHPVerify\Verification\ResultWriter;
 use PHPVerify\Verification\ScopeClassTrust;
@@ -245,7 +249,7 @@ readonly class FunctionVerifier
     private function permitsNoChange(Stmt\ClassMethod $method, VerificationScope $scope): bool
     {
         try {
-            $class = $scope->classes()->model($scope->declarations()->classOf($method) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.'));
+            $class = $scope->classes()->model($scope->declarations()->declaringClass($method));
 
             if (!$this->unchanged->offsetExists($class)) {
                 $this->unchanged->offsetSet($class, $this->establishesNoChange($class, $method, $scope));
@@ -284,13 +288,14 @@ readonly class FunctionVerifier
      *
      * @param list<Node> $nodes Name-resolved top-level nodes of the analysed source, of one file or several.
      * @param ProjectEvidenceData|null $outside What is known about other code; null knows nothing.
+     * @param list<SourceTreeInterface>|null $source The whole source where $nodes are only the part contracts may depend on; null when they are all.
      * @return VerificationScope Scope without results, resolving calls with the engine's function call policy.
      */
-    public function scope(array $nodes, ?ProjectEvidenceData $outside = null): VerificationScope
+    public function scope(array $nodes, ?ProjectEvidenceData $outside = null, ?array $source = null): VerificationScope
     {
         $classes = $this->classes($nodes, $outside ?? ProjectEvidenceData::none());
 
-        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions(), $classes->hierarchy()), $classes, new ForeignWrites($nodes));
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions(), $classes->hierarchy()), $classes, new ForeignWrites($source ?? [new LoadedTree($nodes)]));
     }
 
     /**
@@ -327,7 +332,50 @@ readonly class FunctionVerifier
         try {
             return $this->verifySupported($function, $scope);
         } catch (UnsupportedException | Error $exception) {
-            return ResultWriter::result($function, VerificationStatus::Unknown, $exception->getMessage(), $exception instanceof UnsupportedException ? $exception->sourceLine() : null);
+            $result = ResultWriter::result($function, VerificationStatus::Unknown, $exception->getMessage(), $exception instanceof UnsupportedException ? $exception->sourceLine() : null);
+
+            return $result->besides($this->obstacles($function, $scope, $result));
+        }
+    }
+
+    /**
+     * Lists the unsupported constructs of a function that its result does not name.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param VerificationScope|null $scope Source declarations, or null.
+     * @param VerificationResult $result Result naming the construct at which the analysis stopped.
+     * @return array<int, list<string>> Distinct messages by line.
+     */
+    private function obstacles(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope, VerificationResult $result): array
+    {
+        $found = [];
+        foreach ($this->engine->obstacles($function->stmts ?? [], fn (Expr $call) => $this->assertCallable($call, $function, $scope)) as $obstacle) {
+            $line = (int) $obstacle->sourceLine();
+            $isNamed = str_starts_with($result->message, $obstacle->getMessage()) && in_array($result->causeLine, [null, $line], true);
+            if (!$isNamed && !in_array($obstacle->getMessage(), $found[$line] ?? [], true)) {
+                $found[$line][] = $obstacle->getMessage();
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * Requires a call by name to have a contract or a model.
+     *
+     * @param Expr $call Call of any kind; only functions called by their name are judged.
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function containing it.
+     * @param VerificationScope|null $scope Source declarations, or null.
+     * @throws UnsupportedException When neither is known.
+     */
+    private function assertCallable(Expr $call, Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope): void
+    {
+        if (!$call instanceof Expr\FuncCall || !$call->name instanceof Name || $this->engine->builtins()->find($call->name->toString()) !== null) {
+            return;
+        }
+        $callee = $scope?->declarations()->resolve($call, $function);
+        if ($callee === null || !$this->contracts->hasContract($callee)) {
+            throw new UnsupportedException("Unsupported call to {$call->name->toString()}()");
         }
     }
 
@@ -515,7 +563,7 @@ readonly class FunctionVerifier
             $scope?->classes()->assertTransitionsChecked($function);
         }
         if ($entry === null && $contracts->modifies !== []) {
-            throw new UnsupportedException('Unsupported modification target: object state is not available.');
+            throw new UnsupportedException('Unsupported modification target: the analysed source declares no class whose objects could change.');
         }
         if ($entry !== null) {
             $this->heaps->restrict($this->frameResolver()->resolve($contracts->modifies, $signature->parameters, $entry->next));
@@ -641,7 +689,7 @@ readonly class FunctionVerifier
             return $signature;
         }
 
-        $key = $scope?->declarations()->classOf($function) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.');
+        $key = $scope?->declarations()->declaringClass($function) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.');
         $type = $scope->classes()->enums()->find($key) ?? $scope->classes()->receiverType($scope->classes()->model($key)->key);
         $symbol = $this->signatures->naming()->receiverSymbol();
 

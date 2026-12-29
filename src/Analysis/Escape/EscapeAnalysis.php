@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Escape;
 
-use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PhpParser\Node;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\SourceTreeInterface;
 
 /**
  * Finds the classes whose objects can be in values of the source whose type does not tell so.
@@ -27,11 +28,11 @@ final class EscapeAnalysis
     private Node|false|null $revealing = null;
 
     /**
-     * @param list<Node> $nodes Name-resolved nodes of the whole source.
+     * @param list<SourceTreeInterface> $source The whole source.
      */
-    public function __construct(private readonly array $nodes)
+    public function __construct(array $source)
     {
-        $this->source = new SourceCode($nodes);
+        $this->source = new SourceCode($source);
     }
 
     /**
@@ -104,12 +105,18 @@ final class EscapeAnalysis
                 return $this->source->strings()[$name];
             }
         }
-        $isUsed = array_filter($this->source->units(), static fn (Data\CodeUnitData $unit): bool => array_intersect_key($unit->members, array_fill_keys(self::REVEALING, true)) !== []) !== [];
-
-        return !$isUsed ? null : (new NodeFinder())->findFirst($this->nodes, static fn (Node $node): bool => match (true) {
+        $reveals = static fn (Node $node): bool => match (true) {
             $node instanceof Expr\FuncCall && $node->name instanceof Node\Name => in_array(strtolower($node->name->getLast()), self::REVEALING, true),
             $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall => $node->name instanceof Node\Identifier && in_array($node->name->toLowerString(), self::REVEALING, true),
             default => false,
-        });
+        };
+        foreach ($this->source->units() as $unit) {
+            $found = array_intersect_key($unit->members, array_fill_keys(self::REVEALING, true)) === [] ? null : (new NodeFinder())->findFirst($unit->nodes(), $reveals);
+            if ($found !== null) {
+                return $found;
+            }
+        }
+
+        return null;
     }
 }

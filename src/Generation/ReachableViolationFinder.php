@@ -124,6 +124,9 @@ final readonly class ReachableViolationFinder
             $violations = $undefined === SmtBuilder::false() || $this->solver->check($exploration->symbols, $undefined)->status === SolverStatus::Unsatisfiable
                 ? $exploration->contractViolations()
                 : [];
+            if (!$this->isPossible($exploration, $violations)) {
+                return $result;
+            }
             $material = $this->objects->build(
                 array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
                 $this->literals->read($declaration->function, $project->scope->classes()),
@@ -147,6 +150,23 @@ final readonly class ReachableViolationFinder
         }
 
         return $found ?? $result;
+    }
+
+    /**
+     * Tells whether a violation is possible for well-formed objects, without which building objects is in vain.
+     *
+     * The verifier may have reported one that only an object it does not assume well-formed can lead to.
+     *
+     * @param ExplorationData $exploration Explored declaration, whose supplied objects are well-formed.
+     * @param array<string, string> $violations Boolean SMT condition of each violation to search.
+     * @return bool False when no such object leads to one.
+     */
+    private function isPossible(ExplorationData $exploration, array $violations): bool
+    {
+        $condition = SmtBuilder::or(...array_values($violations), ...$exploration->obligations->conditions(ObligationEnum::IntegerSafety));
+
+        return $condition !== SmtBuilder::false()
+            && $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition))->status !== SolverStatus::Unsatisfiable;
     }
 
     /**

@@ -12,6 +12,9 @@ use RuntimeException;
  */
 readonly class Z3Solver implements Solver
 {
+    /** Script asking which Z3 this is. */
+    private const string VERSION = "(get-info :name)\n(get-info :version)\n";
+
     /** Exit code of a child process that could not execute the command. */
     private const int NOT_STARTED = 127;
 
@@ -24,11 +27,13 @@ readonly class Z3Solver implements Solver
     /**
      * @param string $binary Z3 executable name or path.
      * @param int $timeoutSeconds Per-query timeout within the bounds of minimumTimeout() and maximumTimeout().
+     * @param AnswerStore $answers Keeps decided answers between runs once a directory is opened.
      * @throws \InvalidArgumentException When the timeout is out of bounds.
      */
     public function __construct(
         private string $binary = 'z3',
         private int $timeoutSeconds = 10,
+        private AnswerStore $answers = new AnswerStore(),
     ) {
         if ($timeoutSeconds < $this->minimumTimeout() || $timeoutSeconds > $this->maximumTimeout()) {
             throw new \InvalidArgumentException(
@@ -155,15 +160,22 @@ readonly class Z3Solver implements Solver
     {
         $written = array_filter($variables, static fn (string $sort): bool => !str_starts_with($sort, '(Array '));
         $query = $written === [] ? '' : '(get-value (' . implode(' ', array_keys($written)) . "))\n";
-        $output = $this->run($script . $query);
+        $question = $this->answers->isOpen() ? $this->answers->identify(implode(' ', $this->command()), fn (): string => $this->run(self::VERSION)) . "\n{$script}{$query}" : null;
+        $known = $question === null ? null : $this->answers->find($question);
+        $output = $known ?? $this->run($script . $query);
         [$answer, $rest] = [...explode("\n", $output, 2), ''];
         $answered = $rest === '' || preg_match(self::WITHOUT_MODEL, $output) === 1;
 
-        return match (true) {
+        $result = match (true) {
             $query !== '' && $answer === SolverStatus::Satisfiable->value => $this->counterexample($rest),
             $answered && in_array($answer, [SolverStatus::Satisfiable->value, SolverStatus::Unsatisfiable->value], true) => new SolverResult(SolverStatus::from($answer)),
             default => new SolverResult(SolverStatus::Unknown, diagnostic: $answered ? $answer : $output, failed: !$answered || !in_array($answer, self::UNDECIDED, true)),
         };
+        if ($question !== null && $known === null && !$result->failed && $result->status !== SolverStatus::Unknown && $result->diagnostic === null) {
+            $this->answers->keep($question, $output);
+        }
+
+        return $result;
     }
 
     /**

@@ -4,15 +4,16 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Escape;
 
-use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use PhpParser\Node;
 use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Data\InvocationData;
 use PHPVerify\Analysis\Escape\Data\CodeUnitData;
 use PHPVerify\Analysis\Escape\Data\MemberData;
 use PHPVerify\Analysis\Heap\CallableEnum;
 use PHPVerify\Analysis\Heap\InvocationReader;
+use PHPVerify\Analysis\SourceTreeInterface;
 
 /**
  * An analysed source, indexed once by what its code uses and declares.
@@ -40,12 +41,16 @@ final class SourceCode
     private bool $callsComputed = false;
 
     /**
-     * @param list<Node> $nodes Name-resolved nodes of the whole source.
+     * @param list<SourceTreeInterface> $source The whole source.
      * @param InvocationReader $invocations Reader of calls through callables.
      */
-    public function __construct(array $nodes, private readonly InvocationReader $invocations = new InvocationReader())
+    public function __construct(array $source, private readonly InvocationReader $invocations = new InvocationReader())
     {
-        $this->read($nodes, '');
+        foreach ($source as $tree) {
+            foreach (self::divided($tree->nodes()) as $position => $unit) {
+                $this->addUnit($tree, $position, ...$unit);
+            }
+        }
     }
 
     /** @return list<CodeUnitData> All code. */
@@ -54,7 +59,7 @@ final class SourceCode
         return $this->units;
     }
 
-    /** @return array<string, list<Stmt\ClassLike>> Named class-likes by lower-case name; several when a name is declared repeatedly. */
+    /** @return array<string, list<Stmt\ClassLike>> Named class-likes by lower-case name, with none of their members but the traits they use; several when a name is declared repeatedly. */
     public function classes(): array
     {
         return $this->classes;
@@ -91,60 +96,50 @@ final class SourceCode
     }
 
     /**
-     * Reads code outside functions and what it declares.
+     * Divides a file into units, always in the same way.
      *
-     * @param list<Node> $nodes Nodes of one file or of several.
+     * @param list<Node> $nodes Nodes of the file or of a namespace in it.
      * @param string $namespace Namespace they are in.
+     * @return list<array{list<Node>, string, bool, string, Stmt\ClassLike|null}> For each its nodes, the lower-case name of the class-like it is a member of or an empty string, whether it is a function, its namespace, and the class-like that it is the first unit of.
      */
-    private function read(array $nodes, string $namespace): void
+    private static function divided(array $nodes, string $namespace = ''): array
     {
-        $outside = [];
+        $units = $outside = [];
         foreach ($nodes as $node) {
             if ($node instanceof Stmt\Namespace_) {
-                $this->read(array_values($node->stmts), $node->name?->toLowerString() ?? '');
-            } elseif ($node instanceof Stmt\ClassLike || $node instanceof Stmt\Function_) {
-                $this->declare($node, $namespace);
+                array_push($units, ...self::divided(array_values($node->stmts), $node->name?->toLowerString() ?? ''));
+            } elseif ($node instanceof Stmt\Function_) {
+                $units[] = [[$node], '', true, $namespace, null];
+            } elseif ($node instanceof Stmt\ClassLike) {
+                $others = array_values(array_filter($node->stmts, static fn (Stmt $member): bool => !$member instanceof Stmt\ClassMethod));
+                $units[] = [[...$others, ...$node->attrGroups], self::key($node), false, $namespace, $node];
+                foreach ($node->getMethods() as $method) {
+                    $units[] = [[$method], self::key($node), true, $namespace, null];
+                }
             } else {
                 $outside[] = $node;
             }
         }
-        if ($outside !== []) {
-            $this->addUnit($outside, '', false, $namespace);
-        }
-    }
 
-    /**
-     * Reads a declaration outside functions.
-     *
-     * @param Stmt\ClassLike|Stmt\Function_ $declaration Declaration.
-     * @param string $namespace Namespace it is in.
-     */
-    private function declare(Stmt\ClassLike|Stmt\Function_ $declaration, string $namespace): void
-    {
-        if ($declaration instanceof Stmt\Function_) {
-            $this->addUnit([$declaration], '', true, $namespace);
-
-            return;
-        }
-        $class = self::key($declaration);
-        $others = array_values(array_filter($declaration->stmts, static fn (Stmt $member): bool => !$member instanceof Stmt\ClassMethod));
-        $this->addUnit([...$others, ...$declaration->attrGroups], $class, false, $namespace);
-        foreach ($declaration->getMethods() as $method) {
-            $this->addUnit([$method], $class, true, $namespace);
-        }
-        $this->index($declaration);
+        return $outside === [] ? $units : [...$units, [$outside, '', false, $namespace, null]];
     }
 
     /**
      * Records a unit with the names and strings in it, and declarations nested in it.
      *
+     * @param SourceTreeInterface $tree File.
+     * @param int $position Position of the unit in it.
      * @param list<Node> $nodes Nodes.
      * @param string $class Lower-case name of the class-like it is a member of, or an empty string.
      * @param bool $isFunction Whether it is a function or method.
      * @param string $namespace Namespace it is in.
+     * @param Stmt\ClassLike|null $declaration Class-like that it is the first unit of.
      */
-    private function addUnit(array $nodes, string $class, bool $isFunction, string $namespace): void
+    private function addUnit(SourceTreeInterface $tree, int $position, array $nodes, string $class, bool $isFunction, string $namespace, ?Stmt\ClassLike $declaration): void
     {
+        if ($declaration !== null) {
+            $this->index($declaration);
+        }
         $finder = new NodeFinder();
         $contracts = array_filter($finder->findInstanceOf($nodes, Node\Attribute::class), static fn (Node\Attribute $attribute): bool => str_starts_with($attribute->name->toLowerString(), 'phpverify\\'));
         $ignored = array_fill_keys(array_map(spl_object_id(...), $finder->findInstanceOf($contracts, Node\Scalar\String_::class)), true);
@@ -168,7 +163,7 @@ final class SourceCode
                 $this->index($node);
             }
         }
-        $this->units[] = new CodeUnitData($nodes, $class, $isFunction, $names, $members);
+        $this->units[] = new CodeUnitData(static fn (): array => self::divided($tree->nodes())[$position][0], $class, $isFunction, $names, $members);
     }
 
     /**
@@ -202,7 +197,9 @@ final class SourceCode
         }
         $class = self::key($declaration);
         if ($declaration->name !== null) {
-            $this->classes[$class][] = $declaration;
+            $header = clone $declaration;
+            $header->stmts = $declaration->getTraitUses();
+            $this->classes[$class][] = $header;
         }
         foreach ($declaration->getProperties() as $property) {
             foreach ($property->props as $item) {

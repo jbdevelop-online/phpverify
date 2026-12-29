@@ -9,6 +9,8 @@ use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Runner\Data\ProblemData;
+use PHPVerify\Runner\Exception\ConfigurationException;
+use PHPVerify\Solver\AnswerStore;
 use PHPVerify\Solver\MemoizingSolver;
 use PHPVerify\Solver\RecordingSolver;
 use PHPVerify\Solver\Solver;
@@ -16,6 +18,7 @@ use PHPVerify\Solver\SolverFailureLog;
 use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\VerificationStatus;
+use RuntimeException;
 
 /**
  * The Z3 executable of the environment, named by `PHPVERIFY_Z3` or found as `z3` on the PATH.
@@ -26,9 +29,12 @@ final readonly class SolverEnvironment
 
     private SolverFailureLog $failures;
 
+    private AnswerStore $answers;
+
     public function __construct()
     {
         $this->failures = new SolverFailureLog();
+        $this->answers = new AnswerStore();
         $this->binary = getenv('PHPVERIFY_Z3') ?: 'z3';
     }
 
@@ -40,15 +46,23 @@ final readonly class SolverEnvironment
      */
     public function solver(int $timeoutSeconds = 10): Solver
     {
-        return new MemoizingSolver(new RecordingSolver(new Z3Solver($this->binary, $timeoutSeconds), $this->failures));
+        return new MemoizingSolver(new RecordingSolver(new Z3Solver($this->binary, $timeoutSeconds, $this->answers), $this->failures));
     }
 
     /**
-     * Forgets the failures of an earlier run.
+     * Forgets the failures of an earlier run and chooses where this one keeps answers.
+     *
+     * @param string|null $cache Absolute path of the directory of answers, or null to keep none.
+     * @throws ConfigurationException When the directory cannot be used.
      */
-    public function begin(): void
+    public function begin(?string $cache = null): void
     {
         $this->failures->take();
+        try {
+            $this->answers->open($cache);
+        } catch (RuntimeException $exception) {
+            throw new ConfigurationException("{$exception->getMessage()} It is \"cache\" in the configuration file: {$cache}.");
+        }
     }
 
     /**

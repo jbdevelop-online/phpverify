@@ -5,25 +5,24 @@ declare(strict_types=1);
 namespace PHPVerify;
 
 use PhpParser\Error;
-use PhpParser\Node;
 use PhpParser\Node\FunctionLike;
 use PhpParser\Node\Stmt;
+use PhpParser\Node;
 use PhpParser\NodeFinder;
-use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
-use PHPVerify\Contract\SelfTypeResolver;
 use PHPVerify\Project\Data\FileResultData;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Project\DeclarationIndex;
-use PHPVerify\Project\DeclarationText;
+use PHPVerify\Project\ProjectSource;
+use PHPVerify\Project\SourceFile;
+use PHPVerify\Project\SourceReader;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\Verification\VerificationScope;
@@ -33,7 +32,7 @@ use PHPVerify\Verification\VerificationScope;
  */
 readonly class SourceVerifier
 {
-    private Parser $parser;
+    private SourceReader $reader;
     private FunctionVerifier $functions;
 
     /**
@@ -43,8 +42,9 @@ readonly class SourceVerifier
      */
     public function __construct(Solver $solver, ?Parser $parser = null, ?FunctionVerifier $functions = null)
     {
-        $this->parser = $parser ?? $this->defaultParser();
-        $this->functions = $functions ?? new FunctionVerifier($this->parser, $solver);
+        $parser ??= $this->defaultParser();
+        $this->reader = new SourceReader($parser);
+        $this->functions = $functions ?? new FunctionVerifier($parser, $solver);
     }
 
     /**
@@ -54,12 +54,13 @@ readonly class SourceVerifier
      *
      * @param string $source PHP source code.
      * @return list<VerificationResult> One result per annotated declaration, in source order.
+     * @throws Error When the source is not valid PHP.
      */
     public function verify(string $source): array
     {
-        $nodes = (new DeclarationIndex([$this->parse($source)], ProjectEvidenceData::none()))->nodes();
+        $read = $this->read([new SourceFileData('', $source)]);
 
-        return (new VerifiedFileData('', $this->declarationsOf($nodes, $this->verifyNodes($nodes, ProjectEvidenceData::none()))))->results()->results;
+        return $read->files[0]->error === null ? $this->verifiedSource($read)->files[0]->results()->results : throw $read->files[0]->error;
     }
 
     /**
@@ -85,24 +86,36 @@ readonly class SourceVerifier
      */
     public function verifiedProject(iterable $files, ?ProjectEvidenceData $outside = null): VerifiedProjectData
     {
-        $parsed = $outcomes = $unparsed = [];
-        foreach ($files as $file) {
-            try {
-                $nodes = $this->parse($file->source);
-                array_map(static fn (Node $node) => $node->setAttribute(VerificationScope::PATH_ATTRIBUTE, $file->path), $nodes);
-                $parsed[] = $nodes;
-                $outcomes[] = [$file->path, array_key_last($parsed), null];
-            } catch (Error $error) {
-                $outcomes[] = [$file->path, null, $error->getMessage()];
-                $unparsed[$file->path] = new DeclarationText($file->source);
-            }
-        }
-        $index = new DeclarationIndex($parsed, $outside ?? ProjectEvidenceData::none(), $unparsed);
-        $scope = $this->verifyNodes($index->nodes(), $index->outside());
+        return $this->verifiedSource($this->read($files), $outside);
+    }
+
+    /**
+     * Reads files, so that their names are known before other code is searched for them.
+     *
+     * @param iterable<SourceFileData> $files Files of the project.
+     * @return ProjectSource Source for {@see verifiedSource()}.
+     */
+    public function read(iterable $files): ProjectSource
+    {
+        return ProjectSource::read($files, $this->reader);
+    }
+
+    /**
+     * Verifies a source like {@see verifiedProject()}.
+     *
+     * @param ProjectSource $source Files read by {@see read()}, which are changed by it and cannot be verified again.
+     * @param ProjectEvidenceData|null $outside What is known about the functions that code outside these files declares; null when nothing is.
+     * @return VerifiedProjectData Declarations and results per file, in the given order.
+     */
+    public function verifiedSource(ProjectSource $source, ?ProjectEvidenceData $outside = null): VerifiedProjectData
+    {
+        $index = new DeclarationIndex($source, $outside ?? ProjectEvidenceData::none());
+        $scope = $this->verifyNodes($index->nodes(), $index->outside(), $source->files);
+        $relevant = array_fill_keys(array_map(spl_object_id(...), $source->relevant), true);
 
         return new VerifiedProjectData(array_map(
-            fn (array $outcome): VerifiedFileData => new VerifiedFileData($outcome[0], $outcome[1] === null ? [] : $this->declarationsOf($parsed[$outcome[1]], $scope), $outcome[2]),
-            $outcomes,
+            fn (SourceFile $file): VerifiedFileData => new VerifiedFileData($file->file->path, isset($relevant[spl_object_id($file)]) ? $this->declarationsOf($file->nodes(), $scope) : [], $file->error?->getMessage()),
+            $source->files,
         ), $scope);
     }
 
@@ -160,11 +173,12 @@ readonly class SourceVerifier
      *
      * @param list<Node> $nodes Name-resolved top-level nodes.
      * @param ProjectEvidenceData $outside What is known about other code. Functions it only assumes to be undeclared are named in the results.
+     * @param list<SourceFile> $files All files of the source.
      * @return VerificationScope Scope holding the settled results.
      */
-    private function verifyNodes(array $nodes, ProjectEvidenceData $outside): VerificationScope
+    private function verifyNodes(array $nodes, ProjectEvidenceData $outside, array $files): VerificationScope
     {
-        $scope = $this->functions->scope($nodes, $outside);
+        $scope = $this->functions->scope($nodes, $outside, $files);
         $obligations = $this->calleesFirst($this->annotated($nodes, $scope), $scope);
         $pending = $obligations;
         while ($pending !== []) {
@@ -259,19 +273,6 @@ readonly class SourceVerifier
         array_map($visit, $annotated);
 
         return $order;
-    }
-
-    /**
-     * Parses the source and resolves names, `self` in classes included, except for functions whose declaration depends on other files.
-     *
-     * @param string $source PHP source code.
-     * @return list<Node> Name-resolved top-level nodes.
-     */
-    private function parse(string $source): array
-    {
-        $names = new NameResolver();
-
-        return array_values((new NodeTraverser($names, new SelfTypeResolver($names->getNameContext())))->traverse($this->parser->parse($source) ?? []));
     }
 
     /**

@@ -107,7 +107,7 @@ final class StandaloneApplicationTest extends TestCase
     /** @return iterable<string, array{list<string>, list<string>, string}> */
     public static function jsonMistakes(): iterable
     {
-        $verify = ['version', 'status', 'exitCode', 'summary', 'results', 'problems'];
+        $verify = ['version', 'status', 'exitCode', 'summary', 'results', 'problems', 'objectsCreatedAt', 'objectsChangedAt'];
         $option = 'Unknown option --chek; a path starting with a dash follows --.';
 
         yield 'verify' => [['verify', '--chek', '--format=json'], $verify, $option];

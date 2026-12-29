@@ -20,6 +20,7 @@ final readonly class VerificationResult
      * @param array<string, string> $inputs Inputs of the counterexample: PHP code of the value by expression, such as `$this->size`.
      * @param CounterexampleKind|null $kind Whether running the code certainly reaches the counterexample; null without one.
      * @param list<string> $assumedUndeclared Namespaced functions that the outcome assumes no code outside the analysed source declares, since an unqualified call would invoke them.
+     * @param array<int, list<string>> $obstacles Unsupported constructs besides the one the message names, by line, when the analysis stopped at one.
      */
     public function __construct(
         public string $name,
@@ -32,6 +33,7 @@ final readonly class VerificationResult
         public array $inputs = [],
         public ?CounterexampleKind $kind = null,
         public array $assumedUndeclared = [],
+        public array $obstacles = [],
     ) {}
 
     /**
@@ -44,7 +46,7 @@ final readonly class VerificationResult
      */
     public function withCounterexample(?string $model, array $inputs, CounterexampleKind $kind): self
     {
-        return new self($this->name, $this->line, $this->status, $this->message, $model, $this->class, $this->causeLine, $inputs, $kind, $this->assumedUndeclared);
+        return new self($this->name, $this->line, $this->status, $this->message, $model, $this->class, $this->causeLine, $inputs, $kind, $this->assumedUndeclared, $this->obstacles);
     }
 
     /**
@@ -55,7 +57,7 @@ final readonly class VerificationResult
      */
     public function inClass(?string $class): self
     {
-        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $class, $this->causeLine, $this->inputs, $this->kind, $this->assumedUndeclared);
+        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $class, $this->causeLine, $this->inputs, $this->kind, $this->assumedUndeclared, $this->obstacles);
     }
 
     /**
@@ -66,7 +68,18 @@ final readonly class VerificationResult
      */
     public function assuming(array $functions): self
     {
-        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $this->class, $this->causeLine, $this->inputs, $this->kind, $functions);
+        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $this->class, $this->causeLine, $this->inputs, $this->kind, $functions, $this->obstacles);
+    }
+
+    /**
+     * Returns the result naming the other constructs that are not supported.
+     *
+     * @param array<int, list<string>> $obstacles Constructs by line.
+     * @return self Same result with these constructs.
+     */
+    public function besides(array $obstacles): self
+    {
+        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $this->class, $this->causeLine, $this->inputs, $this->kind, $this->assumedUndeclared, $obstacles);
     }
 
     /**

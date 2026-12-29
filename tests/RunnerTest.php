@@ -7,6 +7,8 @@ namespace PHPVerify\Tests;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PHPVerify\Project\Data\SourceFileData;
+use PHPVerify\Project\ProjectSource;
+use PHPVerify\Project\SourceReader;
 use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\RunRequestData;
 use PHPVerify\Runner\ProjectEvidenceFinder;
@@ -215,14 +217,14 @@ final class RunnerTest extends TestCase
                     foreach ([' ', '/**/'] as $gap) {
                         $source = "{$start}{$first}{$second} function{$gap}Min() {}";
                         $this->files(['a.php' => $source]);
-                        self::assertArrayHasKey('app\min', $finder->find($selected, new ConfigurationData(['half.php']), $this->directory)->declared, "{$reading}: {$source}");
+                        self::assertArrayHasKey('app\min', $finder->find(ProjectSource::read($selected, new SourceReader()), new ConfigurationData(['half.php']), $this->directory)->declared, "{$reading}: {$source}");
                     }
                 }
             }
         }
         foreach ($fragments as $fragment) {
             $this->files(['a.php' => "<?php namespace App; {$fragment}" . str_repeat(' ', 1 << 20) . 'function min() {}']);
-            self::assertArrayHasKey('app\min', $finder->find($selected, new ConfigurationData(['half.php']), $this->directory)->declared, "too long: {$fragment}");
+            self::assertArrayHasKey('app\min', $finder->find(ProjectSource::read($selected, new SourceReader()), new ConfigurationData(['half.php']), $this->directory)->declared, "too long: {$fragment}");
         }
     }
 
@@ -497,12 +499,12 @@ final class RunnerTest extends TestCase
 
         self::assertSame('', $errors);
         self::assertSame(2, $exit);
-        self::assertSame(['version', 'status', 'exitCode', 'summary', 'results', 'problems'], array_keys($report));
+        self::assertSame(['version', 'status', 'exitCode', 'summary', 'results', 'problems', 'objectsCreatedAt', 'objectsChangedAt'], array_keys($report));
         self::assertSame([1, 'unknown', 2], [$report['version'], $report['status'], $report['exitCode']]);
         self::assertSame(['files' => 4, 'declarations' => 3, 'verified' => 1, 'disproved' => 1, 'unknown' => 1], $report['summary']);
         self::assertSame([
             'file' => 'src/Money.php', 'line' => 5, 'declaration' => 'Shop\Money::__construct', 'class' => 'Shop\Money', 'name' => '__construct',
-            'status' => 'verified', 'message' => 'All postconditions hold within the supported model.', 'causeLine' => null, 'counterexample' => null, 'counterexampleKind' => null, 'inputs' => [], 'assumedUndeclared' => [],
+            'status' => 'verified', 'message' => 'All postconditions hold within the supported model.', 'causeLine' => null, 'counterexample' => null, 'counterexampleKind' => null, 'inputs' => [], 'assumedUndeclared' => [], 'obstacles' => [],
         ], $report['results'][0]);
         self::assertSame([6, 'unknown', null], [$report['results'][1]['causeLine'], $report['results'][1]['status'], $report['results'][1]['class']]);
         self::assertNotNull($report['results'][2]['counterexample']);

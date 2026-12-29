@@ -46,7 +46,7 @@ use PHPVerify\Analysis\Type\VariableTypesInterface;
 class ExecutionEngine
 {
     /** @var list<StatementHandlerInterface> */
-    private readonly array $handlers;
+    private readonly StatementHandlers $handlers;
 
     private readonly SymbolicSizeBudget $size;
 
@@ -60,7 +60,7 @@ class ExecutionEngine
         ?array $handlers = null,
         private readonly VariableTypesInterface $variableTypes = new UndeclaredVariableTypes(),
     ) {
-        $this->handlers = $handlers ?? $this->defaultHandlers();
+        $this->handlers = new StatementHandlers($handlers ?? $this->defaultHandlers());
         $this->size = new SymbolicSizeBudget($this->limits());
     }
 
@@ -145,6 +145,18 @@ class ExecutionEngine
 
         return (new ControlFlowExecutor($this->compiler, $this->handlers, $this->limits(), $parameters, $returnSort, $calls, $loops, $heap, $throwables, $this->size))
             ->analyse($statements);
+    }
+
+    /**
+     * Finds every construct of a body that is not supported by its kind.
+     *
+     * @param list<Stmt> $statements Function body.
+     * @param \Closure(Expr): void $assertCallable Throws for a call that is not supported whatever the types are.
+     * @return list<UnsupportedException> One for each, with its line, in source order.
+     */
+    public function obstacles(array $statements, \Closure $assertCallable): array
+    {
+        return (new ObstacleScanner($this->handlers, $this->compiler))->scan($statements, $assertCallable);
     }
 
     /**

@@ -5,19 +5,15 @@ declare(strict_types=1);
 namespace PHPVerify\Runner;
 
 use PhpParser\Error;
-use PhpParser\Node;
-use PhpParser\Node\Stmt;
-use PhpParser\NodeFinder;
-use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitor\NameResolver;
-use PhpParser\Parser;
-use PhpParser\ParserFactory;
 use PHPVerify\Contract\ClassHierarchy;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\Project\Data\OpenNamesData;
-use PHPVerify\Project\Data\SourceFileData;
+use PHPVerify\Project\Data\ParsedSourceData;
 use PHPVerify\Project\DeclarationText;
+use PHPVerify\Project\ProjectSource;
+use PHPVerify\Project\SourceFile;
+use PHPVerify\Project\SourceReader;
 use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\ProblemData;
 
@@ -37,28 +33,23 @@ final readonly class ProjectEvidenceFinder
     /** First bytes of a file that can declare a namespace, which PHP allows only as the first statement. */
     private const string START = '~^(?:<\?(?!xml)|#!)~i';
 
-    private Parser $parser;
-
     /**
-     * @param Parser|null $parser Source parser; null uses the host PHP version.
+     * @param SourceReader $reader Parses files.
      */
-    public function __construct(?Parser $parser = null)
-    {
-        $this->parser = $parser ?? (new ParserFactory())->createForHostVersion();
-    }
+    public function __construct(private SourceReader $reader = new SourceReader()) {}
 
     /**
      * Searches the project around a selection.
      *
-     * @param list<SourceFileData> $files Selected files.
+     * @param ProjectSource $source Selected files.
      * @param ConfigurationData $configuration Configuration of the run.
      * @param string $workingDirectory Absolute directory that relative paths start from.
      * @return ProjectEvidenceData Functions that may be declared, classes that may be extended, and the first reason why others may be too.
      */
-    public function find(array $files, ConfigurationData $configuration, string $workingDirectory): ProjectEvidenceData
+    public function find(ProjectSource $source, ConfigurationData $configuration, string $workingDirectory): ProjectEvidenceData
     {
         $paths = new PathResolver($workingDirectory);
-        [$open, $settled] = $this->read($files);
+        $open = $source->openNames();
         if ($open->isEmpty()) {
             return new ProjectEvidenceData();
         }
@@ -68,12 +59,12 @@ final readonly class ProjectEvidenceFinder
             return new ProjectEvidenceData(gap: 'neither composer.json nor ' . ConfigurationLoader::DEFAULT_FILE . ' marks the project directory', accepted: $configuration->acceptsAssumptions);
         }
         [$roots, $gaps] = $this->roots($directory, $paths);
-        $selected = array_column(array_map(static fn (SourceFileData $file): array => [(string) realpath($paths->absolute($file->path)), $file->path], $files), 1, 0);
+        $selected = array_column(array_map(static fn (SourceFile $file): array => [(string) realpath($paths->absolute($file->file->path)), $file], $source->files), 1, 0);
         $declared = $extended = $visited = [];
         foreach ($roots as $root) {
             foreach ($this->files($root, $paths, $visited) as $candidate) {
-                $path = $candidate instanceof ProblemData ? null : $selected[(string) realpath($paths->absolute($candidate))] ?? null;
-                if ($path !== null && isset($settled[$path])) {
+                $file = $candidate instanceof ProblemData ? null : $selected[(string) realpath($paths->absolute($candidate))] ?? null;
+                if ($file?->isSettled === true) {
                     continue;
                 }
                 $found = $candidate instanceof ProblemData ? null : $this->search($paths->absolute($candidate), $open);
@@ -86,34 +77,11 @@ final readonly class ProjectEvidenceFinder
             }
         }
 
-        foreach (array_diff_key($selected, $visited) as $path) {
-            $gaps[] = "{$path} is outside the project directory";
+        foreach (array_diff_key($selected, $visited) as $file) {
+            $gaps[] = "{$file->file->path} is outside the project directory";
         }
 
         return new ProjectEvidenceData($declared, $gaps[0] ?? null, $configuration->acceptsAssumptions, $extended);
-    }
-
-    /**
-     * Reads the selected files.
-     *
-     * @param list<SourceFileData> $files Selected files.
-     * @return array{OpenNamesData, array<string, true>} Their names, and as keys the paths of the files that can be read in one way only, whose declarations the verification knows.
-     */
-    private function read(array $files): array
-    {
-        $settled = [];
-        $parse = function () use ($files, &$settled): iterable {
-            foreach ($files as $file) {
-                $nodes = $this->parsed($file->source);
-                if ($nodes !== null && !$this->isAmbiguous()) {
-                    $settled[$file->path] = true;
-                }
-                yield $nodes ?? [];
-            }
-        };
-        $open = OpenNamesData::of($parse());
-
-        return [$open, $settled];
     }
 
     /**
@@ -236,11 +204,11 @@ final readonly class ProjectEvidenceFinder
             return [[], []];
         }
 
-        $nodes = strlen($source) > self::LONGEST ? null : $this->parsed($source);
-        if ($nodes !== null && !$this->isAmbiguous()) {
+        $parsed = strlen($source) > self::LONGEST ? null : $this->parsed($source);
+        if ($parsed !== null && !$parsed->isAmbiguous) {
             return [
-                $shared === [] ? [] : array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($nodes))),
-                array_values(array_intersect($parents, ClassHierarchy::extendedIn($nodes) ?? $parents)),
+                $shared === [] ? [] : array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($parsed->nodes))),
+                array_values(array_intersect($parents, ClassHierarchy::extendedIn($parsed->nodes) ?? $parents)),
             ];
         }
 
@@ -273,33 +241,14 @@ final readonly class ProjectEvidenceFinder
      * Parses a source.
      *
      * @param string $source PHP source.
-     * @return list<Node>|null Name-resolved nodes, or null when the source is not valid.
+     * @return ParsedSourceData|null Syntax tree, or null when the source is not valid.
      */
-    private function parsed(string $source): ?array
+    private function parsed(string $source): ?ParsedSourceData
     {
         try {
-            return array_values((new NodeTraverser(new NameResolver()))->traverse($this->parser->parse($source) ?? []));
+            return $this->reader->read($source);
         } catch (Error) {
             return null;
         }
-    }
-
-    /**
-     * Tells whether the source parsed last has a short opening tag outside PHP code.
-     *
-     * Such a tag starts code or is text, depending on the setting `short_open_tag` of the application. The tokens show the
-     * first one under either setting of the host.
-     *
-     * @return bool True when the source can be read in two ways.
-     */
-    private function isAmbiguous(): bool
-    {
-        foreach ($this->parser->getTokens() as $token) {
-            if ($token->is(T_OPEN_TAG) && $token->text === '<?' || $token->is(T_INLINE_HTML) && str_contains($token->text, '<?')) {
-                return true;
-            }
-        }
-
-        return false;
     }
 }

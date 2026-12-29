@@ -43,6 +43,7 @@ final readonly class GenerationRunner
      * @param SourceFinder $sources Finds the source files.
      * @param TestClassRenderer $renderer Renders test classes.
      * @param TestFileStore $store Keeps test files.
+     * @param ResourceGuard $guard Reports a run that PHP stops.
      */
     public function __construct(
         ?SourceVerifier $verifier = null,
@@ -51,6 +52,7 @@ final readonly class GenerationRunner
         SourceFinder $sources = new SourceFinder(),
         private TestClassRenderer $renderer = new TestClassRenderer(),
         private TestFileStore $store = new TestFileStore(),
+        private ResourceGuard $guard = new ResourceGuard(),
     ) {
         $solver = $this->solver = new SolverEnvironment();
         $used = $verifier ?? new SourceVerifier($solver->solver());
@@ -68,10 +70,11 @@ final readonly class GenerationRunner
     public function run(GenerationRequestData $request, ReportOutputInterface $output): int
     {
         $format = ReportFormat::tryFrom($request->run->format);
+        $reporter = ($format ?? ReportFormat::Text)->generationReporter();
         $report = $format === null
             ? new GenerationReportData([], [], [ReportFormat::unknown($request->run->format)])
-            : $this->generate($request);
-        ($format ?? ReportFormat::Text)->generationReporter()->report($report, $output);
+            : $this->guard->during(fn (): GenerationReportData => $this->generate($request), static fn (ProblemData $problem) => $reporter->report(new GenerationReportData([], [], [$problem], $request->check), $output));
+        $reporter->report($report, $output);
 
         return $report->exitCode();
     }

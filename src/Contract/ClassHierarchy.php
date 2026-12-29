@@ -227,6 +227,17 @@ final class ClassHierarchy
     }
 
     /**
+     * Tells whether code may give a class another name.
+     *
+     * @param list<Node> $nodes Name-resolved nodes.
+     * @return bool True when it mentions class_alias().
+     */
+    public static function renamesIn(array $nodes): bool
+    {
+        return (new NodeFinder())->findFirst($nodes, static fn (Node $node): bool => self::isAlias($node) || ($node instanceof Node\Scalar\String_ && strtolower(ltrim($node->value, '\\')) === 'class_alias')) !== null;
+    }
+
+    /**
      * Tells whether a node is a call giving a class another name.
      *
      * @param Node $node Any node.

@@ -41,7 +41,7 @@ final readonly class ConstructorAnalysis
      */
     public function begin(Stmt\Function_|Stmt\ClassMethod $constructor, ?VerificationScope $scope, SignatureData $signature, ?HeapData $entry): ConstructionData
     {
-        $key = $constructor instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($constructor) : null;
+        $key = $constructor instanceof Stmt\ClassMethod ? $scope?->declarations()->declaringClass($constructor) : null;
         if ($scope === null || $key === null || $entry === null) {
             throw new UnsupportedException('Unsupported constructor: its class is not part of a verified source.');
         }

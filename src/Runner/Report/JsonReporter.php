@@ -35,6 +35,8 @@ final readonly class JsonReporter implements ReporterInterface
             ],
             'results' => array_merge(...array_map($this->results(...), $report->files)),
             'problems' => array_map(static fn (ProblemData $problem): array => ['file' => $problem->path, 'message' => $problem->message], $report->problems),
+            'objectsCreatedAt' => $report->creating,
+            'objectsChangedAt' => $report->changing,
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR) . "\n");
     }
 
@@ -59,6 +61,11 @@ final readonly class JsonReporter implements ReporterInterface
             'counterexampleKind' => $result->kind?->value,
             'inputs' => (object) $result->inputs,
             'assumedUndeclared' => $result->assumedUndeclared,
+            'obstacles' => array_merge(...array_map(
+                static fn (int $line, array $messages): array => array_map(static fn (string $message): array => ['line' => $line, 'message' => $message], $messages),
+                array_keys($result->obstacles),
+                $result->obstacles,
+            )),
         ], $file->results);
     }
 }

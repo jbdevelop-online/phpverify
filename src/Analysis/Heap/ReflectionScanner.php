@@ -36,17 +36,15 @@ final class ReflectionScanner
     public function __construct(private readonly InvocationReader $invocations = new InvocationReader()) {}
 
     /**
-     * Finds such code in a whole source.
+     * Finds such code.
      *
-     * @param list<Node> $nodes All name-resolved nodes of the analysed source.
+     * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
+     * @param bool $mentioned Whether the whole source may use reflection.
      * @return list<Node> Nodes in source order.
      */
-    public function findReflections(array $nodes): array
+    public function findReflections(array $nodes, bool $mentioned): array
     {
-        $finder = new NodeFinder();
-        $mentioned = $finder->findFirst($nodes, $this->mayProvideReflection(...)) !== null;
-
-        return array_values($finder->find($nodes, fn (Node $node): bool => $this->reflects($node, $mentioned) || ($mentioned && $this->callsComputed($node))));
+        return array_values((new NodeFinder())->find($nodes, fn (Node $node): bool => $this->reflects($node, $mentioned) || ($mentioned && $this->callsComputed($node))));
     }
 
     /**
@@ -81,7 +79,7 @@ final class ReflectionScanner
      * @param Node $node Any node.
      * @return bool True for a class, method or string whose name contains `reflect` and for `new $class`.
      */
-    private function mayProvideReflection(Node $node): bool
+    public function mayProvideReflection(Node $node): bool
     {
         $name = match (true) {
             $node instanceof Node\Name, $node instanceof Node\Identifier => $node->toString(),

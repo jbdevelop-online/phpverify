@@ -24,15 +24,25 @@ final class ClosureRebindingScanner
     /**
      * Finds every node that may rebind a closure.
      *
-     * @param list<Node> $nodes All name-resolved nodes of the analysed source.
-     * @return list<Node> Nodes in source order; empty when no closure in the source writes a property, however it is bound.
+     * It matters only where some closure of the source {@see writes()} a property, however it is bound.
+     *
+     * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
+     * @return list<Node> Nodes in source order.
      */
     public function findRebindings(array $nodes): array
     {
-        $finder = new NodeFinder();
-        $writing = $finder->findFirst($nodes, fn (Node $node): bool => ($node instanceof Expr\Closure || $node instanceof Expr\ArrowFunction) && ($node->byRef || $this->writes->writesIn($node->getStmts())));
+        return array_values((new NodeFinder())->find($nodes, $this->rebinds(...)));
+    }
 
-        return $writing === null ? [] : array_values($finder->find($nodes, $this->rebinds(...)));
+    /**
+     * Tells whether a node is a closure that writes a property.
+     *
+     * @param Node $node Any node.
+     * @return bool True for a closure returning a reference too.
+     */
+    public function writes(Node $node): bool
+    {
+        return ($node instanceof Expr\Closure || $node instanceof Expr\ArrowFunction) && ($node->byRef || $this->writes->writesIn($node->getStmts()));
     }
 
     /**

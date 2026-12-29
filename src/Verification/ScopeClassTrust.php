@@ -29,6 +29,9 @@ class ScopeClassTrust implements ClassTrustInterface
     /** @var array<string, list<Stmt\ClassMethod>> */
     private array $writers = [];
 
+    /** Reasons an explanation gives; the others are only counted. */
+    private const int NAMED = 3;
+
     /**
      * @param VerificationScope $scope Source declarations and recorded results.
      * @param ContractReader $contracts Reader telling which methods declare contracts.
@@ -65,13 +68,15 @@ class ScopeClassTrust implements ClassTrustInterface
      * Explains why objects of a class may not be assumed well-formed.
      *
      * @param ClassModelData $class Class of the objects.
-     * @return string|null Every reason known, or null when the class is trusted.
+     * @return string|null The first reasons and how many more there are, or null when the class is trusted.
      */
     public function distrust(ClassModelData $class): ?string
     {
         $reasons = iterator_to_array($this->reasons($class), false);
 
-        return $reasons === [] ? null : implode('; ', $reasons);
+        $more = count($reasons) - self::NAMED;
+
+        return $reasons === [] ? null : implode('; ', array_slice($reasons, 0, self::NAMED)) . ($more > 0 ? "; and {$more} more reasons" : '');
     }
 
     /**
@@ -202,7 +207,7 @@ class ScopeClassTrust implements ClassTrustInterface
     private function reasons(ClassModelData $class): iterable
     {
         $others = false;
-        $foreign = $this->scope->foreignWrites()->reason($class->key);
+        $foreign = $this->scope->foreignWrites()->reason($class->key, $class->declaration);
         if ($foreign !== null) {
             $others = true;
             yield $foreign;

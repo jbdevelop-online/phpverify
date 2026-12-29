@@ -49,7 +49,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
 
     /**
      * @param ExpressionCompiler $compiler Compiles program expressions.
-     * @param list<StatementHandlerInterface> $handlers Statement handlers in priority order.
+     * @param StatementHandlers $handlers Statement handlers.
      * @param AnalysisLimitsPolicy $limits Exploration limits.
      * @param array<string, ExpressionData> $parameters Initial symbolic value of each parameter.
      * @param TypeInterface $returnSort Required type of returned values.
@@ -61,7 +61,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
      */
     public function __construct(
         private readonly ExpressionCompiler $compiler,
-        private readonly array $handlers,
+        private readonly StatementHandlers $handlers,
         private readonly AnalysisLimitsPolicy $limits,
         private readonly array $parameters,
         private readonly TypeInterface $returnSort,
@@ -214,7 +214,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
             $this->budget->spend();
             $outer = $this->obligations->at($statement->getStartLine());
             try {
-                $after = $this->handlerFor($statement)->execute($statement, $state, $this);
+                $after = $this->handlers->for($statement)->execute($statement, $state, $this);
             } catch (UnsupportedException $exception) {
                 throw $exception->locate($statement->getStartLine());
             } finally {
@@ -238,7 +238,7 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     {
         return match (true) {
             $node instanceof Expr => $this->effects->modifiedVariables($node),
-            $node instanceof Stmt => $this->effectsOf($this->handlerFor($node), $node)->modifiedVariables($node, $this),
+            $node instanceof Stmt => $this->effectsOf($this->handlers->for($node), $node)->modifiedVariables($node, $this),
             default => throw new UnsupportedException('Unsupported node in a loop: ' . $node->getType()),
         };
     }
@@ -256,36 +256,5 @@ final class ControlFlowExecutor implements ExecutionContextInterface
         return $handler instanceof VariableEffectsInterface
             ? $handler
             : throw new UnsupportedException("Unsupported loop: the handler of {$statement->getType()} does not declare which variables it changes.");
-    }
-
-    /**
-     * Finds the first handler supporting the statement.
-     *
-     * @param Stmt $statement PHP statement node.
-     * @return StatementHandlerInterface Matching handler.
-     * @throws UnsupportedException When no handler matches.
-     */
-    private function handlerFor(Stmt $statement): StatementHandlerInterface
-    {
-        foreach ($this->handlers as $handler) {
-            if ($handler->supports($statement)) {
-                return $handler;
-            }
-        }
-
-        throw $this->unsupported($statement);
-    }
-
-    /**
-     * Describes a statement no handler supports, naming the expression of an expression statement.
-     *
-     * @param Stmt $statement Unsupported statement.
-     * @return UnsupportedException Exception to throw.
-     */
-    private function unsupported(Stmt $statement): UnsupportedException
-    {
-        return new UnsupportedException($statement instanceof Stmt\Expression
-            ? 'Unsupported expression statement: ' . $statement->expr->getType()
-            : 'Unsupported statement: ' . $statement->getType());
     }
 }

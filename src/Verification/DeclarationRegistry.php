@@ -11,6 +11,7 @@ use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
+use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Contract\ClassHierarchy;
 use PHPVerify\Ensures;
@@ -34,6 +35,9 @@ class DeclarationRegistry
 
     /** @var array<int, string> */
     private array $classOfMethod = [];
+
+    /** @var array<int, true> Object ids of the methods that traits declare. */
+    private array $traitMethods = [];
 
     /** @var array<string, Stmt\ClassMethod|null> */
     private array $implicitConstructors = [];
@@ -141,6 +145,20 @@ class DeclarationRegistry
     }
 
     /**
+     * Returns the class declaring a method whose contract is to be verified.
+     *
+     * @param Stmt\ClassMethod $method Method declaration.
+     * @return string Lower-case fully qualified class name.
+     * @throws UnsupportedException When it is declared in a trait, or in a class without a name or one declared conditionally.
+     */
+    public function declaringClass(Stmt\ClassMethod $method): string
+    {
+        return $this->classOf($method) ?? throw new UnsupportedException(isset($this->traitMethods[spl_object_id($method)])
+            ? 'Unsupported method of a trait: what it does depends on the class that uses it.'
+            : 'Unsupported method of an anonymous class or of a class declared inside a function or condition: only classes that are certainly declared under one name are analysed.');
+    }
+
+    /**
      * Returns the constructor that stands for creating objects of a class that declares none.
      *
      * It passes its arguments to the inherited constructor, if there is one, whose preconditions, changes and exceptions
@@ -210,6 +228,7 @@ class DeclarationRegistry
             $node instanceof Stmt\Namespace_ => array_map($this->index(...), $node->stmts),
             $node instanceof Stmt\Function_ && $node->namespacedName !== null => $this->addFunction($node->namespacedName->toLowerString(), $node),
             ($node instanceof Stmt\Class_ || $node instanceof Stmt\Enum_) && $node->namespacedName !== null => $this->addClass($node->namespacedName->toLowerString(), $node),
+            $node instanceof Stmt\Trait_ => $this->traitMethods += array_fill_keys(array_map(spl_object_id(...), $node->getMethods()), true),
             default => null,
         };
     }

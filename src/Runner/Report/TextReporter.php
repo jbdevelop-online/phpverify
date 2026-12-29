@@ -7,6 +7,7 @@ namespace PHPVerify\Runner\Report;
 use PHPVerify\Runner\Data\ReportData;
 use PHPVerify\Runner\Output\ReportOutputInterface;
 use PHPVerify\CounterexampleKind;
+use PHPVerify\Verification\ForeignWrites;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
@@ -28,7 +29,7 @@ final readonly class TextReporter implements ReporterInterface
             $output->writeError(($problem->path === null ? '' : "{$problem->path}: ") . "{$problem->message}\n");
         }
         if ($report->results() !== []) {
-            $output->write(AssumptionLine::of($report->results()) . $this->summary($report));
+            $output->write(AssumptionLine::of($report->results()) . $this->places($report) . $this->summary($report));
         }
     }
 
@@ -63,6 +64,42 @@ final readonly class TextReporter implements ReporterInterface
             default => "  Not excluded by the proof, and possibly never reached: {$inputs}\n",
         };
 
-        return "{$path}:{$result->line} {$result->declaration()} [{$result->status->value}] {$result->message}{$cause}\n{$counterexample}";
+        return "{$path}:{$result->line} {$result->declaration()} [{$result->status->value}] {$result->message}{$cause}\n{$this->obstacles($result)}{$counterexample}";
+    }
+
+    /**
+     * Lists the unsupported constructs besides the one the message names.
+     *
+     * @param VerificationResult $result Result.
+     * @return string Line, or an empty string without any.
+     */
+    private function obstacles(VerificationResult $result): string
+    {
+        $constructs = [];
+        foreach ($result->obstacles as $line => $messages) {
+            foreach ($messages as $message) {
+                $constructs[] = preg_replace('/^Unsupported /', '', $message) . " (line {$line})";
+            }
+        }
+
+        return $constructs === [] ? '' : '  Also not supported: ' . implode(', ', $constructs) . "\n";
+    }
+
+    /**
+     * Counts the code that keeps objects from being assumed well-formed, when the results name only some of it.
+     *
+     * @param ReportData $report Report.
+     * @return string Line, or an empty string when they name all of it.
+     */
+    private function places(ReportData $report): string
+    {
+        $parts = [];
+        foreach (['may create objects from data' => $report->creating, 'may change objects it is given' => $report->changing] as $effect => $places) {
+            if (count($places) > ForeignWrites::NAMED) {
+                $parts[] = 'code at ' . count($places) . " places {$effect}";
+            }
+        }
+
+        return $parts === [] ? '' : ucfirst(implode(', and ', $parts)) . ": --format=json lists all places.\n";
     }
 }

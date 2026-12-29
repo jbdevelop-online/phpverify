@@ -16,9 +16,6 @@ use PHPVerify\VerificationStatus;
  */
 final class VerificationScope
 {
-    /** Attribute of top-level nodes naming the file they come from. */
-    public const string PATH_ATTRIBUTE = 'sourcePath';
-
     /** @var array<int, VerificationResult> */
     private array $results = [];
 

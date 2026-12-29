@@ -16,8 +16,10 @@ final readonly class ReportData
     /**
      * @param list<FileResultData> $files Results per analysed file.
      * @param list<ProblemData> $problems What could not be analysed.
+     * @param list<string> $creating Places of the code for which results do not assume objects well-formed, since it may create them from data.
+     * @param list<string> $changing Places of such code that may change objects it is given.
      */
-    public function __construct(public array $files, public array $problems = []) {}
+    public function __construct(public array $files, public array $problems = [], public array $creating = [], public array $changing = []) {}
 
     /**
      * Lists the results of all files.

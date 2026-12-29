@@ -8,6 +8,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\Heap\Data\SourceFactsData;
 
 /**
  * Finds code that may make PHP fill objects of the analysed classes with data, private properties included, without
@@ -33,18 +34,17 @@ final class HydrationScanner
     /**
      * Finds such code.
      *
-     * @param list<Node> $nodes All name-resolved nodes of the analysed source.
+     * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
+     * @param SourceFactsData $facts What is known about the whole source.
      * @return list<Node> Nodes in source order.
      */
-    public function findHydrations(array $nodes): array
+    public function findHydrations(array $nodes, SourceFactsData $facts): array
     {
         $finder = new NodeFinder();
-        $classes = $this->declaredClasses($nodes);
-        $database = $finder->findFirst($nodes, $this->mayProvideDatabase(...)) !== null;
         $found = [];
         $settled = [];
         foreach ($finder->findInstanceOf($nodes, Node::class) as $node) {
-            $harmful = $this->hydrates($node, $classes, $database);
+            $harmful = $this->hydrates($node, $facts->classes, $facts->providesDatabase);
             if ($harmful) {
                 $found[] = $node;
             }
@@ -258,12 +258,12 @@ final class HydrationScanner
     }
 
     /**
-     * Lists the classes of the source.
+     * Lists the classes a file declares.
      *
-     * @param list<Node> $nodes All nodes of the source.
+     * @param list<Node> $nodes Nodes of the file.
      * @return array<string, true>|null Lower-case names; null when an alias may give one any other name.
      */
-    private function declaredClasses(array $nodes): ?array
+    public function declaredClasses(array $nodes): ?array
     {
         $finder = new NodeFinder();
         $isAlias = static fn (Node $node): bool => ($node instanceof Expr\FuncCall && InvocationReader::functionName($node) === 'class_alias') || ($node instanceof Node\Scalar\String_ && strtolower(ltrim($node->value, '\\')) === 'class_alias');
@@ -284,7 +284,7 @@ final class HydrationScanner
      * @param Node $node Any node.
      * @return bool True for names and strings beginning with `PDO` or `mysqli` and for `new $class`.
      */
-    private function mayProvideDatabase(Node $node): bool
+    public function mayProvideDatabase(Node $node): bool
     {
         $name = match (true) {
             $node instanceof Node\Name => $node->toString(),
