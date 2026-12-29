@@ -28,7 +28,7 @@ final readonly class TextReporter implements ReporterInterface
             $output->writeError(($problem->path === null ? '' : "{$problem->path}: ") . "{$problem->message}\n");
         }
         if ($report->results() !== []) {
-            $output->write($this->summary($report));
+            $output->write(AssumptionLine::of($report->results()) . $this->summary($report));
         }
     }
 

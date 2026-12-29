@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Verification;
 
 use PhpParser\Node\Stmt;
+use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
@@ -66,6 +67,41 @@ final class VerificationScope
     public function declarations(): DeclarationRegistry
     {
         return $this->declarations;
+    }
+
+    /**
+     * Returns the constructor whose verification establishes the initial state of a class's objects.
+     *
+     * @param ClassModelData $class Class.
+     * @return Stmt\ClassMethod|null Declared or implicit constructor, or null when neither is known.
+     */
+    public function constructor(ClassModelData $class): ?Stmt\ClassMethod
+    {
+        return $class->method('__construct') ?? $this->declarations->implicitConstructor($class->key);
+    }
+
+    /**
+     * Lists the constructors a declaration's verification may rely on, so that they can be verified first.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Declaration.
+     * @return list<Stmt\ClassMethod> Constructors, declared or implicit, of the supported classes it may handle, other than the declaration itself.
+     */
+    public function constructorsUsedBy(Stmt\Function_|Stmt\ClassMethod $function): array
+    {
+        $constructors = array_map($this->constructor(...), $this->classes->classesUsedBy($function));
+
+        return array_values(array_filter($constructors, static fn (?Stmt\ClassMethod $constructor): bool => $constructor !== null && $constructor !== $function));
+    }
+
+    /**
+     * Tells whether a declaration is an implicit constructor, which no source declares.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Declaration.
+     * @return bool False for everything the source declares.
+     */
+    public function isImplicit(Stmt\Function_|Stmt\ClassMethod $function): bool
+    {
+        return $function instanceof Stmt\ClassMethod && $this->declarations->implicitConstructor($this->declarations->classOf($function) ?? '') === $function;
     }
 
     /**

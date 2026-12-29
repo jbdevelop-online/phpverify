@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Findings of the first use in a real Laravel application. More code is supported, more results are certain and generated tests cover the outcomes of a function. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+Findings of the first uses in real Laravel applications. More code is supported, more results are certain and generated tests cover the outcomes of a function. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
 
 ### Added
 
@@ -16,12 +16,19 @@ Findings of the first use in a real Laravel application. More code is supported,
 - Compound assignments, increments and `??=` of properties.
 - Results name the operation that may fail, its line and what may happen, the postcondition that is violated where there are several, and the values of the counterexample in PHP. The JSON report has the new fields `inputs` and `counterexampleKind`, which tells values that certainly fail from those that may never occur.
 - A declaration that violates its contract for an object its class can really build is disproved by the commands, with the calls that build it. It was unknown before. `SourceVerifier` alone still gives unknown; `ReachableViolationFinder` does the search.
+- A class without a constructor is checked as if it had an empty one: the defaults of its properties must establish its invariants and refinements. Its objects are then assumed well-formed, and generated tests create them. It was unknown before whenever the class had an invariant. See [Objects](README.md#objects).
+- Contracts name classes and functions as the code around them does: by imported names, names of the namespace and `self`. Callers in other files read them with the names of the file the contract is written in. Only fully qualified names were accepted before.
+- An unqualified call of a PHP function in a namespace, such as `min($a, $b)`, is resolved when no file of the project, selected or not, may declare a function of that name in the namespace. The same holds for global functions of the source. The commands search the project directory, installed packages and what `composer.json` loads for such functions without running any code. The call is unknown if one is found or the search has a gap. See [Functions of the whole project](README.md#functions-of-the-whole-project).
+- `acceptAssumptions` in `phpverify.json` accepts such gaps for a project. Results then name the functions they, or the declarations they rely on, assume to be undeclared: in a line of the text reports and in the new field `assumedUndeclared` of the JSON reports.
 - Contracts in applications without namespaces, Composer or complete types are tested and described. See [Existing applications](README.md#existing-applications).
 - How to install Z3 locally, in Docker and in continuous integration.
 
 ### Changed
 
 - `verify` can exit with 1 where it exited with 2, since declarations can now be disproved that were unknown. Migration: none where any status but 0 fails.
+- A certain violation of a postcondition, exception condition, invariant or transition is disproved even if other inputs fail an operation, as an overflow does; the operation hid it before. A constructor that violates an invariant for some input is disproved instead of unknown. A contract that may be undefined still gives unknown, for objects too.
+- For a violation that depends on a supplied object, the commands also search constructor arguments that give a violating state, not only common states.
+- Generated tests import the classes they use, have methods in snake case such as `test_reserve_returns`, and pass Laravel Pint with the `laravel` preset. Files with the former names are recognised and updated; tests whose outcome is undecided are retained as before. Migration: run `generate-tests` once and adapt filters that name test methods.
 - Generated tests have other inputs and long data sets span several lines, so `generate-tests --check` reports existing files as outdated. Migration: run `generate-tests` once and commit the result.
 - All places and methods for which objects are not assumed well-formed are named, not only the first. Messages of failed operations are longer. Migration: read `status`, `causeLine` and `inputs` of the JSON report instead of matching messages.
 - The repository has moved to `https://github.com/jbdevelop-online/phpverify`. The package keeps the name `jbumaniss/phpverify`. Migration: change the repository URL in `composer.json`; GitHub redirects the old one.
@@ -31,6 +38,8 @@ Findings of the first use in a real Laravel application. More code is supported,
 - A parameter or result without a native type is reported as such instead of as an unsupported type.
 - For extensions: `EnumScope` is `NameScope` and `EnumCaseRule` is `ClassConstantRule`, since both also handle class constants. `ExpressionCompiler::enums()` and `ExecutionEngine::enums()` are `names()`, the argument `enums:` of `ExpressionCompiler` and `ContractCallResolver` is `names:`, and `EnumScope::named()` is `NameScope::enum()`. Migration: use the new names.
 - For extensions: `PropertyWriteScanner::firstWalk()`, `ArrayWrapperScanner::firstWrap()` and `VerificationScope::walkLocation()` are replaced by `findWalks()`, `findWraps()` and `foreignWrites()`, which return all; the latter also replaces `VerificationScope::walksObjects()`. `SolverEnvironment::solver()` returns a `Solver` that records failures. Migration: use the new methods; a subclass of `VerificationScope` or a scanner that overrides an old one must override the new one.
+- For extensions: contract expressions are `ContractExpressionData`, a text with the scope of its names, instead of strings in `ContractsData`, `LoopContractsData`, `ThrowsClauseData` and `ExceptionalOutcomeData`. `ContractReader::parse()` still accepts a string, whose names must be fully qualified. `ClassRegistry::constructorsUsedBy()` is `classesUsedBy()`, and `VerificationScope::constructorsUsedBy()` gives the constructors, implicit ones included. `ConstructorAnalysis` takes a `DefaultInitialization` instead of a closure. Migration: read `->text`, and use the new names and arguments.
+- For extensions: `FunctionVerifier::loopContracts()` creates the reader of loop annotations and can be overridden. `SourceVerifier::verifiedProject()` takes as second argument what is known about the functions of other code, `FunctionEvidenceData`; without it, unqualified calls in a namespace of functions the files do not declare are unknown. Migration: a subclass of either that overrides or already declares such a method must adapt it.
 - For extensions: `VerificationScope` takes the list of these locations third instead of a Boolean, and `ExplorationData::$abstractions` holds `AbstractionEnum` cases instead of texts. `LiteralReader::read()` takes the `ClassRegistry` instead of the enums. Migration: pass `ForeignWriteScanner::locate()`, call `description()` for the text and pass `VerificationScope::classes()`.
 
 ### Fixed

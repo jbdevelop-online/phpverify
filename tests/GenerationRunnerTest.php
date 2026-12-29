@@ -6,11 +6,14 @@ namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Generation\PhpUnit\GeneratedFileMarker;
 use PHPVerify\Generation\TestPlanner;
 use PHPVerify\Runner\Data\GenerationReportData;
 use PHPVerify\Runner\Data\GenerationRequestData;
 use PHPVerify\Runner\Data\RunRequestData;
 use PHPVerify\Runner\Data\TestFileReportData;
+use PHPVerify\Runner\Enum\ReportFormat;
+use PHPVerify\Runner\Output\StreamReportOutput;
 use PHPVerify\Runner\GenerationRunner;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
@@ -60,6 +63,28 @@ final class GenerationRunnerTest extends TestCase
         self::assertSame([self::STOCK_TEST => 'current', self::ADULT_TEST => 'current'], $this->states($this->generate()));
         self::assertSame(0, $this->generate(check: true)->exitCode());
         self::assertSame($content, $this->read(self::STOCK_TEST));
+    }
+
+    public function testTestsRestOnUnsearchedCodeOnlyWhereTheProjectAcceptsIt(): void
+    {
+        $smaller = "<?php\nnamespace Shop;\n#[\\PHPVerify\\Requires('\$x < 5')]\n#[\\PHPVerify\\Ensures('\$result === \$x')]\nfunction smaller(int \$x): int { return min(\$x, 5); }\n";
+        $file = 'tests/Contracts/Shop/SmallerFunctionContractTest.php';
+        $this->files(['src/functions.php' => $smaller]);
+        self::assertContains($file, array_keys($this->states($this->generate(check: true))), 'The project is searched.');
+
+        $this->files(['composer.json' => '{']);
+        self::assertNotContains($file, array_keys($this->states($this->generate(check: true))));
+
+        $this->files(['phpverify.json' => '{"acceptAssumptions": true, ' . substr(self::CONFIGURATION, 1)]);
+        $report = $this->generate(check: true);
+        self::assertContains($file, array_keys($this->states($report)));
+        $output = fopen('php://memory', 'w+');
+        foreach (ReportFormat::cases() as $format) {
+            $format->generationReporter()->report($report, new StreamReportOutput($output, $output));
+        }
+        $written = (string) stream_get_contents($output, offset: 0);
+        self::assertStringContainsString("Assumed that no code outside the analysed files declares: Shop\min().\nDeclarations: 2.", $written);
+        self::assertStringContainsString("\"assumedUndeclared\": [\n                \"Shop\\\\min\"\n", $written);
     }
 
     public function testChangedSourcesUpdateUnmodifiedFiles(): void
@@ -156,6 +181,43 @@ final class GenerationRunnerTest extends TestCase
         self::assertStringNotContainsString('40', $this->read(self::STOCK_TEST));
     }
 
+    public function testFilesWithOtherNamingAreUpdatedWithoutLosingUndecidedTests(): void
+    {
+        $this->generate();
+        $current = $this->read(self::STOCK_TEST);
+        $code = strtr(substr($current, (int) strpos($current, 'declare(')), ['test_reserve_returns' => 'testReserveReturns', 'test_reserve_throws_domain_exception' => 'testReserveThrowsDomainException', "use Shop\\Stock;\n" => '', ' Stock::' => ' \\Shop\\Stock::']);
+        self::assertStringNotContainsString('test_', $code);
+        $former = (new GeneratedFileMarker())->mark($code, 'src/Stock.php', 'Generated');
+        $this->files([self::STOCK_TEST => $former]);
+
+        self::assertSame('retained', $this->states($this->generate(undecided: '3'))[self::STOCK_TEST]);
+        self::assertSame($former, $this->read(self::STOCK_TEST));
+        self::assertSame('updated', $this->states($this->generate())[self::STOCK_TEST]);
+        self::assertSame($current, $this->read(self::STOCK_TEST));
+    }
+
+    #[DataProvider('unusualNames')]
+    public function testTestsOfUnusuallyNamedMethodsAreRecognisedInFormerFiles(string $method, string $former, string $name): void
+    {
+        $this->files(['src/Stock.php' => "<?php\nnamespace Shop;\nfinal class Stock {\n    #[\\PHPVerify\\Ensures('\$result === \$x')]\n    public static function {$method}(int \$x): int { return \$x; }\n}\n"]);
+        $this->generate();
+        $current = $this->read(self::STOCK_TEST);
+        self::assertStringContainsString("function {$name}(", $current);
+        $code = str_replace($name, $former, substr($current, (int) strpos($current, 'declare(')));
+        $this->files([self::STOCK_TEST => (new GeneratedFileMarker())->mark($code, 'src/Stock.php', 'Generated')]);
+
+        self::assertSame('retained', $this->states($this->generate(undecided: '3'))[self::STOCK_TEST]);
+    }
+
+    /** @return iterable<string, array{string, string, string}> */
+    public static function unusualNames(): iterable
+    {
+        yield 'abbreviation' => ['parseURL', 'testParseURLReturns', 'test_parse_url_returns'];
+        yield 'underscores' => ['parse_url', 'testParseUrlReturns', 'test_parse_url_returns'];
+        yield 'digit after an underscore' => ['_1st', 'test1stReturns', 'test_1st_returns'];
+        yield 'letter outside ASCII' => ['état', 'testétatReturns', 'test_état_returns'];
+    }
+
     public function testFilesNeedApprovalWhereAnUpdateWouldAlsoRemoveUndecidedTests(): void
     {
         $source = "<?php\nnamespace Shop;\nfinal class Stock {\n    #[\\PHPVerify\\Ensures('\$result === 1')]\n    public static function one(): int { return 1; }\n    #[\\PHPVerify\\Ensures('\$result === \$x')]\n    public static function same(int \$x): int { return \$x; }\n}\n";
@@ -173,7 +235,7 @@ final class GenerationRunnerTest extends TestCase
             }
         }
         self::assertSame('updated', $this->states($this->generate())[self::STOCK_TEST], 'Everything was decided.');
-        self::assertStringNotContainsString('testOne', $this->read(self::STOCK_TEST));
+        self::assertStringNotContainsString('test_one', $this->read(self::STOCK_TEST));
     }
 
     public function testTestsOfUnverifiedDeclarationsAreReportedAndKept(): void

@@ -9,9 +9,12 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
 use PhpParser\Parser;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\Data\ContractsData;
+use PHPVerify\Contract\Data\LexicalScopeData;
 use PHPVerify\Contract\Enum\ContractKindEnum;
 use PHPVerify\Contract\Data\FrameTargetData;
 use PHPVerify\Contract\Data\ThrowsClauseData;
@@ -65,7 +68,7 @@ class ContractReader
         return $this->contracts(
             $this->expressionsOf($function, ContractKindEnum::Requires),
             $this->expressionsOf($function, ContractKindEnum::Ensures),
-            array_map($this->frameTarget(...), $this->expressionsOf($function, ContractKindEnum::Modifies)),
+            array_map(fn (ContractExpressionData $target): FrameTargetData => $this->frameTarget($target->text), $this->expressionsOf($function, ContractKindEnum::Modifies)),
             array_map($this->throwsClause(...), $this->attributesOf($function, ContractKindEnum::Throws)),
         );
     }
@@ -78,18 +81,29 @@ class ContractReader
      */
     public function methodCalls(Stmt\Function_|Stmt\ClassMethod $function): array
     {
-        $finder = new NodeFinder();
-        $contracts = array_values(array_filter($this->attributes($function), fn (Node\Attribute $attribute): bool => $this->kindOf($attribute) !== null));
-        $calls = [];
-        foreach ($finder->findInstanceOf($contracts, Node\Scalar\String_::class) as $expression) {
-            try {
-                $calls = [...$calls, ...$finder->findInstanceOf([$this->parse($expression->value)], Expr\MethodCall::class)];
-            } catch (UnsupportedException | Error) {
-                continue;
+        return array_values((new NodeFinder())->findInstanceOf($this->expressions($function), Expr\MethodCall::class));
+    }
+
+    /**
+     * Lists the expressions of all contracts of a declaration.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $declaration Declaration.
+     * @return list<Expr> Expressions that can be parsed; reading the contract reports the others.
+     */
+    public function expressions(Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $declaration): array
+    {
+        $expressions = [];
+        foreach (array_filter($this->attributes($declaration), fn (Node\Attribute $attribute): bool => $this->kindOf($attribute) !== null) as $contract) {
+            foreach ((new NodeFinder())->findInstanceOf([$contract], Node\Scalar\String_::class) as $expression) {
+                try {
+                    $expressions[] = $this->parse(new ContractExpressionData($expression->value, LexicalScopeData::of($contract)));
+                } catch (UnsupportedException | Error) {
+                    continue;
+                }
             }
         }
 
-        return $calls;
+        return $expressions;
     }
 
     /**
@@ -97,7 +111,7 @@ class ContractReader
      *
      * @param Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $function Declaration.
      * @param ContractKindEnum $kind Contract kind to collect.
-     * @return list<string> Contract expressions in PHP syntax.
+     * @return list<ContractExpressionData> Contract expressions.
      * @throws UnsupportedException When a matching attribute has no single literal string.
      */
     private function expressionsOf(Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $function, ContractKindEnum $kind): array
@@ -137,7 +151,7 @@ class ContractReader
         return $complete
             && $class instanceof Expr\ClassConstFetch && $class->class instanceof Node\Name && $class->name instanceof Node\Identifier && $class->name->toLowerString() === 'class'
             && (!array_key_exists('ensures', $arguments) || $ensures instanceof Node\Scalar\String_)
-            ? new ThrowsClauseData($class->class, $ensures->value ?? 'true')
+            ? new ThrowsClauseData($class->class, new ContractExpressionData($ensures->value ?? 'true', LexicalScopeData::of($attribute)))
             : throw new UnsupportedException('Throws requires an exception class written as X::class and optionally one literal string.');
     }
 
@@ -175,24 +189,29 @@ class ContractReader
     {
         $expressions = $this->expressionsOf($class, ContractKindEnum::Transition);
 
-        return array_combine($expressions, array_map($this->parse(...), $expressions));
+        return array_combine(array_map(static fn (ContractExpressionData $expression): string => $expression->text, $expressions), array_map($this->parse(...), $expressions));
     }
 
     /**
-     * Parses one contract expression.
+     * Parses one contract expression and resolves its names as PHP would where it is written.
      *
-     * @param string $expression Contract expression in PHP syntax.
+     * @param ContractExpressionData|string $expression Contract expression; a string has no scope, so names in it must be fully qualified.
      * @return Expr Parsed expression node.
-     * @throws UnsupportedException When the text is not exactly one expression.
+     * @throws UnsupportedException When the text is not exactly one expression or names a class relative to an unknown or late-bound one.
      */
-    public function parse(string $expression): Expr
+    public function parse(ContractExpressionData|string $expression): Expr
     {
-        $nodes = $this->parser->parse('<?php return ' . $expression . ';') ?? [];
-        $return = count($nodes) === 1 ? $nodes[0] : null;
+        [$text, $scope] = is_string($expression) ? [$expression, null] : [$expression->text, $expression->scope];
+        $nodes = $this->parser->parse('<?php return ' . $text . ';') ?? [];
+        if (count($nodes) !== 1 || !$nodes[0] instanceof Stmt\Return_ || $nodes[0]->expr === null) {
+            throw new UnsupportedException('Contract must contain exactly one expression.');
+        }
 
-        $parsed = $return instanceof Stmt\Return_ && $return->expr !== null
-            ? $return->expr
-            : throw new UnsupportedException('Contract must contain exactly one expression.');
+        if ($scope !== null) {
+            $nodes = (new NodeTraverser(new ContractNameResolver($scope->names), new SelfTypeResolver(class: $scope->class)))->traverse($nodes);
+            $scope->functions?->resolve(array_values($nodes));
+        }
+        $parsed = $nodes[0] instanceof Stmt\Return_ && $nodes[0]->expr !== null ? $nodes[0]->expr : throw new \LogicException('Resolving names removed the expression.');
         $relative = (new NodeFinder())->findFirst($parsed, static fn (Node $node): bool => $node instanceof Node\Name && $node->isSpecialClassName());
 
         return $relative instanceof Node\Name
@@ -230,8 +249,8 @@ class ContractReader
     /**
      * Builds the contract set, requiring at least one postcondition.
      *
-     * @param list<string> $requires Precondition expressions.
-     * @param list<string> $ensures Postcondition expressions.
+     * @param list<ContractExpressionData> $requires Precondition expressions.
+     * @param list<ContractExpressionData> $ensures Postcondition expressions.
      * @param list<FrameTargetData> $modifies Declared modification targets.
      * @param list<ThrowsClauseData> $throws Permitted exceptions.
      * @return ContractsData Contract set.
@@ -284,15 +303,15 @@ class ContractReader
      * Returns the literal expression string of a contract attribute.
      *
      * @param Node\Attribute $attribute Contract attribute.
-     * @return string Contract expression in PHP syntax.
+     * @return ContractExpressionData Contract expression.
      * @throws UnsupportedException When the attribute does not have exactly one literal string argument.
      */
-    private function expressionOf(Node\Attribute $attribute): string
+    private function expressionOf(Node\Attribute $attribute): ContractExpressionData
     {
         $argument = count($attribute->args) === 1 ? $attribute->args[0] : null;
 
         return $argument instanceof Node\Arg && $this->isLiteralArgument($argument)
-            ? $argument->value->value
+            ? new ContractExpressionData($argument->value->value, LexicalScopeData::of($attribute))
             : throw new UnsupportedException('Contract requires one literal string.');
     }
 

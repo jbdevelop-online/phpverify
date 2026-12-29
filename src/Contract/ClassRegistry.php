@@ -135,17 +135,15 @@ class ClassRegistry implements ClassModelsInterface
     }
 
     /**
-     * Lists the constructors a function's verification may rely on: those of the classes its signature names, its
-     * receiver has or it creates, and of the classes their properties hold, so that callers can verify them first.
+     * Lists the supported classes whose objects a function's verification may assume well-formed: those its signature
+     * names, its receiver has or it creates, and the classes their properties hold.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
-     * @return list<Stmt\ClassMethod> Constructors of supported classes.
+     * @return list<ClassModelData> Distinct models.
      */
-    public function constructorsUsedBy(Stmt\Function_|Stmt\ClassMethod $function): array
+    public function classesUsedBy(Stmt\Function_|Stmt\ClassMethod $function): array
     {
-        $constructors = array_map(static fn (ClassModelData $model): ?Stmt\ClassMethod => $model->method('__construct'), $this->reachableFrom($this->classesNamedBy($function)));
-
-        return array_values(array_filter($constructors, static fn (?Stmt\ClassMethod $constructor): bool => $constructor !== null && $constructor !== $function));
+        return $this->reachableFrom($this->classesNamedBy($function));
     }
 
     /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Verification;
 
+use PhpParser\Modifiers;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
@@ -11,6 +12,7 @@ use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
+use PHPVerify\Ensures;
 
 /**
  * Unconditionally declared functions and static methods of classes and enums of the name-resolved source, and the calls that certainly invoke them.
@@ -28,6 +30,9 @@ class DeclarationRegistry
 
     /** @var array<int, string> */
     private array $classOfMethod = [];
+
+    /** @var array<string, Stmt\ClassMethod> */
+    private array $implicitConstructors = [];
 
     /**
      * @param list<Node> $nodes Name-resolved top-level nodes of the source.
@@ -108,6 +113,19 @@ class DeclarationRegistry
     }
 
     /**
+     * Returns the constructor that stands for creating objects of a class from its property defaults alone.
+     *
+     * It is an empty public constructor with the postcondition `true`, so verifying it tells whether the defaults establish what every constructor must.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @return Stmt\ClassMethod|null Constructor that no source declares, or null when the class declares or may inherit one.
+     */
+    public function implicitConstructor(string $class): ?Stmt\ClassMethod
+    {
+        return $this->implicitConstructors[$class] ?? null;
+    }
+
+    /**
      * Indexes one top-level node.
      *
      * @param Node $node Top-level node or namespace member.
@@ -147,6 +165,13 @@ class DeclarationRegistry
             $this->classOfMethod[spl_object_id($method)] = $class;
             $name = $method->name->toLowerString();
             $this->methods[$class][$name] = $ambiguous || !$method->isStatic() || array_key_exists($name, $this->methods[$class]) ? null : $method;
+        }
+
+        if ($declaration instanceof Stmt\Class_ && $declaration->getMethod('__construct') === null && $declaration->extends === null && $declaration->getTraitUses() === []) {
+            $established = new Node\AttributeGroup([new Node\Attribute(new Node\Name\FullyQualified(Ensures::class), [new Node\Arg(new Node\Scalar\String_('true'))])]);
+            $constructor = new Stmt\ClassMethod('__construct', ['flags' => Modifiers::PUBLIC, 'attrGroups' => [$established]], ['startLine' => $declaration->getStartLine(), 'endLine' => $declaration->getStartLine()]);
+            $this->implicitConstructors[$class] = $constructor;
+            $this->classOfMethod[spl_object_id($constructor)] = $class;
         }
 
         if ($ambiguous) {

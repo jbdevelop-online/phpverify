@@ -98,8 +98,8 @@ final class EnumTest extends ProjectTestCase
         yield 'undeclared case' => [$ensures('true'), '(): Suit', 'return Suit::Stars;', $unknown, 'does not declare it'];
         yield 'undeclared enum' => [$ensures('true'), '(): int', 'return Other::Stars === Suit::Hearts ? 1 : 2;', $unknown, 'not declared in the analysed source'];
         yield 'class name constant' => [$ensures('true'), '(): string', 'return Suit::class;', $unknown, 'Expr_ClassConstFetch'];
-        yield 'contracts need the fully qualified name' => [$ensures('$result === Suit::Hearts'), '(): Suit', 'return Suit::Hearts;', $unknown, 'fully qualified'];
-        yield 'contracts reject relative names' => [$ensures('$result === self::Hearts'), '(): Suit', 'return Suit::Hearts;', $unknown, 'relative class name self'];
+        yield 'contracts name an enum as code beside them does' => [$ensures('$result === Suit::Hearts'), '(): Suit', 'return Suit::Hearts;', $verified];
+        yield 'self in the contract of a function' => [$ensures('$result === self::Hearts'), '(): Suit', 'return Suit::Hearts;', $unknown, 'relative class name self'];
         yield 'enums cannot be created' => [$ensures('true'), '(): int', '$s = new Suit(); return 1;', $unknown];
     }
 
@@ -135,15 +135,14 @@ final class EnumTest extends ProjectTestCase
         yield 'declared twice' => ['enum E { case A; } enum E { case A; }', $unknown, 'more than once'];
     }
 
-    public function testUnqualifiedNamesInContractsAreNotResolved(): void
+    public function testUnqualifiedNamesInContractsAreThoseOfTheirFile(): void
     {
         $results = $this->resultsOf([
             'a' => '<?php enum Suit { case Hearts; case Spades; }',
             'b' => '<?php namespace App; enum Suit { case Spades; case Hearts; } #[\PHPVerify\Ensures(\'$s !== Suit::Hearts\')] function subject(\Suit $s): int { return 1; }',
         ]);
 
-        self::assertSame(VerificationStatus::Unknown, $results['App\subject']->status);
-        self::assertStringContainsString('fully qualified', $results['App\subject']->message);
+        self::assertSame(VerificationStatus::Verified, $results['App\subject']->status, 'App\Suit::Hearts is never identical to a case of the global enum.');
     }
 
     public function testSelfInADefaultNamesTheClassOfTheMethod(): void

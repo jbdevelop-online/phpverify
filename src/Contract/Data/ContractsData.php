@@ -10,8 +10,8 @@ namespace PHPVerify\Contract\Data;
 final readonly class ContractsData
 {
     /**
-     * @param list<string> $requires Precondition expressions in PHP syntax.
-     * @param list<string> $ensures Postcondition expressions in PHP syntax.
+     * @param list<ContractExpressionData> $requires Precondition expressions.
+     * @param list<ContractExpressionData> $ensures Postcondition expressions.
      * @param list<FrameTargetData> $modifies Declared modification targets; empty when no existing object may change.
      * @param list<ThrowsClauseData> $throws Permitted exceptions; empty when the function may only return.
      */

@@ -13,6 +13,7 @@ use PHPVerify\Analysis\Type\ClassConstantsInterface;
 use PHPVerify\Analysis\Type\EnumModelsInterface;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\Data\ThrowsClauseData;
 use PHPVerify\Generation\Data\LiteralsData;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
@@ -38,7 +39,7 @@ final readonly class LiteralReader
     public function read(Stmt\Function_|Stmt\ClassMethod $function, ?ClassRegistry $classes = null): LiteralsData
     {
         $contracts = $this->contracts->read($function);
-        $expressions = [...$contracts->requires, ...$contracts->ensures, ...array_map(static fn (ThrowsClauseData $clause): string => $clause->ensures, $contracts->throws)];
+        $expressions = [...$contracts->requires, ...$contracts->ensures, ...array_map(static fn (ThrowsClauseData $clause): ContractExpressionData => $clause->ensures, $contracts->throws)];
         $nodes = [...array_map($this->contracts->parse(...), $expressions), ...$function->stmts ?? []];
         $finder = new NodeFinder();
         $nodes = [...$nodes, ...$classes === null ? [] : $this->constantValues($finder->findInstanceOf($nodes, Node\Expr\ClassConstFetch::class), $classes->constants())];

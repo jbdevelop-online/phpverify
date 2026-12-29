@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace PHPVerify\Contract;
 
+use PHPVerify\Contract\Data\ContractExpressionData;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Contract\Data\LexicalScopeData;
 use PHPVerify\Contract\Data\LoopContractsData;
 
 /**
@@ -35,7 +37,8 @@ class LoopContractReader
                 throw new UnsupportedException("Loop annotation {$tag} requires an expression.");
             }
 
-            $tag === $this->invariantTag() ? $invariants[] = $expression : $variants[] = $expression;
+            $contract = new ContractExpressionData($expression, LexicalScopeData::of($loop));
+            $tag === $this->invariantTag() ? $invariants[] = $contract : $variants[] = $contract;
         }
 
         return count($variants) > 1

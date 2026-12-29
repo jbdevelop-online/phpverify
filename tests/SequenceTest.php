@@ -167,7 +167,7 @@ final class SequenceTest extends GeneratedTestsTestCase
     {
         $file = $this->render(['up' => $this->plansOf(self::COUNTER)['Counter::n']])['CounterContractTest.php'];
 
-        self::assertStringContainsString("            static function (): \Counter {\n                \$object = new \Counter();\n                \$object->up();\n                \$object->up();\n                return \$object;\n            },\n            2,\n        ];", $file);
+        self::assertStringContainsString("            static function (): \Counter {\n                \$object = new \Counter;\n                \$object->up();\n                \$object->up();\n\n                return \$object;\n            },\n            2,\n        ];", $file);
         self::assertStringContainsString("        \$subject = \$subject();\n        self::assertSame(", $file);
         self::assertStringNotContainsString('Reflection', $file);
     }

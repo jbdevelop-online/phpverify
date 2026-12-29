@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Tests;
 
+use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -16,6 +17,7 @@ use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\Verification\InvariantChecker;
+use PHPVerify\Verification\VerificationScope;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
@@ -24,6 +26,41 @@ use PHPVerify\VerificationStatus;
  */
 final class InvariantTest extends TestCase
 {
+    public function testRevokedResultsAlsoRevokeTheDefaultsRelyingOnThem(): void
+    {
+        $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
+        $functions = new readonly class((new ParserFactory())->createForHostVersion(), $solver) extends FunctionVerifier {
+            public function verify(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
+            {
+                $read = $scope?->classes()->model('box')->method('read');
+                if ($read !== null && $scope->isImplicit($function)) {
+                    $scope->depend($function, $read);
+                }
+
+                return parent::verify($function, $scope);
+            }
+        };
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Invariant('$this->n >= 0')]
+            final class Box
+            {
+                #[\PHPVerify\Requires('$n >= 0')] #[\PHPVerify\Ensures('$this->n === $n')] public function __construct(private int $n) {}
+                #[\PHPVerify\Ensures('$result >= 0')] public function read(): int { return $this->n; }
+                #[\PHPVerify\Modifies('$this')] #[\PHPVerify\Ensures('true')] public function write(int $n): void { $this->n = $n; }
+            }
+            #[\PHPVerify\Invariant('$this->n >= 0')]
+            final class Plain { private int $n = 0; #[\PHPVerify\Ensures('$result >= 0')] public function n(): int { return $this->n; } }
+            #[\PHPVerify\Ensures('$result >= 0')] function rely(Plain $plain): int { return $plain->n(); }
+            PHP;
+        $results = array_column((new SourceVerifier($solver, functions: $functions))->verify($source), null, 'name');
+
+        self::assertSame(VerificationStatus::Unknown, $results['read']->status, $results['read']->message);
+        self::assertSame(VerificationStatus::Unknown, $results['n']->status, $results['n']->message);
+        self::assertSame(VerificationStatus::Unknown, $results['rely']->status, $results['rely']->message);
+        self::assertSame(['__construct', 'read', 'write', 'n', 'rely'], array_keys($results), 'The constructor of the defaults is not reported.');
+    }
+
     private const string RANGE = <<<'PHP'
         #[\PHPVerify\Invariant('$this->low <= $this->high')]
         final class Range
@@ -121,11 +158,25 @@ final class InvariantTest extends TestCase
         yield 'methods assume the invariant of their receiver' => [self::RANGE, 'check', $verified];
         yield 'invariant may be broken in between' => [self::RANGE, 'reset', $verified];
 
-        yield 'constructor must establish the invariant' => [str_replace("#[\\PHPVerify\\Requires('\$low <= \$high')]", '', self::RANGE), '__construct', $unknown, 'Cannot establish class invariant.'];
+        yield 'constructor must establish the invariant' => [str_replace("#[\\PHPVerify\\Requires('\$low <= \$high')]", '', self::RANGE), '__construct', VerificationStatus::Disproved, 'Class invariant violated.'];
 
         yield 'method must re-establish the invariant' => [str_replace('$this->high = $b; $this->low = $a;', '$this->high = $a; $this->low = $b;', str_replace("#[\\PHPVerify\\Ensures('\$this->low === \$a && \$this->high === \$b')]", "#[\\PHPVerify\\Ensures('true')]", self::RANGE)), 'reset', $unknown, 'Cannot establish class invariant.'];
 
         yield 'calls require the invariant of what they receive' => [str_replace('$this->high = $b; $this->low = $a;', '$this->check(); $this->high = $b; $this->low = $a;', self::RANGE), 'reset', $unknown, 'Cannot establish class invariant.'];
+
+        $counter = static fn (string $members, string $invariant = '$this->n >= 0'): string => "#[\\PHPVerify\\Invariant('{$invariant}')] final class Counter { {$members} "
+            . '#[\PHPVerify\Ensures(\'$result >= 0\')] public function n(): int { return $this->n; } '
+            . '#[\PHPVerify\Requires(\'$this->n < 9\')] #[\PHPVerify\Modifies(\'$this\')] #[\PHPVerify\Ensures(\'$this->n === \PHPVerify\old($this->n) + 1\')] public function add(): void { ++$this->n; } }';
+        yield 'property defaults establish the invariant without a constructor' => [$counter('private int $n = 0;'), 'n', $verified];
+        yield 'methods change an object created from its defaults' => [$counter('private int $n = 0;'), 'add', $verified];
+        yield 'constant default establishes the invariant' => [$counter('private const int FIRST = 2 + 1; private int $n = self::FIRST;', '$this->n >= 3'), 'n', $verified];
+        yield 'defaults of several properties establish the invariant' => [$counter('private int $n = 1; private ?int $limit = null; /** @var list<int> */ private array $seen = [];', '$this->n >= 0 && ($this->limit === null || $this->limit > 0) && \count($this->seen) === 0'), 'n', $verified];
+        yield 'property defaults violating the invariant' => [$counter('private int $n = -1;'), 'n', $unknown, 'it has no constructor and its property defaults are not verified: Class invariant violated.'];
+        yield 'property without a default under an invariant' => [$counter('private int $n;'), 'n', $unknown, 'it has no constructor initializing every property'];
+        yield 'default the analysis cannot evaluate' => [$counter('private int $n = UNKNOWN_LIMIT;'), 'n', $unknown, 'it has no constructor and its property defaults'];
+        yield 'constructor without a contract does not count as a default' => [$counter('private int $n = 0; public function __construct() {}'), 'n', $unknown, 'its constructor has no contract'];
+        yield 'inherited constructor' => ['class Base { protected function __construct() {} } ' . str_replace('class Counter', 'class Counter extends Base', $counter('private int $n = 0;')), 'n', $unknown, 'class inheritance is not supported'];
+        yield 'writing method without a contract costs trust in defaults' => [$counter('private int $n = 0; public function spoil(): void { $this->n = -1; }'), 'n', $unknown, 'method spoil may write properties'];
 
         yield 'unreachable broken return' => [str_replace('$this->low = $a; return 1;', 'if ($a !== $a) { return 1; } $this->low = $a; return 1;', self::RANGE), 'reset', $verified];
 
@@ -231,7 +282,7 @@ final class InvariantTest extends TestCase
             function ordered(Bounds $b): int { return 1; }
             PHP, 'ordered', $verified];
 
-        yield 'class without constructor is not trusted to hold its invariant' => [<<<'PHP'
+        yield 'class without constructor is trusted to hold the invariant its defaults establish' => [<<<'PHP'
             #[\PHPVerify\Invariant('$this->n === 0')]
             final class Zero
             {
@@ -239,7 +290,7 @@ final class InvariantTest extends TestCase
                 #[\PHPVerify\Ensures('$z->n === 0')]
                 public static function read(Zero $z): int { return 1; }
             }
-            PHP, 'read', $unknown];
+            PHP, 'read', $verified];
     }
 
     #[DataProvider('clients')]

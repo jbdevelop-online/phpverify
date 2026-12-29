@@ -42,6 +42,12 @@ final class StructuredInputTest extends GeneratedTestsTestCase
      */
     public static function implementations(): iterable
     {
+        yield 'objects created from property defaults' => [
+            '#[Invariant(\'$this->n >= 0\')] final class Counter { private int $n = 2; #[Modifies(\'$this\')] #[Requires(\'$this->n < 100\')] #[Ensures(\'$this->n === \PHPVerify\old($this->n) + 1\')] public function up(): void { $this->n = $this->n + 1; } #[Ensures(\'$result === $this->n\')] public function n(): int { return $this->n; } }',
+            ['private int $n = 2' => 'private int $n = 3', '$this->n + 1; }' => '$this->n + 2; }', 'return $this->n; }' => 'return 2; }'],
+            'Counter::n',
+            ['$this = new \Counter()' => 'returns 2', '$this = new \Counter()->up()' => 'returns 3'],
+        ];
         yield 'lists' => [
             '/** @param list<int> $xs */ #[Ensures(\'$result === \count($xs)\')] function size(array $xs): int { return \count($xs); } '
             . '/** @param list<int> $xs */ #[Ensures(\'\count($xs) > 0 && $result === $xs[0]\')] #[Throws(\UnderflowException::class, ensures: \'\count($xs) === 0\')] function first(array $xs): int { if (\count($xs) === 0) { throw new \UnderflowException(); } return $xs[0]; }',
@@ -134,7 +140,8 @@ final class StructuredInputTest extends GeneratedTestsTestCase
     {
         $use = ' #[Ensures(\'$result === 1\')] function f(C $c): int { return 1; }';
         yield 'constructor without a contract' => ['final class C { public function __construct() {} }' . $use, ['No C object can be constructed: the class has no verified public constructor.']];
-        yield 'no constructor' => ['final class C { public int $n = 0; }' . $use, ['No C object can be constructed: the class has no verified public constructor.']];
+        yield 'no constructor initializing a property' => ['final class C { public int $n; }' . $use, ['No C object can be constructed: the class has no verified public constructor.']];
+        yield 'defaults violating the invariant' => ['#[\PHPVerify\Invariant(\'$this->n > 0\')] final class C { private int $n = 0; }' . $use, ['No C object can be constructed: the class has no verified public constructor.']];
         yield 'private constructor' => ['final class C { #[Ensures(\'true\')] private function __construct() {} }' . $use, ['No C object can be constructed: the class has no verified public constructor.']];
         yield 'disproved constructor' => ['final class C { #[Ensures(\'$this->n === 2\')] public function __construct(public int $n) {} }' . $use, ['No C object can be constructed: the class has no verified public constructor.']];
         yield 'state from an internal object' => ['final class D { #[Ensures(\'true\')] public function __construct() {} } final class C { public D $d; #[Ensures(\'true\')] public function __construct() { $this->d = new D(); } }' . $use, ['No C object can be constructed: the value of property $d is not established.']];

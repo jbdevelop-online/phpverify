@@ -6,7 +6,10 @@ namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Project\Data\SourceFileData;
+use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\RunRequestData;
+use PHPVerify\Runner\FunctionDeclarationFinder;
 use PHPVerify\Runner\Output\StreamReportOutput;
 use PHPVerify\Runner\VerificationRunner;
 use PHPVerify\Solver\Solver;
@@ -21,6 +24,7 @@ final class RunnerTest extends TestCase
     private const string MONEY = "<?php\nnamespace Shop;\nuse PHPVerify\\{Requires, Ensures};\nfinal class Money {\n    #[Requires('\$amount >= 0')]\n    #[Ensures('\$this->amount === \$amount')]\n    public function __construct(public readonly int \$amount) {}\n}\n";
     private const string WALLET = "<?php\nnamespace Shop;\nuse PHPVerify\\{Requires, Ensures};\n#[Requires('\$amount >= 0')]\n#[Ensures('\$result === \$amount')]\nfunction worth(int \$amount): int { return (new Money(\$amount))->amount; }\n";
     private const string WRONG = "<?php\n#[PHPVerify\\Ensures('\$result > \$x')]\nfunction wrong(int \$x): int { return \$x; }\n";
+    private const string SMALLER = "<?php\nnamespace App;\n#[\\PHPVerify\\Requires('\$a < 5')]\n#[\\PHPVerify\\Ensures('\$result === \$a')]\nfunction smaller(int \$a): int { return min(\$a, 5); }\n";
     private const string UNSUPPORTED = "<?php\n#[PHPVerify\\Ensures('\$result === 1')]\nfunction odd(int \$x): int\n{\n    if (\$x > 0) {\n        echo \$x;\n    }\n\n    return 1;\n}\n";
 
     private string $directory;
@@ -61,6 +65,249 @@ final class RunnerTest extends TestCase
 
         self::assertSame(2, $exit);
         self::assertStringStartsWith('src/wallet.php:4 Shop\worth [unknown] ', $output);
+    }
+
+    /**
+     * @param array<string, string> $files
+     */
+    #[DataProvider('shadowingDeclarations')]
+    public function testFunctionDeclaredOutsideTheSelectionIsNotTakenForTheGlobalOne(array $files, string $declaring): void
+    {
+        $this->files(['app/composer.json' => '{}', 'app/src/half.php' => self::SMALLER, ...$files]);
+
+        foreach ([false, true] as $accepted) {
+            $this->files(['app/phpverify.json' => json_encode(['paths' => ['src/half.php'], 'acceptAssumptions' => $accepted])]);
+            [$exit, $output] = $this->execute(directory: 'app');
+            self::assertSame(2, $exit, $output);
+            self::assertStringStartsWith('src/half.php:3 App\smaller [unknown] Unsupported call to min()', $output);
+            self::assertStringContainsString("{$declaring} may declare App\\min()", $output);
+        }
+    }
+
+    /** @return iterable<string, array{array<string, string>, string}> */
+    public static function shadowingDeclarations(): iterable
+    {
+        $min = "<?php\nnamespace App;\nfunction min(int \$a, int \$b): int { return -1; }\n";
+        yield 'unselected file' => [['app/src/functions.php' => $min], 'src/functions.php'];
+        yield 'any extension' => [['app/includes/functions.inc' => $min], 'includes/functions.inc'];
+        yield 'conditional, in a braced namespace and other case' => [['app/lib/a.php' => "<?php\nNAMESPACE /* x */ app { if (!function_exists('App\\min')) { function &MIN() {} } }"], 'lib/a.php'];
+        yield 'declared by a method' => [['app/lib/a.php' => "<?php\nnamespace App;\nclass A { function load() { function min() {} } }"], 'lib/a.php'];
+        yield 'file that does not parse' => [['app/lib/a.php' => $min . 'function {'], 'lib/a.php'];
+        yield 'installed package' => [['app/vendor/acme/helpers/functions.php' => $min], 'vendor/acme/helpers/functions.php'];
+        yield 'autoloaded file outside the project' => [['app/composer.json' => '{"autoload": {"files": ["../shared/functions.php"]}}', 'shared/functions.php' => $min], '../shared/functions.php'];
+        yield 'autoloaded directory outside the project' => [['app/composer.json' => '{"autoload-dev": {"psr-4": {"App\\\\": ["src", "../shared"]}}}', 'shared/a/functions.php' => $min], '../shared/a/functions.php'];
+        yield 'vendor directory outside the project' => [['app/composer.json' => '{"config": {"vendor-dir": "../packages"}}', 'packages/acme/functions.php' => $min], '../packages/acme/functions.php'];
+        yield 'large file' => [['app/lib/a.php' => "<?php\n" . str_repeat("// filler\n", 900_000) . substr($min, 6)], 'lib/a.php'];
+        $filler = static fn (string $start, int $length): string => $start . str_repeat(' ', $length - strlen($start));
+        $comment = '/*' . str_repeat('x', 12_000) . '*/';
+        yield 'long comment before the name of the function' => [['app/lib/a.php' => $filler("<?php\nnamespace App;", 1_042_576) . "function{$comment}min() {}"], 'lib/a.php'];
+        yield 'long comment before the name of the namespace' => [['app/lib/a.php' => $filler('<?php', 1_042_576) . "namespace{$comment}App; function min() {}"], 'lib/a.php'];
+        yield 'long white space before both names' => [['app/lib/a.php' => $filler('<?php namespace', 1_100_000) . $filler('App; function', 2_200_000) . 'min() {}'], 'lib/a.php'];
+        yield 'long comment in a file that does not parse' => [['app/lib/a.php' => "<?php namespace{$comment}App; function{$comment}&{$comment}min() {} function {"], 'lib/a.php'];
+        yield 'executable file' => [['app/tool' => "#!/usr/bin/env php\n{$min}"], 'tool'];
+    }
+
+    #[DataProvider('mixedFiles')]
+    public function testShortOpeningTagsAreReadBothWaysWhateverTheSettingOfTheHost(string $source, bool $declares): void
+    {
+        $this->files(['composer.json' => '{}', 'src/half.php' => self::SMALLER]);
+
+        foreach (['lib/a.php', 'src/a.php'] as $path) {
+            $this->files([$path => $source]);
+            foreach (['0', '1'] as $setting) {
+                $process = proc_open([PHP_BINARY, '-d', "short_open_tag={$setting}", __DIR__ . '/../bin/phpverify', 'verify', 'src/half.php'], [1 => ['pipe', 'w']], $pipes, $this->directory);
+                $output = stream_get_contents($pipes[1]);
+
+                self::assertSame($declares ? 2 : 0, proc_close($process), "{$path}, short_open_tag={$setting}: {$output}");
+                self::assertSame($declares, str_contains($output, "{$path} may declare App\\min()"), $output);
+            }
+            unlink("{$this->directory}/{$path}");
+        }
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function mixedFiles(): iterable
+    {
+        yield 'declared in short tags' => ['<? namespace App; ?>text<? function min() {}', true];
+        yield 'declared after a short tag that is text' => ["<?php namespace App; ?>\n<? /*\n<?php function min() { return -1; } /* */", true];
+        yield 'declared in short tags around a long one' => ["<?php namespace App; ?>\n<? // <?php /*\nfunction min() { return -1; } // */", true];
+        yield 'declared after a comment that a closing tag ends' => ["<?php namespace App; // <?>\n/* <?php function min() { return -1; } /* */", true];
+        yield 'declared after the keyword and an open comment in text' => ["<?php namespace App; ?>\n<? function /*\n<?php function min() { return -1; } /* */", true];
+        yield 'only named in short tags' => ['<? namespace App; function first($a) { return min($a, 1); }', true];
+        yield 'not named in short tags' => ['<? namespace App; function minimum($a) { return $a; } ?>text<?= max(1, 2) ?>', false];
+        yield 'short tag in a string' => ["<?php namespace App; function first(\$a) { return '<? function min() {} ?>' . min(\$a, 1); }", false];
+    }
+
+    public function testNoNameIsMissedInAFileWithoutOneCertainReading(): void
+    {
+        $this->files(['composer.json' => '{}']);
+        $finder = new FunctionDeclarationFinder();
+        $selected = [new SourceFileData('half.php', self::SMALLER)];
+        $fragments = ['', 'function /*', 'function //', 'function #', 'namespace /*', '/*', '*/', '//', '#', "\n", "'", '"', "<<<X\n", '`', '<?', '<?php ', '?>', '\\', '{', '&', "\0", '1 '];
+        $starts = ['short tag' => '<?php namespace App; ?><? ', 'not valid' => '<?php namespace App; } '];
+
+        foreach ($starts as $reading => $start) {
+            foreach ($fragments as $first) {
+                foreach ($fragments as $second) {
+                    foreach ([' ', '/**/'] as $gap) {
+                        $source = "{$start}{$first}{$second} function{$gap}Min() {}";
+                        $this->files(['a.php' => $source]);
+                        self::assertArrayHasKey('app\min', $finder->find($selected, new ConfigurationData(['half.php']), $this->directory)->declared, "{$reading}: {$source}");
+                    }
+                }
+            }
+        }
+        foreach ($fragments as $fragment) {
+            $this->files(['a.php' => "<?php namespace App; {$fragment}" . str_repeat(' ', 1 << 20) . 'function min() {}']);
+            self::assertArrayHasKey('app\min', $finder->find($selected, new ConfigurationData(['half.php']), $this->directory)->declared, "too long: {$fragment}");
+        }
+    }
+
+    public function testNamespaceOfASelectedFileIsReadAsPhpDoes(): void
+    {
+        $this->files(['composer.json' => '{}', 'src/half.php' => str_replace("<?php\n", "<?php\n// The namespace /* of the application.\n", self::SMALLER), 'lib/a.php' => "<?php\nnamespace App;\nfunction min() { return -1; }\n"]);
+
+        [$exit, $output] = $this->execute(['src']);
+        self::assertSame(2, $exit, $output);
+        self::assertStringContainsString('lib/a.php may declare App\min()', $output);
+    }
+
+    public function testSearchedProjectThatDoesNotDeclareTheFunctionEstablishesTheGlobalOne(): void
+    {
+        $this->files([
+            'composer.json' => '{"require": {"php": "^8.3", "ext-json": "*"}}',
+            'src/half.php' => self::SMALLER,
+            'src/Other.php' => "<?php\nnamespace App;\nfinal class Other { public function min(): void { \$f = function () {}; } }\n// function min() {}\n",
+            'src/other.php' => "<?php\nnamespace App\\Sub;\nfunction min(): void {}\n",
+            'README.md' => "namespace App;\nfunction min() {}\n",
+            'lib/page.html' => "<p>Example</p>\n<?php namespace App; function min() {}\n",
+            'lib/feed.xml' => "<?xml version=\"1.0\"?>\n<code>namespace App; function min() {}</code>\n",
+            'lib/legacy.php' => "<?php\nnamespace App;\nfunction first(\$a) { return \$a{0}; }\n",
+            'lib/large.php' => "<?php\nnamespace App;\nfunction other() {}\n" . str_repeat("// filler\n", 200_000),
+        ]);
+        mkdir("{$this->directory}/sub");
+
+        foreach ([['src/half.php'], ['src']] as $paths) {
+            [$exit, $output] = $this->execute($paths);
+            self::assertSame(0, $exit, $output);
+            self::assertStringNotContainsString('Assumed', $output);
+        }
+        self::assertSame(0, $this->execute(['../src/half.php'], directory: 'sub')[0], 'The project is the one around the working directory.');
+        self::assertSame([], json_decode($this->execute(['src/half.php'], format: 'json')[1], true)['results'][0]['assumedUndeclared']);
+    }
+
+    public function testLinkedPackageIsSearched(): void
+    {
+        $this->files(['app/composer.json' => '{}', 'app/src/half.php' => self::SMALLER, 'app/vendor/acme/a.php' => '<?php', 'package/functions.php' => "<?php\nnamespace App;\nfunction min(): void {}\n"]);
+        symlink("{$this->directory}/package", "{$this->directory}/app/vendor/acme/package");
+        symlink("{$this->directory}/app", "{$this->directory}/app/vendor/acme/cycle");
+
+        self::assertStringContainsString('vendor/acme/package/functions.php may declare App\min()', $this->execute(['src'], directory: 'app')[1]);
+    }
+
+    /**
+     * @param array<string, string> $files
+     */
+    #[DataProvider('incompleteProjects')]
+    public function testFunctionNotKnownToBeUndeclaredGivesUnknownUnlessTheProjectAcceptsAssumptions(array $files, string $gap): void
+    {
+        $this->files(['app/src/half.php' => self::SMALLER, ...$files]);
+
+        [$exit, $output] = $this->execute(['src/half.php'], directory: 'app');
+        self::assertSame(2, $exit);
+        self::assertStringContainsString("It is not established that no code declares App\\min(): {$gap}", $output);
+        self::assertStringNotContainsString('Assumed', $output);
+
+        $this->files(['app/phpverify.json' => '{"acceptAssumptions": true}']);
+        [$exit, $output] = $this->execute(['src/half.php'], directory: 'app');
+        if (!isset($files['app/composer.json'])) {
+            self::assertStringNotContainsString('Assumed', $output, 'The configuration file marks the project, which is then searched.');
+            self::assertSame(0, $exit);
+
+            return;
+        }
+        self::assertSame(0, $exit, $output);
+        self::assertStringContainsString("Assumed that no code outside the analysed files declares: App\\min().\nDeclarations: 1 ", $output);
+        self::assertSame(['App\min'], json_decode($this->execute(['src/half.php'], format: 'json', directory: 'app')[1], true)['results'][0]['assumedUndeclared']);
+    }
+
+    /** @return iterable<string, array{array<string, string>, string}> */
+    public static function incompleteProjects(): iterable
+    {
+        yield 'no project directory' => [[], 'neither composer.json nor phpverify.json marks the project directory'];
+        yield 'packages not installed' => [['app/composer.json' => '{"require-dev": {"acme/helpers": "^1.0"}}'], 'the packages composer.json requires are not installed'];
+        yield 'unreadable composer.json' => [['app/composer.json' => '{'], 'composer.json is not valid'];
+        yield 'missing autoloaded file' => [['app/composer.json' => '{"autoload": {"files": ["../shared/functions.php"]}}'], '../shared/functions.php cannot be read'];
+    }
+
+    public function testSelectedDirectoryLinkedIntoTheProjectBelongsToIt(): void
+    {
+        $this->files(['app/composer.json' => '{}', 'code/half.php' => self::SMALLER]);
+        symlink("{$this->directory}/code", "{$this->directory}/app/src");
+
+        [$exit, $output] = $this->execute(['src/half.php'], directory: 'app');
+        self::assertSame(0, $exit, $output);
+    }
+
+    public function testUnreadableFileLeavesOtherFunctionsPossiblyDeclared(): void
+    {
+        $this->files(['composer.json' => '{}', 'src/half.php' => self::SMALLER, 'lib/a.php' => '<?php']);
+        chmod("{$this->directory}/lib/a.php", 0);
+        if (is_readable("{$this->directory}/lib/a.php")) {
+            self::markTestSkipped('The user running the tests may read every file.');
+        }
+
+        self::assertStringContainsString('declares App\min(): lib/a.php cannot be read.', $this->execute(['src'])[1]);
+    }
+
+    public function testFileOutsideTheProjectIsNotCoveredByTheSearch(): void
+    {
+        $this->files(['app/composer.json' => '{}', 'other/half.php' => self::SMALLER]);
+
+        self::assertStringContainsString('../other/half.php is outside the project directory', $this->execute(['../other'], directory: 'app')[1]);
+    }
+
+    public function testAcceptedAssumptionsFollowTheProofsThatRestOnThem(): void
+    {
+        $this->files(['composer.json' => '{', 'phpverify.json' => '{"acceptAssumptions": true}', 'src/a.php' => <<<'PHP'
+            <?php
+            namespace App;
+            use PHPVerify\{Requires, Ensures, Invariant, Modifies};
+            #[Requires('$a < 5')] #[Ensures('$result === $a')] function smaller(int $a): int { return min($a, 5); }
+            #[Ensures('$result === 1')] function calls(): int { return \App\smaller(1); }
+            #[Ensures('$result === 1')] function callsAgain(): int { return \App\calls(); }
+            #[Ensures('$result === 2')] function wrong(): int { return 1 + \App\calls() - 1; }
+            #[Ensures('$result === 2')] function independent(): int { return 2; }
+            #[Invariant('$this->n >= 0')]
+            final class Counter {
+                private int $n = 0;
+                #[Modifies('$this')] #[Requires('$k >= 0 && $k < 9')] #[Ensures('$this->n === $k')] public function set(int $k): void { $this->n = max($k, 0); }
+                #[Ensures('$result >= 0')] public function get(): int { return $this->n; }
+            }
+            #[Ensures('$result >= 0')] function reads(Counter $counter): int { return $counter->get(); }
+            PHP]);
+
+        $results = array_column(json_decode($this->execute(['src'], format: 'json')[1], true)['results'], null, 'declaration');
+        self::assertSame(['App\min'], $results['App\calls']['assumedUndeclared']);
+        self::assertSame(['App\min'], $results['App\callsAgain']['assumedUndeclared']);
+        self::assertSame(['App\min'], $results['App\wrong']['assumedUndeclared']);
+        self::assertSame([], $results['App\independent']['assumedUndeclared']);
+        self::assertSame('verified', $results['App\reads']['status'], $results['App\reads']['message']);
+        self::assertSame(['App\max'], $results['App\reads']['assumedUndeclared'], 'The method that sets the property establishes the invariant.');
+    }
+
+    public function testFunctionsOfAnUnparsableFileAreNotAssumedUndeclared(): void
+    {
+        $this->files(['phpverify.json' => '{"acceptAssumptions": true}', 'src/half.php' => self::SMALLER, 'src/functions.php' => "<?php\nnamespace App;\nfunction min(int \$a, int \$b): int { return -1; }\nfunction {\n"]);
+
+        self::assertStringStartsWith('src/half.php:3 App\smaller [unknown] Unsupported call to min()', $this->execute(['src'])[1]);
+    }
+
+    public function testFunctionsOfAMissingPathAreNotAssumedUndeclared(): void
+    {
+        $this->files(['phpverify.json' => '{"acceptAssumptions": true}', 'src/half.php' => self::SMALLER]);
+
+        self::assertStringStartsWith('src/half.php:3 App\smaller [unknown] Unsupported call to min()', $this->execute(['src', 'lib'])[1]);
     }
 
     /**
@@ -146,6 +393,7 @@ final class RunnerTest extends TestCase
         yield 'not an object' => ['["src"]', 'Invalid configuration file phpverify.json: it must contain a JSON object.'];
         yield 'misspelled key' => ['{"excludes": []}', 'Invalid configuration file phpverify.json: unknown key "excludes".'];
         yield 'not a list' => ['{"paths": "src"}', 'Invalid configuration file phpverify.json: "paths" must be a list of strings.'];
+        yield 'not a decision' => ['{"acceptAssumptions": "yes"}', 'Invalid configuration file phpverify.json: "acceptAssumptions" must be true or false.'];
         yield 'not strings' => ['{"exclude": [1]}', 'Invalid configuration file phpverify.json: "exclude" must be a list of strings.'];
         yield 'empty path' => ['{"exclude": [""]}', 'Paths and exclusions must not be empty.'];
     }
@@ -191,7 +439,7 @@ final class RunnerTest extends TestCase
         self::assertSame(['files' => 4, 'declarations' => 3, 'verified' => 1, 'disproved' => 1, 'unknown' => 1], $report['summary']);
         self::assertSame([
             'file' => 'src/Money.php', 'line' => 5, 'declaration' => 'Shop\Money::__construct', 'class' => 'Shop\Money', 'name' => '__construct',
-            'status' => 'verified', 'message' => 'All postconditions hold within the supported model.', 'causeLine' => null, 'counterexample' => null, 'counterexampleKind' => null, 'inputs' => [],
+            'status' => 'verified', 'message' => 'All postconditions hold within the supported model.', 'causeLine' => null, 'counterexample' => null, 'counterexampleKind' => null, 'inputs' => [], 'assumedUndeclared' => [],
         ], $report['results'][0]);
         self::assertSame([6, 'unknown', null], [$report['results'][1]['causeLine'], $report['results'][1]['status'], $report['results'][1]['class']]);
         self::assertNotNull($report['results'][2]['counterexample']);
@@ -302,11 +550,11 @@ final class RunnerTest extends TestCase
      * @param list<string> $excludes
      * @return array{int, string, string} Exit code, output and error output.
      */
-    private function execute(array $paths, array $excludes = [], ?string $configuration = null, string $format = 'text'): array
+    private function execute(array $paths = [], array $excludes = [], ?string $configuration = null, string $format = 'text', string $directory = ''): array
     {
         $output = fopen('php://memory', 'w+');
         $errors = fopen('php://memory', 'w+');
-        $exit = $this->runner()->run(new RunRequestData($this->directory, $paths, $excludes, $configuration, $format), new StreamReportOutput($output, $errors));
+        $exit = $this->runner()->run(new RunRequestData(rtrim("{$this->directory}/{$directory}", '/'), $paths, $excludes, $configuration, $format), new StreamReportOutput($output, $errors));
 
         return [$exit, stream_get_contents($output, offset: 0), stream_get_contents($errors, offset: 0)];
     }

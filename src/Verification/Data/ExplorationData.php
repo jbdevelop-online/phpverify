@@ -67,6 +67,37 @@ final readonly class ExplorationData
     }
 
     /**
+     * Lists the parts of the contract an execution may violate.
+     *
+     * Together with exact paths and {@see modelled()} inputs, a violation is a fact about the function.
+     *
+     * @return array<string, string> Boolean SMT condition by description; parts that cannot be violated are left out.
+     */
+    public function contractViolations(): array
+    {
+        $violations = ['postcondition' => $this->violation()];
+        foreach ([ObligationEnum::ClassInvariant, ObligationEnum::ClassTransition] as $obligation) {
+            $violations[$obligation->description()] = SmtBuilder::or(...$this->obligations->conditions($obligation));
+        }
+
+        return array_filter($violations, static fn (string $violation): bool => $violation !== SmtBuilder::false());
+    }
+
+    /**
+     * States for which inputs the contract is undefined, as where it divides by zero.
+     *
+     * While such an input is possible the contract itself is in question, so no violation of it is concluded.
+     *
+     * @return string Boolean SMT condition; false when the contract is defined for all inputs.
+     */
+    public function undefinedContract(): string
+    {
+        $undefined = SmtBuilder::or(...$this->obligations->conditions(ObligationEnum::ContractDefinedness));
+
+        return $undefined === SmtBuilder::false() ? $undefined : SmtBuilder::and($this->precondition, $undefined);
+    }
+
+    /**
      * Restricts the paths to executions that PHP performs as modelled.
      *
      * Where an operation may overflow, for example, the model goes on with a value PHP does not compute.

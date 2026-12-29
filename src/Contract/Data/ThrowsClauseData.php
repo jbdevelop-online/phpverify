@@ -13,10 +13,10 @@ final readonly class ThrowsClauseData
 {
     /**
      * @param Name $exception Resolved name of the permitted class, which includes its subclasses.
-     * @param string $ensures Condition in PHP syntax that holds when a matching exception leaves the function.
+     * @param ContractExpressionData $ensures Condition that holds when a matching exception leaves the function.
      */
     public function __construct(
         public Name $exception,
-        public string $ensures,
+        public ContractExpressionData $ensures,
     ) {}
 }

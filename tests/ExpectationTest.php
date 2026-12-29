@@ -225,6 +225,52 @@ final class ExpectationTest extends GeneratedTestsTestCase
         self::assertStringNotContainsString("\nnamespace", $this->render($this->plansOf('#[Ensures(\'$result === 1\')] function f(): int { return 1; }'), '')['FFunctionContractTest.php']);
     }
 
+    public function testCodeIsWrittenInTheCommonStyle(): void
+    {
+        $files = $this->render($this->plansOf(<<<'PHP'
+            namespace One;
+            final class Unit { #[Ensures('true')] public function __construct() {} }
+            final class Refused extends \RuntimeException {}
+            namespace Two;
+            use PHPVerify\{Ensures, Throws};
+            final class Unit { #[Ensures('true')] public function __construct() {} }
+            final class Parser
+            {
+                #[Ensures('$result === $x && $x > 3')]
+                #[Throws(\One\Refused::class, ensures: '$x <= 3')]
+                public static function checkedURL_of(int $x, \One\Unit $one, Unit $two): int { if ($x <= 3) { throw new \One\Refused(); } return $x; }
+            }
+            PHP));
+        $file = $files['Two/ParserContractTest.php'];
+
+        self::assertStringContainsString(<<<'PHP'
+            namespace Generated\Two;
+
+            use One\Refused;
+            use One\Unit;
+            use PHPUnit\Framework\Attributes\DataProvider;
+            use PHPUnit\Framework\TestCase;
+            use Two\Parser;
+
+            /**
+             * Samples of the verified contracts of \Two\Parser.
+             */
+            final class ParserContractTest extends TestCase
+            {
+            PHP, $file);
+        self::assertStringContainsString("    public function test_checked_url_of_returns(int \$x, Unit \$one, \\Two\\Unit \$two, int \$expected): void\n", $file, 'Only one of two classes can have the short name.');
+        self::assertStringContainsString("    public function test_checked_url_of_throws_one_refused(int \$x, Unit \$one, \\Two\\Unit \$two): void\n    {\n        \$this->expectException(Refused::class);\n", $file);
+        self::assertStringContainsString(' => [4, new Unit, new \Two\Unit, 4];', $file);
+    }
+
+    public function testClassesOfTheNamespaceOfTheTestAreNotImported(): void
+    {
+        $file = $this->render($this->plansOf('namespace App; final class TestCase { #[Ensures(\'$result === 1\')] public static function one(): int { return 1; } }'), '')['App/TestCaseContractTest.php'];
+
+        self::assertStringContainsString("namespace App;\n\nuse PHPUnit\\Framework\\Attributes\\DataProvider;\nuse PHPUnit\\Framework\\TestCase;\n\n", $file);
+        self::assertStringContainsString('self::assertSame($expected, \App\TestCase::one());', $file, 'The base class of the test has the short name.');
+    }
+
     public function testMarkerRecognisesEdits(): void
     {
         $marker = new GeneratedFileMarker();

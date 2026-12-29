@@ -9,6 +9,7 @@ use PHPVerify\Analysis\Data\ThrowPointData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Type\ThrowableType;
+use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\Data\ThrowsClauseData;
 use PHPVerify\Contract\ThrowableRegistry;
 use PHPVerify\Verification\Data\ExceptionalOutcomeData;
@@ -22,7 +23,7 @@ use PHPVerify\Verification\Data\ExceptionalOutcomeData;
  */
 final readonly class ExceptionalContract
 {
-    /** @var array<string, list<string>> */
+    /** @var array<string, list<ContractExpressionData>> */
     private array $conditions;
 
     /** @var array<string, string> */
@@ -31,7 +32,7 @@ final readonly class ExceptionalContract
     /**
      * @param list<ThrowsClauseData> $clauses Declarations of the function.
      * @param ThrowableRegistry $classes Exception classes of the source.
-     * @param \Closure(list<string>, array<string, ExpressionData>): ExpressionData $compile Compiles a conjunction of contract expressions.
+     * @param \Closure(list<ContractExpressionData>, array<string, ExpressionData>): ExpressionData $compile Compiles a conjunction of contract expressions.
      * @param HeapScope $heaps Heap services of contract compilation.
      * @throws UnsupportedException When a declared class is not a supported exception.
      */

@@ -770,14 +770,14 @@ final class SourceVerifierTest extends TestCase
             'Cannot establish operation safety.',
         ];
 
-        yield 'unsupported unqualified intdiv in a namespace' => [
+        yield 'unqualified intdiv in a namespace' => [
             <<<'PHP'
             namespace App;
             #[\PHPVerify\Ensures('true')]
             function quotient(int $x): int { return intdiv($x, 2); }
             PHP,
             VerificationStatus::Unknown,
-            'Unsupported call to intdiv()',
+            'To call the PHP function, write \intdiv().',
         ];
 
         yield 'unsupported imported intdiv' => [

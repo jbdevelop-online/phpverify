@@ -250,8 +250,8 @@ final class ObservationTest extends GeneratedTestsTestCase
     {
         $tests = (new GeneratedTestReader())->tests('<?php class T { function testA($x, $state) {} function provideA() { yield \'one\' => [[\'$x\' => 1], [\'$s->n()\' => 2, \'plain\' => 3]]; } }');
 
-        self::assertSame(["testA 'one'", 'testA \'one\' $s->n()'], array_keys($tests));
-        self::assertSame('2', $tests['testA \'one\' $s->n()']);
+        self::assertSame(["test_a 'one'", 'test_a \'one\' $s->n()'], array_keys($tests));
+        self::assertSame('2', $tests['test_a \'one\' $s->n()']);
     }
 
     public function testTheCaughtExceptionDoesNotReplaceAParameter(): void

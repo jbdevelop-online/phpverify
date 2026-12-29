@@ -19,6 +19,7 @@ final readonly class VerificationResult
      * @param int|null $causeLine Line of the statement or operation the outcome is about, when one is known.
      * @param array<string, string> $inputs Inputs of the counterexample: PHP code of the value by expression, such as `$this->size`.
      * @param CounterexampleKind|null $kind Whether running the code certainly reaches the counterexample; null without one.
+     * @param list<string> $assumedUndeclared Namespaced functions that the outcome assumes no code outside the analysed source declares, since an unqualified call would invoke them.
      */
     public function __construct(
         public string $name,
@@ -30,6 +31,7 @@ final readonly class VerificationResult
         public ?int $causeLine = null,
         public array $inputs = [],
         public ?CounterexampleKind $kind = null,
+        public array $assumedUndeclared = [],
     ) {}
 
     /**
@@ -42,7 +44,7 @@ final readonly class VerificationResult
      */
     public function withCounterexample(?string $model, array $inputs, CounterexampleKind $kind): self
     {
-        return new self($this->name, $this->line, $this->status, $this->message, $model, $this->class, $this->causeLine, $inputs, $kind);
+        return new self($this->name, $this->line, $this->status, $this->message, $model, $this->class, $this->causeLine, $inputs, $kind, $this->assumedUndeclared);
     }
 
     /**
@@ -53,7 +55,18 @@ final readonly class VerificationResult
      */
     public function inClass(?string $class): self
     {
-        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $class, $this->causeLine, $this->inputs, $this->kind);
+        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $class, $this->causeLine, $this->inputs, $this->kind, $this->assumedUndeclared);
+    }
+
+    /**
+     * Returns the result naming the functions it assumes to be undeclared.
+     *
+     * @param list<string> $functions Fully qualified function names.
+     * @return self Same result with these functions.
+     */
+    public function assuming(array $functions): self
+    {
+        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $this->class, $this->causeLine, $this->inputs, $this->kind, $functions);
     }
 
     /**

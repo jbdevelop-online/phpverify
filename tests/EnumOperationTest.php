@@ -139,12 +139,12 @@ final class EnumOperationTest extends ProjectTestCase
         $caller = static fn (string $ensures, string $signature, string $body): string => "#[\\PHPVerify\\Ensures('{$ensures}')] function f{$signature} { {$body} }";
 
         yield 'method on every case' => [$price('return $this->value;', '$result === $this->value'), '', 'Size::price', $verified];
-        yield 'method wrong for one case' => [$price('return $this->value - 2;'), '', 'Size::price', $unknown, 'contract compatibility'];
+        yield 'method wrong for one case' => [$price('return $this->value - 2;'), '', 'Size::price', VerificationStatus::Disproved, 'Postcondition violated.'];
         yield 'contract weaker than the interface\'s' => [$price('return $this === self::S ? 0 : $n;', 'true'), '', 'Size::price', $unknown, 'contract compatibility'];
         yield 'interface contract met without repeating it' => [$price('return $this->value;', 'true'), '', 'Size::price', $verified];
         yield 'method returning self' => [$next, '', 'Size::next', $verified];
         yield 'static method' => [$of, '', 'Size::of', $verified];
-        yield 'self in a contract' => ['#[\PHPVerify\Ensures(\'$result === self::S\')] public static function least(): self { return self::S; }', '', 'Size::least', $unknown, 'relative class name'];
+        yield 'self in a contract' => ['#[\PHPVerify\Ensures(\'$result === self::S\')] public static function least(): self { return self::S; }', '', 'Size::least', $verified];
         yield 'method called on a parameter' => [$next, $caller('$result === ($s === \App\Size::S ? \App\Size::L : \App\Size::S)', '(Size $s): Size', 'return $s->next();'), 'f', $verified];
         yield 'method called on a case' => [$next, $caller('$result === \App\Size::L', '(): Size', 'return Size::S->next();'), 'f', $verified];
         yield 'callee declared after its caller' => ['#[\PHPVerify\Ensures(\'$result === $this\')] public function twice(): self { return $this->next()->next(); }' . $next, '', 'Size::twice', $verified];
@@ -156,7 +156,7 @@ final class EnumOperationTest extends ProjectTestCase
         yield 'undeclared method' => ['', $caller('true', '(Size $s): int', 'return $s->other();'), 'f', $unknown, 'accessible instance method'];
         yield 'self in a class' => ['', 'final class Box { #[\PHPVerify\Ensures(\'true\')] public function same(): self { return $this; } }', 'Box::same', $verified];
         yield 'invariant over the value of a case' => ['', '#[\PHPVerify\Invariant(\'$this->count >= $this->size->value\')] final class Box { #[\PHPVerify\Requires(\'$count >= $size->value\')] #[\PHPVerify\Ensures(\'$this->count === $count\')] public function __construct(private int $count, private Size $size) {} #[\PHPVerify\Ensures(\'$result > 0\')] public function count(): int { return $this->count; } }', 'Box::count', $verified];
-        yield 'invariant broken' => ['', '#[\PHPVerify\Invariant(\'$this->count >= $this->size->value\')] final class Box { #[\PHPVerify\Ensures(\'$this->count === $count\')] public function __construct(private int $count, private Size $size) {} }', 'Box::__construct', $unknown, 'invariant'];
+        yield 'invariant broken' => ['', '#[\PHPVerify\Invariant(\'$this->count >= $this->size->value\')] final class Box { #[\PHPVerify\Ensures(\'$this->count === $count\')] public function __construct(private int $count, private Size $size) {} }', 'Box::__construct', VerificationStatus::Disproved, 'Class invariant violated.'];
     }
 
     public function testUnitEnumsMayDeclareTheirOwnConversions(): void

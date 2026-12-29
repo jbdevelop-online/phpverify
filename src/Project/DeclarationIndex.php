@@ -5,18 +5,20 @@ declare(strict_types=1);
 namespace PHPVerify\Project;
 
 use PhpParser\Node;
-use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Contract\Data\FunctionEvidenceData;
+use PHPVerify\Contract\Data\LexicalScopeData;
+use PHPVerify\Contract\FunctionNameResolver;
 
 /**
  * Declarations of separately parsed files, shared so that one file can use the contracts of another.
  *
  * Every file keeps its own nodes, whose names were resolved with the namespace and imports of that file alone.
  * Which files a program loads, and in which order, is not known. A name declared in more than one file is therefore
- * ambiguous, whatever kind of declaration uses it and even if one is conditional. An unqualified call in a namespace
- * may fall back to a global function unless its own file declares the namespaced one.
+ * ambiguous, whatever kind of declaration uses it and even if one is conditional. FunctionNameResolver
+ * decides what an unqualified call in a namespace invokes.
  */
 final class DeclarationIndex
 {
@@ -25,14 +27,17 @@ final class DeclarationIndex
 
     /**
      * @param list<list<Node>> $files Name-resolved top-level nodes of each file.
+     * @param FunctionEvidenceData $outside What is known about the functions that code outside these files declares.
      */
-    public function __construct(array $files)
+    public function __construct(array $files, FunctionEvidenceData $outside)
     {
         $declared = array_map($this->declaredNames(...), $files);
         $counts = array_count_values(array_merge(...array_map(array_keys(...), $declared)));
         $shared = array_filter($counts, static fn (int $count): bool => $count > 1);
+        $functions = array_map(FunctionNameResolver::declaredIn(...), $files);
+        $all = array_merge(...$functions);
         foreach ($files as $index => $nodes) {
-            $this->withdrawUncertainCalls($nodes, $declared[$index], $counts);
+            $this->resolveFunctions($nodes, new FunctionNameResolver($functions[$index], $all, $outside));
         }
 
         $nodes = array_merge(...$files);
@@ -67,20 +72,16 @@ final class DeclarationIndex
     }
 
     /**
-     * Withdraws the namespaced name of each unqualified call that only another file declares.
+     * Resolves the unqualified function calls of a file, and lets its contracts resolve theirs in the same way.
      *
-     * @param list<Node> $nodes Nodes of the calling file.
-     * @param array<string, true> $own Names the file declares.
-     * @param array<string, int> $counts Number of files declaring each name.
+     * @param list<Node> $nodes Nodes of the file.
+     * @param FunctionNameResolver $functions Resolver for the file.
      */
-    private function withdrawUncertainCalls(array $nodes, array $own, array $counts): void
+    private function resolveFunctions(array $nodes, FunctionNameResolver $functions): void
     {
-        foreach ((new NodeFinder())->findInstanceOf($nodes, FuncCall::class) as $call) {
-            $name = $call->name instanceof Name ? $call->name->getAttribute('namespacedName') : null;
-            $key = $name instanceof Name ? self::functionKey($name) : null;
-            if ($key !== null && isset($counts[$key]) && !isset($own[$key])) {
-                $call->name->setAttribute('namespacedName', null);
-            }
+        $functions->resolve($nodes);
+        foreach ((new NodeFinder())->find($nodes, static fn (Node $node): bool => LexicalScopeData::of($node) !== null) as $node) {
+            LexicalScopeData::of($node)?->withFunctions($functions)->record($node);
         }
     }
 

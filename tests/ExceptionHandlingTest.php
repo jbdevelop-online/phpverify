@@ -66,7 +66,7 @@ final class ExceptionHandlingTest extends TestCase
         $throws = static fn (string $class, string $condition = 'true'): string => "#[\\PHPVerify\\Throws({$class}::class, ensures: '{$condition}')] #[\\PHPVerify\\Ensures('true')]";
 
         yield 'caught exception' => [$ensures('$result === 1 && $x <= 0 || $result === 2 && $x > 0'), 'try { positive($x); } catch (Low $e) { return 1; } return 2;', $verified];
-        yield 'wrong result of a clause' => [$ensures('$result === 2'), 'if ($x === 1) { throw new Low(); } try { throw new Low(); } catch (Low $e) { return 1; }', $unknown];
+        yield 'wrong result of a clause' => [$ensures('$result === 2'), 'if ($x === 1) { throw new Low(); } try { throw new Low(); } catch (Low $e) { return 1; }', VerificationStatus::Disproved];
         yield 'wrong result of an exact clause' => [$ensures('$result === 2'), 'try { throw new Low(); } catch (Low $e) { return 1; }', VerificationStatus::Disproved];
         yield 'clause without a variable' => [$ensures('$result === 1'), 'try { throw new Low(); } catch (Low) { return 1; }', $verified];
         yield 'parent class' => [$ensures('$result === 1'), 'try { throw new Derived(); } catch (\RuntimeException) { return 1; }', $verified];
