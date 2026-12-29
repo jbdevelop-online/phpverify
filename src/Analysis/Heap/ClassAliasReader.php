@@ -15,21 +15,14 @@ use PHPVerify\Analysis\Data\ClassAliasData;
 final class ClassAliasReader
 {
     /**
-     * Lists the aliases code may make: calls of class_alias() and mentions of it by a string, which may be a callback.
+     * Lists the aliases code may make: calls of class_alias() and strings with its name, which may be callbacks.
      *
      * @param list<Node> $nodes Name-resolved nodes.
      * @return list<ClassAliasData> Aliases.
      */
     public function in(array $nodes): array
     {
-        $finder = new NodeFinder();
-        $aliases = $finder->find($nodes, fn (Node $node): bool => $this->read($node) !== null);
-        if (array_filter($aliases, static fn (Node $node): bool => $node instanceof Node\Scalar\String_) !== []) {
-            $compared = $this->compared($nodes);
-            $aliases = array_filter($aliases, static fn (Node $node): bool => !isset($compared[spl_object_id($node)]));
-        }
-
-        return array_values(array_filter(array_map($this->read(...), $aliases)));
+        return array_values(array_filter(array_map($this->read(...), (new NodeFinder())->findInstanceOf($nodes, Expr::class))));
     }
 
     /**
@@ -40,50 +33,36 @@ final class ClassAliasReader
      */
     public function read(Node $node): ?ClassAliasData
     {
-        return match (true) {
-            $node instanceof Expr\FuncCall => InvocationReader::functionName($node) === 'class_alias' ? new ClassAliasData($node->isFirstClassCallable() ? null : $this->aliased($node->getArgs())) : null,
-            $node instanceof Node\Scalar\String_ => strtolower(ltrim($node->value, '\\')) === 'class_alias' ? new ClassAliasData(null) : null,
-            default => null,
-        };
+        if ($node instanceof Node\Scalar\String_) {
+            return strtolower(ltrim($node->value, '\\')) === 'class_alias' ? new ClassAliasData(null) : null;
+        }
+        if (!$node instanceof Expr\FuncCall || InvocationReader::functionName($node) !== 'class_alias') {
+            return null;
+        }
+        $arguments = $node->isFirstClassCallable() ? [] : $node->getArgs();
+
+        return new ClassAliasData($this->named($arguments, 0, 'class'), $this->named($arguments, 1, 'alias'));
     }
 
     /**
-     * Returns the class that gets another name.
+     * Returns the class name an argument of class_alias() certainly is.
      *
-     * @param array<Node\Arg> $arguments Arguments of class_alias().
+     * @param array<Node\Arg> $arguments Arguments.
+     * @param int $position Position of the parameter.
+     * @param string $parameter Its name.
      * @return string|null Lower-case fully qualified name, or null when it is computed.
      */
-    private function aliased(array $arguments): ?string
+    private function named(array $arguments, int $position, string $parameter): ?string
     {
-        foreach ($arguments as $position => $argument) {
+        foreach ($arguments as $index => $argument) {
             if ($argument->unpack) {
                 return null;
             }
-            if ($argument->name === null ? $position === 0 : $argument->name->toString() === 'class') {
+            if ($argument->name === null ? $index === $position : $argument->name->toString() === $parameter) {
                 return LiteralClassName::of($argument->value);
             }
         }
 
         return null;
-    }
-
-    /**
-     * Lists the strings that are only keys of arrays or compared, and so call nothing.
-     *
-     * @param list<Node> $nodes Nodes.
-     * @return array<int, true> Object ids as keys.
-     */
-    private function compared(array $nodes): array
-    {
-        $compared = [];
-        foreach ((new NodeFinder())->find($nodes, static fn (Node $node): bool => $node instanceof Node\ArrayItem || $node instanceof Expr\BinaryOp\Identical || $node instanceof Expr\BinaryOp\NotIdentical || $node instanceof Expr\BinaryOp\Equal || $node instanceof Expr\BinaryOp\NotEqual) as $node) {
-            foreach ($node instanceof Node\ArrayItem ? [$node->key] : [$node->left, $node->right] as $value) {
-                if ($value !== null) {
-                    $compared[spl_object_id($value)] = true;
-                }
-            }
-        }
-
-        return $compared;
     }
 }

@@ -208,7 +208,7 @@ class ClassRegistry implements ClassModelsInterface
             }
         }
         $unknown = $this->hierarchy->unknownAncestor($key);
-        $unseen = $unknown === null ? $this->hierarchy->unseenSubclass($key) : null;
+        $unseen = $unknown === null ? $this->hierarchy->unseenAccess($key) : null;
 
         return match (true) {
             $unknown !== null => "it extends {$unknown}, which the analysed source does not declare exactly once",
@@ -455,7 +455,7 @@ class ClassRegistry implements ClassModelsInterface
             return [];
         }
         $name = $method->name->toString();
-        $unseen = $this->hierarchy->unseenSubclass($class);
+        $unseen = $this->hierarchy->unseenOverride($class, $name);
         if ($unseen !== null) {
             throw new UnsupportedException("Unsupported call to {$name}(): a subclass of {$this->className($this->declarations[$class] ?? throw new \LogicException('Undeclared class.'))} may override it. The class is not final, and {$unseen}.");
         }
@@ -582,7 +582,7 @@ class ClassRegistry implements ClassModelsInterface
             $own = array_filter($properties, static fn (PropertyModelData $property): bool => $property->owner === $key || $property->readonly);
             array_map(fn (Node\Expr $invariant) => $this->assertInvariantSupported($invariant, $own), $invariants);
             array_map(fn (Node\Expr $transition) => $this->assertTransitionSupported($transition, $own), $transitions);
-            $ids = $this->hierarchy->unseenSubclass($key) === null ? array_map(fn (string $class): int => $this->ids[$class], [$key, ...$this->hierarchy->descendants($key)]) : null;
+            $ids = $this->hierarchy->unseenAccess($key) === null ? array_map(fn (string $class): int => $this->ids[$class], [$key, ...$this->hierarchy->descendants($key)]) : null;
 
             return new ClassModelData($key, $type->className, $this->ids[$key], $declaration, $properties, $methods, $invariants, $transitions, $parent, $ids, $unavailable);
         } catch (UnsupportedException $exception) {

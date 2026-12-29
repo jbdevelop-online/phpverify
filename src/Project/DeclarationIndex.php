@@ -6,6 +6,7 @@ namespace PHPVerify\Project;
 
 use PhpParser\Node\Stmt;
 use PhpParser\Node;
+use PHPVerify\Contract\Data\ClassOutlineData;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\FunctionNameResolver;
 
@@ -34,9 +35,9 @@ final class DeclarationIndex
         $open = $unparsed === [] ? null : $source->openNames();
         foreach ($unparsed as $file) {
             $text = new DeclarationText($file->file->source);
-            $outside = $open === null ? $outside : $outside->with($file->file->path, $text->functions($open), $text->extendedClasses($open));
+            $outside = $open === null ? $outside : $outside->with($file->file->path, $text->functions($open));
         }
-        $this->outside = $outside;
+        $this->outside = $outside->gap === null && $outside->subclasses === null ? $outside->withSubclasses(self::subclasses($source)) : $outside;
         $counts = $all = [];
         foreach ($source->files as $file) {
             foreach (self::keys($file) as $key) {
@@ -51,6 +52,23 @@ final class DeclarationIndex
 
         $nodes = array_merge(...array_map(static fn (SourceFile $file): array => $file->nodes(), $source->relevant));
         $this->nodes = $shared === [] ? $nodes : [...$nodes, ...$this->ambiguous($nodes, $shared)];
+    }
+
+    /**
+     * Lists the classes that may extend one of the source although the analysis does not see it, where no other code exists.
+     *
+     * @param ProjectSource $source Files.
+     * @return array<string, list<ClassOutlineData>> Classes by the one they may extend; under an empty name those that may extend any.
+     */
+    private static function subclasses(ProjectSource $source): array
+    {
+        $files = array_column(array_map(static fn (SourceFile $file): array => [$file->file->path, $file], $source->files), 1, 0);
+        $index = new SubclassIndex(static fn (string $path): string => $files[$path]->file->source);
+        foreach ($files as $path => $file) {
+            $index->add((string) $path, $file->file->source);
+        }
+
+        return $index->subclasses($source->openNames(), array_map(static fn (): bool => true, array_filter($files, static fn (SourceFile $file): bool => $file->isSettled)));
     }
 
     /**

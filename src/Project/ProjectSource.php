@@ -60,8 +60,6 @@ final readonly class ProjectSource
     /**
      * Selects the files a contract may depend on.
      *
-     * They include those that may give a class another name, but not what only these depend on.
-     *
      * @param array<int, SourceFile> $files Files that can be parsed.
      * @param SourceSummarizer $summarizer Lists the names in declarations.
      * @return list<SourceFile> Files in the given order.
@@ -79,7 +77,6 @@ final readonly class ProjectSource
             }
         }
         $pending = array_keys(array_filter($files, static fn (SourceFile $file): bool => $file->summary?->declaresContracts === true));
-        $renaming = $pending === [] ? [] : array_keys(array_filter($files, static fn (SourceFile $file): bool => $file->summary?->renames === true));
         $selected = array_fill_keys($pending, true);
         while ($pending !== []) {
             $file = $files[array_pop($pending)];
@@ -94,7 +91,7 @@ final readonly class ProjectSource
             }
         }
 
-        return array_values(array_intersect_key($files, $selected + array_fill_keys($renaming, true)));
+        return array_values(array_intersect_key($files, $selected));
     }
 
     /**

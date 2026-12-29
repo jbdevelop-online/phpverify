@@ -17,7 +17,6 @@ final readonly class SourceSummaryData
      * @param array<string, true> $classes Those of the classes, interfaces, traits and enums.
      * @param array<string, true> $constants Those of the constants outside classes.
      * @param array<string, true> $parents Lower-case fully qualified names of what its classes extend, implement and use, as keys.
-     * @param bool $renames Whether it may give classes another name.
      * @param SourceFactsData $facts What judging any code of the source requires.
      */
     public function __construct(
@@ -26,7 +25,6 @@ final readonly class SourceSummaryData
         public array $classes,
         public array $constants,
         public array $parents,
-        public bool $renames,
         public SourceFactsData $facts,
     ) {}
 }

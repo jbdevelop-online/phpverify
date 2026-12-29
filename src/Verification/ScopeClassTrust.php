@@ -102,7 +102,7 @@ class ScopeClassTrust implements ClassTrustInterface
     {
         $classes = [$class, ...$class->ids === null ? [] : $this->scope->classes()->descendants($class->key)];
 
-        return array_values(array_filter($classes, static fn (ClassModelData $created): bool => !$created->declaration->isAbstract() || ($created === $class && $class->ids === null)));
+        return array_values(array_filter($classes, fn (ClassModelData $created): bool => !$created->declaration->isAbstract() || ($created === $class && $this->scope->classes()->hierarchy()->unseenSubclass($class->key) !== null)));
     }
 
     /**
@@ -163,7 +163,7 @@ class ScopeClassTrust implements ClassTrustInterface
             }
         }
         foreach ($class->slots() as $property) {
-            $unseen = $property->setVisibility === VisibilityEnum::Protected ? $hierarchy->unseenSubclass($property->owner) : null;
+            $unseen = $property->setVisibility === VisibilityEnum::Protected ? $hierarchy->unseenAccess($property->owner) : null;
             if ($unseen !== null) {
                 yield "another subclass of {$hierarchy->declaration($property->owner)?->namespacedName?->toString()} may write its protected property \${$property->name}: {$unseen}";
             }
@@ -173,9 +173,10 @@ class ScopeClassTrust implements ClassTrustInterface
                 }
             }
         }
-        $constructor = $class->ids === null ? $this->scope->constructor($class) : null;
-        if ($constructor !== null && !$constructor->isFinal() && !$constructor->isPrivate() && !($this->isDefaulted($class) && !$this->isRestricted($class))) {
-            yield "a subclass that is not analysed may replace its constructor, which is not final: {$hierarchy->unseenSubclass($class->key)}";
+        $constructor = $this->scope->constructor($class);
+        $replacing = $constructor === null ? null : $hierarchy->unseenOverride($class->key, '__construct');
+        if ($constructor !== null && $replacing !== null && !$constructor->isFinal() && !$constructor->isPrivate() && !($this->isDefaulted($class) && !$this->isRestricted($class))) {
+            yield "a subclass that is not analysed may replace its constructor, which is not final: {$replacing}";
         }
     }
 

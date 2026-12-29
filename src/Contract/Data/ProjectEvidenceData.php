@@ -9,7 +9,7 @@ namespace PHPVerify\Contract\Data;
  *
  * An unqualified call in a namespace invokes the global function only if no code declares the one of the namespace, so
  * every function not listed is undeclared for certain, undeclared by an accepted assumption, or possibly declared.
- * Likewise a class not listed has no subclass outside the source only where nothing is missing; no assumption replaces that.
+ * Likewise only the subclasses listed exist outside the source where nothing is missing; no assumption replaces that.
  */
 final readonly class ProjectEvidenceData
 {
@@ -17,9 +17,9 @@ final readonly class ProjectEvidenceData
      * @param array<string, string> $declared Functions that may be declared: the place by lower-case fully qualified name.
      * @param string|null $gap Why other functions may be declared and other classes extended too, as a clause; null when it is established that they are not.
      * @param bool $accepted Whether the functions not listed are assumed undeclared in spite of the gap.
-     * @param array<string, string> $extended Classes that code outside the source may extend: the place by lower-case fully qualified name.
+     * @param array<string, list<ClassOutlineData>>|null $subclasses Classes that may extend one the source names, directly or not, by its lower-case fully qualified name; under an empty name those that may extend any class, since nothing declares their parent. Null when only the source tells.
      */
-    public function __construct(public array $declared = [], public ?string $gap = null, public bool $accepted = false, public array $extended = []) {}
+    public function __construct(public array $declared = [], public ?string $gap = null, public bool $accepted = false, public ?array $subclasses = null) {}
 
     /**
      * Returns the evidence for a source about whose surroundings nothing is known.
@@ -39,7 +39,7 @@ final readonly class ProjectEvidenceData
      */
     public function lacking(string $gap): self
     {
-        return new self($this->declared, $gap, extended: $this->extended);
+        return new self($this->declared, $gap, subclasses: $this->subclasses);
     }
 
     /**
@@ -47,12 +47,22 @@ final readonly class ProjectEvidenceData
      *
      * @param string $place Name of the file.
      * @param list<string> $functions Functions it may declare, by lower-case fully qualified name.
-     * @param list<string> $classes Classes it may extend, by lower-case fully qualified name.
      * @return self Evidence naming the file for those not listed yet.
      */
-    public function with(string $place, array $functions, array $classes): self
+    public function with(string $place, array $functions): self
     {
-        return new self($this->declared + array_fill_keys($functions, $place), $this->gap, $this->accepted, $this->extended + array_fill_keys($classes, $place));
+        return new self($this->declared + array_fill_keys($functions, $place), $this->gap, $this->accepted, $this->subclasses);
+    }
+
+    /**
+     * Returns the evidence completed by the classes that may extend others.
+     *
+     * @param array<string, list<ClassOutlineData>> $subclasses Classes by the one they may extend; an empty name stands for any.
+     * @return self Evidence.
+     */
+    public function withSubclasses(array $subclasses): self
+    {
+        return new self($this->declared, $this->gap, $this->accepted, $subclasses);
     }
 
     /**
@@ -66,17 +76,23 @@ final readonly class ProjectEvidenceData
     }
 
     /**
-     * Explains why code outside the source may extend a class.
+     * Lists the classes whose declaration is known and that may extend a class.
      *
      * @param string $class Lower-case fully qualified class name.
+     * @return list<ClassOutlineData> Classes, among them those that may extend any.
+     */
+    public function subclassesOf(string $class): array
+    {
+        return [...$this->subclasses[$class] ?? [], ...$this->subclasses[''] ?? []];
+    }
+
+    /**
+     * Explains why classes that are not listed may extend one.
+     *
      * @return string|null Reason as a clause, or null when it is established that none does.
      */
-    public function extending(string $class): ?string
+    public function unlisted(): ?string
     {
-        return match (true) {
-            isset($this->extended[$class]) => "{$this->extended[$class]}, which is not analysed, may extend it",
-            $this->gap !== null => "it is not established that no other code extends it: {$this->gap}",
-            default => null,
-        };
+        return $this->gap === null ? null : "it is not established that no other code extends it: {$this->gap}";
     }
 }

@@ -67,7 +67,7 @@ final class ProjectScaleTest extends TestCase
         yield 'subclass of a subclass' => [['a' => $contract('class A {}'), 'b' => '<?php class B extends \App\A {}', 'c' => '<?php class C extends B {}', 'd' => '<?php class D {}'], ['a', 'b', 'c']];
         yield 'using a trait' => [['a' => $contract('function f(B $b): void {}'), 'b' => '<?php namespace App; class B { use T; }', 't' => '<?php namespace App; trait T {}'], ['a', 'b', 't']];
         yield 'class declared inside a function' => [['a' => $contract('function f(B $b): void {}'), 'b' => '<?php namespace App; function g() { class B { public C $c; } }', 'c' => '<?php namespace App; class C {}'], ['a', 'b', 'c']];
-        yield 'another name of a class' => [['a' => $contract('function f(): void {}'), 'b' => '<?php class_alias("X", "App\Y");'], ['a', 'b']];
+        yield 'another name of a class' => [['a' => $contract('function f(): void {}'), 'b' => '<?php class_alias("X", "App\Y");'], ['a']];
     }
 
     public function testResultsDoNotDependOnWhichTreesAreKept(): void

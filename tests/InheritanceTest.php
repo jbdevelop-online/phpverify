@@ -6,6 +6,7 @@ namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Contract\Data\ClassOutlineData;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Solver\Z3Solver;
@@ -71,7 +72,7 @@ final class InheritanceTest extends TestCase
         yield 'private property a subclass may leave uninitialized' => ['class Box { ' . self::TRUE . ' public function __construct(private int $n) {} ' . "#[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }", 'Box::n', $unknown, 'a subclass that is not analysed may replace its constructor', $none];
         yield 'private property a final constructor initializes' => ['class Box { ' . self::TRUE . ' final public function __construct(private int $n) {} ' . "#[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }", 'Box::n', $verified, null, $none];
         yield 'protected property a subclass may hook' => ["class Counter { protected int \$n = 0; #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }", 'Counter::n', $unknown, 'Counter::$n: it is not final, and it is not established that no other code extends it', $none];
-        yield 'protected property of a class known to be extended elsewhere' => ["class Counter { protected int \$n = 0; #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }", 'Counter::n', $unknown, 'it is not final, and lib/Step.php, which is not analysed, may extend it', new ProjectEvidenceData(extended: ['counter' => 'lib/Step.php'])];
+        yield 'protected property of a class known to be extended elsewhere' => ["class Counter { protected int \$n = 0; #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }", 'Counter::n', $unknown, 'it is not final, and lib/Step.php, which is not analysed, may extend it', new ProjectEvidenceData(subclasses: ['counter' => [new ClassOutlineData('step', 'lib/Step.php, which is not analysed, may extend it')]])];
         yield 'protected property of a class nothing extends' => ["class Counter { protected int \$n = 0; #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }", 'Counter::n', $verified];
         yield 'accepted assumptions do not cover subclasses' => ["class Counter { protected int \$n = 0; #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }", 'Counter::n', $unknown, 'it is not final', new ProjectEvidenceData(gap: 'nobody looked', accepted: true)];
 
@@ -85,16 +86,34 @@ final class InheritanceTest extends TestCase
         yield 'accessor methods run for properties that are unset' => [sprintf($magic, 'public function __set(string $name, mixed $value): void {} public function drop(): void { unset($this->n); }'), 'Bag::set', $unknown, 'magic method __set is not supported', $none];
         yield 'trait unsetting a property with accessor methods' => ['trait Drops { public function drop(): void { unset($this->n); } } ' . sprintf($magic, 'use Drops; public function __set(string $name, mixed $value): void {}'), 'Bag::set', $unknown, 'Bag::$n', $none];
         yield 'trait that is not declared may declare accessor methods' => [sprintf($magic, 'use Vendor\Drops;'), 'Bag::set', $unknown, 'traits are not supported', $none];
+        $outline = static fn (?array $methods, ?array $properties): ProjectEvidenceData => new ProjectEvidenceData(subclasses: ['' => [new ClassOutlineData('lib\sub', 'lib/a.php may extend it', $methods, $properties)]]);
+        yield 'call of a method no possible subclass has' => [sprintf($overridable, 'public'), 'Service::run', $verified, null, $outline(['two' => true], null)];
+        yield 'call of a method a possible subclass has' => [sprintf($overridable, 'public'), 'Service::run', $unknown, 'lib/a.php may extend it', $outline(['one' => true], [])];
+        yield 'call of a method a possible subclass may have' => [sprintf($overridable, 'public'), 'Service::run', $unknown, 'lib/a.php may extend it', $outline(null, [])];
+        $counter = "class Counter { protected int \$n = 0; #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }";
+        yield 'protected property no possible subclass names' => [$counter, 'Counter::n', $verified, null, $outline(null, ['m' => true])];
+        yield 'promoted property a possible subclass names' => ["class Counter { #[\\PHPVerify\\Ensures('\$this->n === \$n')] final public function __construct(protected int \$n) {} #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }", 'Counter::n', $unknown, 'lib/a.php may extend it', $outline([], ['n' => true])];
+        yield 'protected property a possible subclass names' => [$counter, 'Counter::n', $unknown, 'lib/a.php may extend it', $outline([], ['n' => true])];
+        $box = 'class Box { ' . self::TRUE . ' public function __construct(private int $n) {} ' . "#[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }";
+        yield 'private property initialized by a constructor no possible subclass replaces' => [$box, 'Box::n', $verified, null, $outline([], ['n' => true])];
+        yield 'private property initialized by a constructor a possible subclass replaces' => [$box, 'Box::n', $unknown, 'may replace its constructor', $outline(['__construct' => true], [])];
+        $abstract = 'abstract class Box { %s public function __construct(private int $n) {} ' . "#[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }";
+        yield 'abstract class whose constructor a possible subclass inherits' => [sprintf($abstract, ''), 'Box::n', $unknown, 'its constructor has no contract', $outline([], [])];
+        yield 'object of a class that a possible subclass does not affect' => ['class Item { public int $n = 0; } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $verified, null, $outline(null, ['m' => true])];
+        yield 'own parent is no subclass' => ["class Job extends Vendor\\Job { #[\\PHPVerify\\Ensures('\$result === 1')] public function one(): int { return 1; } #[\\PHPVerify\\Ensures('\$result === 1')] public function run(): int { return \$this->one(); } }", 'Job::run', $verified];
         yield 'object of an open class as a parameter' => ['class Item {} ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'it is not final', $none];
         yield 'object of a class nothing extends as a parameter' => ['class Item {} ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $verified];
-        yield 'class under an alias' => ['class Item {} class_alias(Item::class, "Thing"); ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'class_alias() gives it another name to extend'];
-        yield 'alias of a computed class' => ['class Item {} class_alias($argv[1], "Thing"); ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'class_alias() may give it another name to extend'];
-        yield 'alias of a class named by a constant' => ['class Item {} final class Names { const BASE = "It" . "em"; } class_alias(Names::BASE, "Thing"); ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'class_alias() may give it another name to extend'];
-        yield 'alias made by a callback' => ['class Item {} array_map("class_alias", ["It" . "em"], ["Thing"]); ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'class_alias() may give it another name to extend'];
-        yield 'alias of another class' => ['class Item {} class Other {} class_alias(Other::class, "Thing"); ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $verified];
+        $item = static fn (string $code): string => "class Item { public function __construct(public int \$n = 0) {} } {$code} " . self::TRUE . ' function f(Item $i): int { return 1; }';
+        $thing = 'class Sub extends Thing { public function __destruct() {} }';
+        yield 'subclass under an alias' => [$item("class_alias(Item::class, 'Thing'); {$thing}"), 'f', $unknown, 'may extend it'];
+        yield 'subclass under an alias of a computed class' => [$item("class_alias(\$argv[1], 'Thing'); {$thing}"), 'f', $unknown, 'as thing, which nothing in the project declares'];
+        yield 'subclass under an alias made by a computed function' => [$item("('class_' . 'alias')(Item::class, 'Thing'); {$thing}"), 'f', $unknown, 'as thing, which nothing in the project declares'];
+        yield 'harmless subclass under an alias' => [$item("class_alias(Item::class, 'Thing'); class Sub extends Thing { private int \$m = 1; }"), 'f', $verified];
+        yield 'alias that nothing extends' => [$item('class_alias(Item::class, "Thing"); class_alias($argv[1], $argv[2]);'), 'f', $verified];
+        yield 'subclass under an alias of another class' => [$item("class Other {} class_alias(Other::class, 'Thing'); {$thing}"), 'f', $verified];
         yield 'anonymous subclass' => ['class Item {} function make(): object { return new class extends Item { public function __destruct() {} }; } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'under no certain name extends it'];
         yield 'conditional subclass' => ['class Item {} if (PHP_VERSION_ID > 1) { class Sub extends Item {} } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'under no certain name extends it'];
-        yield 'subclass that may be extended elsewhere' => ['class Item {} class Sub extends Item {} ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'its subclass Sub is not final either', new ProjectEvidenceData(extended: ['sub' => 'x.php'])];
+        yield 'subclass that may be extended elsewhere' => ['class Item {} class Sub extends Item {} ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'its subclass Sub is not final either', new ProjectEvidenceData(subclasses: ['sub' => [new ClassOutlineData('x', 'x.php, which is not analysed, may extend it')]])];
         yield 'subclass with a destructor' => ['class Item {} final class Sub extends Item { public function __destruct() {} } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, '__destruct'];
         yield 'subclass with an unsupported property' => ['class Item {} final class Sub extends Item { public iterable $x; } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'Unsupported type iterable.'];
     }

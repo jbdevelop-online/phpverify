@@ -8,7 +8,6 @@ use PhpParser\Node;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
-use PHPVerify\Analysis\Heap\ClassAliasReader;
 use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\Project\Data\SourceSummaryData;
 use PHPVerify\Verification\ForeignWriteScanner;
@@ -20,9 +19,8 @@ final readonly class SourceSummarizer
 {
     /**
      * @param ForeignWriteScanner $writes Finds what judging any code of the source requires.
-     * @param ClassAliasReader $aliases Finds other names of classes.
      */
-    public function __construct(private ForeignWriteScanner $writes = new ForeignWriteScanner(), private ClassAliasReader $aliases = new ClassAliasReader()) {}
+    public function __construct(private ForeignWriteScanner $writes = new ForeignWriteScanner()) {}
 
     /**
      * Summarizes a file.
@@ -46,7 +44,7 @@ final readonly class SourceSummarizer
             }
         }
 
-        return new SourceSummaryData((new NodeFinder())->findFirst($nodes, self::isContract(...)) !== null, FunctionNameResolver::declaredIn($nodes), $classes, $constants, $parents, $this->aliases->in($nodes) !== [], $this->writes->facts($nodes));
+        return new SourceSummaryData((new NodeFinder())->findFirst($nodes, self::isContract(...)) !== null, FunctionNameResolver::declaredIn($nodes), $classes, $constants, $parents, $this->writes->facts($nodes));
     }
 
     /**

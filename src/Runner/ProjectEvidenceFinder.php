@@ -6,7 +6,6 @@ namespace PHPVerify\Runner;
 
 use Phar;
 use PhpParser\Error;
-use PHPVerify\Contract\ClassHierarchy;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\Project\Data\OpenNamesData;
@@ -17,6 +16,7 @@ use PHPVerify\Project\MemoryLimitException;
 use PHPVerify\Project\ProjectSource;
 use PHPVerify\Project\SourceFile;
 use PHPVerify\Project\SourceReader;
+use PHPVerify\Project\SubclassIndex;
 use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\ProblemData;
 use RecursiveIteratorIterator;
@@ -67,19 +67,21 @@ final readonly class ProjectEvidenceFinder
         }
         [$roots, $gaps] = $this->roots($directory, $paths);
         $selected = array_column(array_map(static fn (SourceFile $file): array => [(string) realpath($paths->absolute($file->file->path)), $file], $source->files), 1, 0);
-        $declared = $extended = $visited = [];
+        $declared = $visited = $analysed = [];
+        $subclasses = new SubclassIndex(fn (string $place): string => $this->contents($place, $paths), $this->reader, memory: $this->memory);
         foreach ($roots as $root) {
             foreach ($this->files($root, $paths, $visited) as $candidate) {
                 $file = $candidate instanceof ProblemData ? null : $selected[(string) realpath($paths->absolute($candidate))] ?? null;
                 if ($file?->isSettled === true) {
+                    $analysed[$candidate] = true;
+                    $subclasses->add($candidate, $file->file->source);
                     continue;
                 }
-                $found = $candidate instanceof ProblemData ? null : $this->search($paths->absolute($candidate), $open);
+                $found = $candidate instanceof ProblemData ? null : $this->search($candidate, $paths, $open, $subclasses);
                 if ($found === null) {
                     $gaps[] = ($candidate instanceof ProblemData ? $candidate->path : $candidate) . ' cannot be read';
                 } else {
-                    $declared += array_fill_keys($found[0], $candidate);
-                    $extended += array_fill_keys($found[1], $candidate);
+                    $declared += array_fill_keys($found, $candidate);
                 }
             }
         }
@@ -88,7 +90,7 @@ final readonly class ProjectEvidenceFinder
             $gaps[] = "{$file->file->path} is outside the project directory";
         }
 
-        return new ProjectEvidenceData($declared, $gaps[0] ?? null, $configuration->acceptsAssumptions, $extended);
+        return new ProjectEvidenceData($declared, $gaps[0] ?? null, $configuration->acceptsAssumptions, $gaps === [] ? $subclasses->subclasses($open, $analysed) : []);
     }
 
     /**
@@ -187,41 +189,59 @@ final readonly class ProjectEvidenceFinder
     }
 
     /**
-     * Lists the functions a file may declare in some namespaces, at any depth and under conditions, and the classes it may extend.
+     * Lists the functions a file may declare in some namespaces, at any depth and under conditions, and notes the classes it extends.
      *
      * An archive of PHP is a directory of files, besides the code that opens it.
      *
-     * @param string $file File.
+     * @param string $file File, relative to the working directory or absolute.
+     * @param PathResolver $paths Paths of the run.
      * @param OpenNamesData $open Names of the selected files.
-     * @return array{list<string>, list<string>}|null Lower-case fully qualified function and class names; null when the file cannot be read.
+     * @param SubclassIndex $subclasses Receives the classes.
+     * @return list<string>|null Lower-case fully qualified function names; null when the file cannot be read.
      */
-    private function search(string $file, OpenNamesData $open): ?array
+    private function search(string $file, PathResolver $paths, OpenNamesData $open, SubclassIndex $subclasses): ?array
     {
-        $archive = str_ends_with(strtolower($file), '.phar') ? $this->archive($file) : null;
+        $archive = $this->archive($paths->absolute($file));
         if ($archive === null) {
-            return $this->searchFile($file, $open);
+            return $this->searchFile($file, $paths->absolute($file), $open, $subclasses);
         }
-        [$functions, $classes] = $this->declarations($archive->getStub(), $open);
+        $functions = $this->declarations($file, $archive->getStub(), $open, $subclasses);
         foreach (new RecursiveIteratorIterator($archive) as $entry) {
-            $found = $this->searchFile($entry->getPathname(), $open);
+            $found = $this->searchFile($entry->getPathname(), $entry->getPathname(), $open, $subclasses);
             if ($found === null) {
                 return null;
             }
-            $functions = [...$functions, ...$found[0]];
-            $classes = [...$classes, ...$found[1]];
+            $functions = [...$functions, ...$found];
         }
 
-        return [$functions, $classes];
+        return $functions;
+    }
+
+    /**
+     * Reads a file again that was searched.
+     *
+     * @param string $file File, or an archive, whose stub is meant.
+     * @param PathResolver $paths Paths of the run.
+     * @return string Contents.
+     */
+    private function contents(string $file, PathResolver $paths): string
+    {
+        $path = str_starts_with($file, 'phar://') ? $file : $paths->absolute($file);
+
+        return $this->archive($path)?->getStub() ?? (string) file_get_contents($path);
     }
 
     /**
      * Opens an archive of PHP, which runs none of its code.
      *
      * @param string $file File.
-     * @return Phar|null Archive, or null when it cannot be opened as one.
+     * @return Phar|null Archive, or null for other files and when it cannot be opened as one.
      */
     private function archive(string $file): ?Phar
     {
+        if (str_starts_with($file, 'phar://') || !str_ends_with(strtolower($file), '.phar')) {
+            return null;
+        }
         try {
             return class_exists(Phar::class) ? new Phar($file) : null;
         } catch (UnexpectedValueException) {
@@ -230,81 +250,73 @@ final readonly class ProjectEvidenceFinder
     }
 
     /**
-     * Lists what a file that is no archive may declare and extend.
+     * Searches a file that is no archive.
      *
-     * @param string $file File.
+     * @param string $file Name of the file.
+     * @param string $path Path to read it from.
      * @param OpenNamesData $open Names of the selected files.
-     * @return array{list<string>, list<string>}|null Functions and classes; null when the file cannot be read.
+     * @param SubclassIndex $subclasses Receives the classes it extends.
+     * @return list<string>|null Functions; null when the file cannot be read.
      */
-    private function searchFile(string $file, OpenNamesData $open): ?array
+    private function searchFile(string $file, string $path, OpenNamesData $open, SubclassIndex $subclasses): ?array
     {
-        $start = is_readable($file) ? file_get_contents($file, length: 5) : false;
-        if ($start !== false && preg_match(self::START, $start) === 0 && ($open->classes === [] || filesize($file) > self::LONGEST)) {
-            return [[], $open->classes === [] ? [] : $this->mentioned($file, $open)];
-        }
-        $source = $start === false || !$this->memory->holds((int) filesize($file)) ? false : file_get_contents($file);
+        $start = is_readable($path) ? file_get_contents($path, length: 5) : false;
+        $fits = $this->memory->holds((int) filesize($path));
+        if ($start !== false && preg_match(self::START, $start) === 0 && ($open->classes === [] || !$fits)) {
+            if ($open->classes !== [] && $this->mayExtend($path)) {
+                $subclasses->addUnread($file);
+            }
 
-        return $source === false ? null : $this->declarations($source, $open);
+            return [];
+        }
+        $source = $start === false || !$fits ? false : file_get_contents($path);
+
+        return $source === false ? null : $this->declarations($file, $source, $open, $subclasses);
     }
 
     /**
-     * Lists what a source may declare and extend.
+     * Lists the functions a source may declare, and notes the classes it extends.
      *
      * Its text only tells whether it must be parsed. It decides on its own about a source that is too long, cannot be parsed or
      * can be read in two ways, where every name counts.
      *
-     * @param string $source Contents of a file.
+     * @param string $file Name of the file.
+     * @param string $source Its contents.
      * @param OpenNamesData $open Names of the selected files.
-     * @return array{list<string>, list<string>} Functions and classes.
+     * @param SubclassIndex $subclasses Receives the classes.
+     * @return list<string> Functions.
      */
-    private function declarations(string $source, OpenNamesData $open): array
+    private function declarations(string $file, string $source, OpenNamesData $open, SubclassIndex $subclasses): array
     {
+        if ($open->classes !== []) {
+            $subclasses->add($file, $source);
+        }
         $text = new DeclarationText($source);
-        $declares = preg_match(self::START, $source) !== 0;
-        $isCode = str_contains($source, '<?');
-        $shared = $declares ? $text->functionNamespaces($open) : [];
-        $parents = $isCode ? $text->extendedClasses($open) : [];
-        if ($shared === [] && $parents === [] && !($isCode && $open->classes !== [] && $text->mentionsAlias())) {
-            return [[], []];
+        if (preg_match(self::START, $source) === 0 || $text->functionNamespaces($open) === []) {
+            return [];
         }
-
         $parsed = strlen($source) > self::LONGEST ? null : $this->parsed($source);
-        if ($parsed === null || $parsed->isAmbiguous) {
-            return [$declares ? $text->functions($open) : [], $parents];
-        }
-        $extended = ClassHierarchy::extendedIn($parsed->nodes);
 
-        return [
-            $shared === [] ? [] : array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($parsed->nodes))),
-            $extended === null ? $open->classNames() : array_values(array_intersect($open->classNames(), $extended)),
-        ];
+        return $parsed === null || $parsed->isAmbiguous ? $text->functions($open) : array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($parsed->nodes)));
     }
 
     /**
-     * Lists the classes that a file too long to be read at once may extend: those it mentions, if it has PHP code extending one, and all if it may give classes another name.
+     * Tells whether a file too large to be read at once may have PHP code that extends a class or declares a trait for one that does.
      *
-     * @param string $file Readable file.
-     * @param OpenNamesData $open Names of the selected files.
-     * @return list<string> Lower-case fully qualified class names.
+     * @param string $path Readable file.
+     * @return bool True when it contains an opening tag and a word that begins such code.
      */
-    private function mentioned(string $file, OpenNamesData $open): array
+    private function mayExtend(string $path): bool
     {
-        $sought = array_fill_keys(['<?', 'extends', 'class_alias', ...array_map(strval(...), array_keys($open->classes))], false);
-        $overlap = max(array_map(strlen(...), array_map(strval(...), array_keys($sought))));
-        $size = filesize($file);
-        for ($offset = 0; $offset < $size; $offset += self::LONGEST) {
-            $part = file_get_contents($file, offset: $offset, length: self::LONGEST + $overlap);
-            foreach ($sought as $name => $isFound) {
-                $sought[$name] = $isFound || $part === false || stripos($part, (string) $name) !== false;
+        $sought = ['~<\?~' => false, '~extends|trait\s~i' => false];
+        for ($offset = 0, $size = filesize($path); $offset < $size; $offset += self::LONGEST) {
+            $part = file_get_contents($path, offset: $offset, length: self::LONGEST + strlen('extends'));
+            foreach ($sought as $pattern => $isFound) {
+                $sought[$pattern] = $isFound || $part === false || preg_match($pattern, $part) !== 0;
             }
         }
 
-        return match (true) {
-            !$sought['<?'] => [],
-            $sought['class_alias'] => $open->classNames(),
-            $sought['extends'] => array_merge(...array_values(array_intersect_key($open->classes, array_filter($sought)))),
-            default => [],
-        };
+        return !in_array(false, $sought, true);
     }
 
     /**

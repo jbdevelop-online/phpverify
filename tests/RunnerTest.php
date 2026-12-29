@@ -137,46 +137,137 @@ final class RunnerTest extends TestCase
     public static function extendingFiles(): iterable
     {
         $filler = str_repeat("// filler\n", 110_000);
-        yield 'nothing' => [['lib/a.php' => '<?php namespace App; class Other { function f(Counter $c) {} } class Third extends Other {}'], null];
-        yield 'class in the same namespace' => [['lib/a.php' => '<?php namespace App; class Step extends Counter {}'], 'lib/a.php'];
-        yield 'class named alike in another namespace' => [['lib/a.php' => '<?php namespace Lib; class Counter {} class Step extends Counter {}'], null];
-        yield 'imported class' => [['lib/a.php' => '<?php namespace Lib; use App\Counter; class Step extends Counter {}'], 'lib/a.php'];
-        yield 'class imported under another name' => [['lib/a.php' => '<?php namespace Lib; use App\{Counter /* x */ as Base}; class Step extends Base {}'], 'lib/a.php'];
-        yield 'fully qualified name after a comment and in other case' => [['lib/a.php' => "<?php class Step EXTENDS # counter\n/* x */ \\APP\\COUNTER {}"], 'lib/a.php'];
-        yield 'anonymous class' => [['lib/a.php' => '<?php function f() { return new class extends \App\Counter {}; }'], 'lib/a.php'];
+        $body = '{ protected int $n = 5; }';
+        yield 'nothing' => [['lib/a.php' => "<?php namespace App; class Other { function f(Counter \$c) {} } class Third extends Other {$body}"], null];
+        yield 'class in the same namespace' => [['lib/a.php' => "<?php namespace App; class Step extends Counter {$body}"], 'lib/a.php'];
+        yield 'class named alike in another namespace' => [['lib/a.php' => "<?php namespace Lib; class Counter {} class Step extends Counter {$body}"], null];
+        yield 'imported class' => [['lib/a.php' => "<?php namespace Lib; use App\\Counter; class Step extends Counter {$body}"], 'lib/a.php'];
+        yield 'class imported under another name' => [['lib/a.php' => "<?php namespace Lib; use App\\{Counter /* x */ as Base}; class Step extends Base {$body}"], 'lib/a.php'];
+        yield 'class imported beside functions' => [['lib/a.php' => "<?php namespace Lib; use App\\{function f, Counter as Base, const C}; use function App\\{g, h as Base}; class Step extends Base {$body}"], 'lib/a.php'];
+        yield 'class of a braced namespace' => [['lib/a.php' => "<?php namespace Lib { function f() { return function () use (\$x) { return \"{\$x}\"; }; } } namespace App { class Step extends Counter {$body} }"], 'lib/a.php'];
+        yield 'fully qualified name after a comment and in other case' => [['lib/a.php' => "<?php class Step EXTENDS # counter\n/* x */ \\APP\\COUNTER {$body}"], 'lib/a.php'];
+        yield 'relative name' => [['lib/a.php' => "<?php namespace App; class Step extends namespace\\Counter {$body}"], 'lib/a.php'];
+        yield 'anonymous class' => [['lib/a.php' => "<?php function f() { return new class(strlen('(')) extends \\App\\Counter {$body}; }"], 'lib/a.php'];
         yield 'interface' => [['lib/a.php' => '<?php namespace App; interface Step extends Counter {}'], null];
-        yield 'installed package' => [['vendor/acme/a.php' => '<?php class Step extends App\Counter {}'], 'vendor/acme/a.php'];
-        yield 'alias' => [['lib/a.php' => '<?php class_alias("App\\\\Counter", "Base");'], 'lib/a.php'];
-        yield 'alias of another class' => [['lib/a.php' => '<?php class_alias("App\\\\Other", "Counter");'], null];
-        yield 'alias of a computed class' => [['lib/a.php' => '<?php class_alias($argv[1], "Base");'], 'lib/a.php'];
-        yield 'alias of a class named by parts' => [['lib/a.php' => '<?php class_alias("App\\\\Coun" . "ter", "Base");'], 'lib/a.php'];
-        yield 'alias of a class named by a constant' => [['lib/a.php' => '<?php final class Names { const BASE = "App\\\\Coun" . "ter"; } class_alias(Names::BASE, "Base");'], 'lib/a.php'];
-        yield 'alias of a class named by a constant of another file' => [['lib/a.php' => '<?php class_alias(\Lib\Names::BASE, "Base");', 'lib/b.php' => '<?php namespace Lib; final class Names { const BASE = "App\\\\Coun" . "ter"; }'], 'lib/a.php'];
-        yield 'alias made by an imported function' => [['lib/a.php' => '<?php use function class_alias as rename_class; rename_class($argv[1], "Base");'], 'lib/a.php'];
-        yield 'alias made by a callback' => [['lib/a.php' => '<?php call_user_func("class_alias", $argv[1], "Base");'], 'lib/a.php'];
-        yield 'alias made by a first-class callable' => [['lib/a.php' => '<?php $f = class_alias(...); $f($argv[1], "Base");'], 'lib/a.php'];
-        yield 'alias with named arguments' => [['lib/a.php' => '<?php class_alias(alias: "Base", class: App\Counter::class);'], 'lib/a.php'];
-        yield 'alias of another class with named arguments' => [['lib/a.php' => '<?php class_alias(alias: "Base", class: App\Other::class);'], null];
-        yield 'alias of another class by its name' => [['lib/a.php' => '<?php namespace App; class_alias(Other::class, "Counter");'], null];
-        yield 'function named by a string that is no callback' => [['lib/a.php' => '<?php $f = [\'class_alias\' => 1]; if ($argv[0] === "class_alias") { echo 1; }'], null];
-        yield 'comment on aliases' => [['lib/a.php' => '<?php /* class_alias($a, $b) of Counter */ class Step extends Other {}'], null];
-        yield 'documentation with code and short tags' => [['lib/a.md' => "The tag `<?` starts code.\n```php\n<?php\nclass_alias(\\App\\Other::class, 'Base'); class_alias('App\\Other', 'Base'); class_alias(\"App\\\\Other\", 'Base');\n```\nSee `class_alias()`."], null];
-        yield 'documentation of an alias' => [['lib/a.md' => "```php\n<?php\nclass_alias(\\App\\Counter::class, 'Base');\n```"], 'lib/a.md'];
-        yield 'escaped name in a file that does not parse' => [['lib/a.php' => '<?php class_alias("App\x5cCounter", "Base"); function {'], 'lib/a.php'];
-        yield 'own class in a file that does not parse' => [['lib/a.php' => '<?php class_alias(static::class, "Base"); function {'], 'lib/a.php'];
-        yield 'name in parts in a file that does not parse' => [['lib/a.php' => '<?php class_alias("App" . $x, "Base"); function {'], 'lib/a.php'];
-        yield 'computed alias in an installed package' => [['vendor/acme/a.php' => '<?php class_alias($argv[1], "Base");'], 'vendor/acme/a.php'];
-        yield 'computed alias in a file that does not parse' => [['lib/a.php' => '<?php class_alias($argv[1], "Base"); function {'], 'lib/a.php'];
-        yield 'computed alias in a large file' => [['lib/a.php' => "<?php\n{$filler}class_alias(\$argv[1], 'Base');"], 'lib/a.php'];
-        yield 'computed alias in a large template' => [['lib/a.phtml' => "<p>\n{$filler}<?php class_alias(\$argv[1], 'Base');"], 'lib/a.phtml'];
-        yield 'alias of a computed class naming it' => [['lib/a.php' => '<?php $class = "Counter"; class_alias("App\\\\$class", "Base");'], 'lib/a.php'];
-        yield 'file that does not parse' => [['lib/a.php' => '<?php class Step extends Counter { function {'], 'lib/a.php'];
-        yield 'file that does not parse and extends another class' => [['lib/a.php' => '<?php class Step extends Other { function { Counter'], null];
-        yield 'short tags' => [['lib/a.php' => '<? class Step extends \App\Counter {}'], 'lib/a.php'];
-        yield 'template starting with text' => [['lib/a.phtml' => '<p><?php class Step extends \App\Counter {}'], 'lib/a.phtml'];
+        yield 'installed package' => [['vendor/acme/a.php' => "<?php class Step extends App\\Counter {$body}"], 'vendor/acme/a.php'];
+        yield 'subclass of a subclass' => [['lib/a.php' => '<?php class Step extends App\Counter {}', 'vendor/acme/b.php' => "<?php class Next extends Step {$body}"], 'vendor/acme/b.php'];
+        yield 'subclass using a trait' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Counts; }', 'lib/b.php' => "<?php namespace Lib; trait Counts {$body}"], 'lib/a.php'];
+        yield 'subclass using a trait that uses a trait' => [['lib/a.php' => '<?php class Step extends App\Counter { use Outer; }', 'lib/b.php' => "<?php trait Outer { use Inner; } trait Inner {$body}"], 'lib/a.php'];
+        yield 'subclass using a trait that may be another name of one' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Counts; }', 'lib/b.php' => '<?php trait Sets { function set() { $this->n = 5; } }'], 'lib/a.php'];
+        yield 'subclass using a trait that cannot be another name of any' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Counts; }'], null];
+        yield 'subclass using a trait that may be in an invalid file' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Counts; }', 'lib/b.php' => '<?php trait Sets { function set() { $this->n = $s{0}; } }'], 'lib/a.php'];
+        yield 'subclass naming the property' => [['lib/a.php' => '<?php class Step extends App\Counter { function f() { $this->n = 1; } }'], 'lib/a.php'];
+        yield 'subclass computing the name of a property' => [['lib/a.php' => '<?php class Step extends App\Counter { function f($p) { $this->$p = 1; } }'], 'lib/a.php'];
+        yield 'subclass with an accessor method' => [['lib/a.php' => '<?php class Step extends App\Counter { function __get($p) { return 1; } }'], 'lib/a.php'];
+        yield 'subclass with a destructor' => [['lib/a.php' => '<?php class Step extends App\Counter { function __destruct() {} }'], 'lib/a.php'];
+        yield 'subclass that does not touch the property' => [['lib/a.php' => '<?php class Step extends App\Counter { private $m; function other() { return $this->m; } }'], null];
+        yield 'subclass using a trait that does not touch the property' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Logs; }', 'lib/b.php' => '<?php namespace Lib; trait Logs { private $log; function log() { $this->log = 1; } }'], null];
+        yield 'file that does not parse' => [['lib/a.php' => '<?php class Step extends Counter { function {', 'lib/b.php' => '<?php class Counter {}'], null];
+        yield 'subclass in a file that does not parse' => [['lib/a.php' => '<?php class Step extends App\Counter { function {'], 'lib/a.php'];
+        yield 'short tags' => [['lib/a.php' => "<? class Step extends \\App\\Counter {$body}"], 'lib/a.php'];
+        yield 'short tags in a file that does not parse' => [['lib/a.php' => '<p><? class Step extends \App\Counter { function {'], 'lib/a.php'];
+        yield 'template starting with text' => [['lib/a.phtml' => "<p><?php class Step extends \\App\\Counter {$body}"], 'lib/a.phtml'];
         yield 'large file' => [['lib/a.php' => "<?php\n{$filler}class Step extends \\App\\Counter {}"], 'lib/a.php'];
         yield 'large template' => [['lib/a.phtml' => "<p>\n{$filler}<?php class Step extends \\App\\Counter {}"], 'lib/a.phtml'];
         yield 'large template without code' => [['lib/a.txt' => "<p>\n{$filler}class Step extends Counter"], null];
+        yield 'script with a tag in its text' => [['lib/a.js' => 'x = `<?` + y(`it`); class e extends Regexp { n = 1; z(q) { return q ? {a: 1} : /`/ } }'], null];
+    }
+
+    /** What code may do to give App\Counter the name Base, in ways that no list of calls covers. */
+    #[DataProvider('renamings')]
+    public function testClassExtendedUnderAnotherNameIsNotTakenForOneThatNothingExtends(string $renaming, string $directory = 'lib'): void
+    {
+        $this->files([
+            'composer.json' => '{}',
+            'src/Counter.php' => self::COUNTER,
+            "{$directory}/a.php" => "<?php {$renaming}",
+            "{$directory}/b.php" => '<?php class Step extends Base { protected int $n = 5; public function n(): int { return 99; } }',
+            'run.php' => "<?php require 'src/Counter.php'; require '{$directory}/a.php'; require '{$directory}/b.php'; \$step = new Step(); echo \$step instanceof App\\Counter ? \$step->n() : 0;",
+        ]);
+        self::assertSame('99', shell_exec('cd ' . escapeshellarg($this->directory) . ' && ' . escapeshellarg(PHP_BINARY) . ' run.php'));
+
+        [$exit, $output] = $this->execute(['src/Counter.php']);
+
+        self::assertSame(2, $exit, $output);
+        self::assertStringContainsString("it is not final, and ", $output);
+    }
+
+    /** @return iterable<string, array{0: string, 1?: string}> */
+    public static function renamings(): iterable
+    {
+        yield 'named class' => ['class_alias("App\\\\Counter", "Base");'];
+        yield 'named arguments' => ['class_alias(alias: "Base", class: App\Counter::class);'];
+        yield 'alias of an alias' => ['class_alias("App\\\\Counter", "First"); class_alias("First", "Base");'];
+        yield 'computed class' => ['class_alias("App\\\\Coun" . "ter", "Base");'];
+        yield 'computed name' => ['class_alias("App\\\\Counter", "Ba" . "se");'];
+        yield 'class named by a constant' => ['final class Names { const BASE = "App\\\\Coun" . "ter"; } class_alias(Names::BASE, "Base");'];
+        yield 'imported function' => ['use function class_alias as rename_class; rename_class("App\\\\Counter", "Base");'];
+        yield 'callback' => ['call_user_func("class_alias", "App\\\\Counter", "Base");'];
+        yield 'first-class callable' => ['$f = class_alias(...); $f("App\\\\Counter", "Base");'];
+        yield 'function named by the key of an array' => ['foreach (["class_alias" => ["App\\\\Counter", "Base"]] as $f => $names) { $f(...$names); }'];
+        yield 'key passed on as a callback' => ['array_map(array_key_first(["class_alias" => 1]), ["App\\\\Counter"], ["Base"]);'];
+        yield 'compared name' => ['$f = "class_" . "alias"; if ($f === "class_alias") { $f("App\\\\Counter", "Base"); }'];
+        yield 'matched name' => ['$f = "class_" . "alias"; match ($f) { "class_alias" => $f("App\\\\Counter", "Base") };'];
+        yield 'computed function' => ['("class_" . "alias")("App\\\\Counter", "Base");'];
+        yield 'function named by a constant' => ['const F = "class_" . "alias"; array_map(F, ["App\\\\Counter"], ["Base"]);'];
+        yield 'function made of other text' => ['call_user_func(strrev("saila_ssalc"), "App\\\\Counter", "Base");'];
+        yield 'reflection' => ['(new ReflectionFunction("class_" . "alias"))->invoke("App\\\\Counter", "Base");'];
+        yield 'autoloader' => ['spl_autoload_register(static function (string $class): void { class_alias("App\\\\" . ["Base" => "Counter"][$class], $class); });'];
+        yield 'installed package' => ['("class_" . "alias")("App\\\\Counter", "Base");', 'vendor/acme'];
+    }
+
+    #[DataProvider('indirectWrites')]
+    public function testSubclassMayChangePropertiesThatItDoesNotName(string $statement, string $traits = ''): void
+    {
+        $this->files([
+            'composer.json' => '{}',
+            'src/Counter.php' => self::COUNTER,
+            'lib/Step.php' => '<?php class Step extends Base { function go() { ' . $statement . ' } }',
+            'lib/traits.php' => "<?php {$traits}",
+            'lib/set.txt' => '<?php $this->n = 99;',
+            'run.php' => '<?php require "' . dirname(__DIR__) . '/vendor/autoload.php"; require "src/Counter.php"; require "lib/traits.php"; class_alias(...["App\\\\Counter", "Base"]); require "lib/Step.php"; $step = new Step(); $step->go(); echo $step->n();',
+        ]);
+        self::assertSame('99', shell_exec('cd ' . escapeshellarg($this->directory) . ' && ' . escapeshellarg(PHP_BINARY) . ' -d short_open_tag=1 run.php'));
+
+        [$exit, $output] = $this->execute(['src/Counter.php']);
+
+        self::assertSame(2, $exit, $output);
+        self::assertStringContainsString('lib/Step.php may extend it as base, which nothing in the project declares', $output);
+    }
+
+    /** @return iterable<string, array{0: string, 1?: string}> */
+    public static function indirectWrites(): iterable
+    {
+        yield 'loop by reference' => ['foreach ($this as &$value) { $value = 99; }'];
+        yield 'callback for each property' => ['array_walk($this, function (&$value) { $value = 99; });'];
+        yield 'included file' => ['include __DIR__ . "/set.txt";'];
+        yield 'evaluated code' => ['eval(\'$this->\' . \'n = 99;\');'];
+        yield 'computed name' => ['foreach (["n"] as $name) { $this->$name = 99; }'];
+        yield 'trait under another name' => ['$this->set(); } use Tools; function done() {', 'trait Sets { function set() { $this->n = 99; } } (strrev("saila_ssalc"))("Sets", "Tools");'];
+        yield 'trait that short tags declare' => ['$this->set(); } use Tools; function done() {', '?><? trait Sets { function set() { $this->n = 99; } } (strrev("saila_ssalc"))("Sets", "Tools");'];
+    }
+
+    /** @param array<string, string> $files */
+    #[DataProvider('independentCode')]
+    public function testOtherNamesOfClassesConcernOnlyWhatDependsOnThem(array $files): void
+    {
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, ...$files]);
+
+        [$exit, $output] = $this->execute(['src/Counter.php']);
+
+        self::assertSame(0, $exit, $output);
+    }
+
+    /** @return iterable<string, array{array<string, string>}> */
+    public static function independentCode(): iterable
+    {
+        yield 'nothing extends the other name' => [['lib/a.php' => '<?php class_alias($argv[1], $argv[2]); class_alias(App\Counter::class, "Base");']];
+        yield 'aliases loaded on demand' => [['vendor/acme/a.php' => '<?php class Loader { private $aliases = []; function load($alias) { return class_alias($this->aliases[$alias], $alias); } }', 'lib/a.php' => '<?php class Model {} class User extends Model { protected $n; }']];
+        yield 'other name of another class' => [['lib/a.php' => '<?php class Other {} class_alias("Other", "Base"); class Step extends Base { protected $n; }']];
+        yield 'parent declared by PHP' => [['lib/a.php' => '<?php class_alias($argv[1], $argv[2]); class Step extends ArrayObject { protected $n; }']];
+        yield 'parent declared in a file that extends nothing' => [['lib/a.php' => '<?php class_alias($argv[1], $argv[2]); class Step extends Lib\Base { protected $n; }', 'lib/b.php' => '<?php namespace Lib { abstract class Base {} }']];
+        yield 'package that is not installed' => [['vendor/acme/a.php' => '<?php class_alias($argv[1], $argv[2]); class Step extends Missing\Command { private $name; function run() { return $this->name; } }']];
+        yield 'trait that nothing declares' => [['vendor/acme/a.php' => '<?php class_alias($argv[1], $argv[2]); trait Named { private $name; function named() { return $this->name; } } class Step extends Missing\Command { use Missing\Tools; }']];
     }
 
     #[DataProvider('archives')]
@@ -191,15 +282,16 @@ final class RunnerTest extends TestCase
         [$exit, $output] = $this->execute(['src/Counter.php']);
 
         self::assertSame($extends ? 2 : 0, $exit, $output);
-        self::assertStringContainsString($extends ? "{$name}, which is not analysed, may extend it" : '1 verified', $output);
+        self::assertStringContainsString($extends ? "it is not final, and " : '1 verified', $output);
     }
 
     /** @return iterable<string, array{0: string, 1: bool, 2?: string}> */
     public static function archives(): iterable
     {
-        yield 'subclass' => ['<?php class Step extends App\Counter {}', true];
-        yield 'alias of a computed class' => ['<?php class_alias($argv[1], "Base");', true];
-        yield 'archive under another name' => ['<?php class_alias($argv[1], "Base");', true, 'tool.bin'];
+        yield 'subclass' => ['<?php class Step extends App\Counter { protected int $n = 5; }', true];
+        yield 'subclass that does not touch the property' => ['<?php class Step extends App\Counter {}', false];
+        yield 'subclass under another name' => ['<?php class_alias($argv[1], "Base"); class Step extends Base { protected int $n = 5; }', true];
+        yield 'archive under another name' => ['<?php class_alias($argv[1], "Base"); class Step extends Base {}', true, 'tool.bin'];
     }
 
     public function testArchiveThatConcernsOtherClassesLeavesTheHierarchyKnown(): void

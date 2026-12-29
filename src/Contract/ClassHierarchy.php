@@ -7,7 +7,7 @@ namespace PHPVerify\Contract;
 use PhpParser\Node;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
-use PHPVerify\Analysis\Heap\ClassAliasReader;
+use PHPVerify\Contract\Data\ClassOutlineData;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
 
 /**
@@ -21,13 +21,14 @@ final class ClassHierarchy
     /** @var array<string, string> */
     private array $unseen = [];
 
-    private bool $aliasesAny = false;
-
     /** @var array<string, Stmt\Trait_|null> */
     private array $traits = [];
 
     /** @var array<string, array<string, true>> */
     private array $families = [];
+
+    /** @var array<string, array<string, true>> */
+    private array $inheritable = [];
 
     /**
      * @param list<Node> $nodes Name-resolved top-level nodes of the source.
@@ -56,37 +57,6 @@ final class ClassHierarchy
                 }
             }
         }
-        foreach ((new ClassAliasReader())->in($nodes) as $alias) {
-            if ($alias->class === null) {
-                $this->aliasesAny = true;
-            } else {
-                $this->unseen[$alias->class] ??= 'class_alias() gives it another name to extend';
-            }
-        }
-    }
-
-    /**
-     * Lists the classes that code extends, or gives another name under which it may be extended.
-     *
-     * @param list<Node> $nodes Name-resolved nodes.
-     * @return list<string>|null Lower-case fully qualified names; null when an alias of a computed class may be of any.
-     */
-    public static function extendedIn(array $nodes): ?array
-    {
-        $names = [];
-        foreach ((new ClassAliasReader())->in($nodes) as $alias) {
-            if ($alias->class === null) {
-                return null;
-            }
-            $names[$alias->class] = true;
-        }
-        foreach ((new NodeFinder())->findInstanceOf($nodes, Stmt\Class_::class) as $class) {
-            if ($class->extends !== null) {
-                $names[$class->extends->toLowerString()] = true;
-            }
-        }
-
-        return array_map(strval(...), array_keys($names));
     }
 
     /**
@@ -151,24 +121,93 @@ final class ClassHierarchy
     }
 
     /**
-     * Explains why a class may have subclasses that are not among its descendants.
+     * Explains why objects of a class may be of a subclass that is not among its descendants, whatever that declares.
      *
      * @param string $class Lower-case fully qualified class name.
      * @return string|null Reason as a clause, or null when it is final or all its subclasses are known.
      */
     public function unseenSubclass(string $class): ?string
     {
+        return $this->unseen($class, static fn (): bool => true);
+    }
+
+    /**
+     * Explains why a subclass that is not among the descendants of a class may have its own version of a method.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @param string $method Method name in any case.
+     * @return string|null Reason as a clause, or null when no such subclass declares it.
+     */
+    public function unseenOverride(string $class, string $method): ?string
+    {
+        return $this->unseen($class, static fn (ClassOutlineData $subclass): bool => $subclass->methods === null || isset($subclass->methods[strtolower($method)]));
+    }
+
+    /**
+     * Explains why a subclass that is not among the descendants of a class may change what its properties hold or do.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @return string|null Reason as a clause, or null when no such subclass touches a property it can access or has code that runs when one is accessed.
+     */
+    public function unseenAccess(string $class): ?string
+    {
+        return $this->unseen($class, fn (ClassOutlineData $subclass, string $extended): bool => $subclass->properties === null || array_intersect_key($subclass->properties, $this->inheritable($extended)) !== []);
+    }
+
+    /**
+     * Explains why a class may have a subclass of some kind that is not among its descendants.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @param \Closure(ClassOutlineData, string): bool $matters Selects the possible subclasses that count, given the class they extend.
+     * @return string|null Reason as a clause.
+     */
+    private function unseen(string $class, \Closure $matters): ?string
+    {
         foreach ([$class, ...$this->descendants($class)] as $extended) {
             if (($this->declarations[$extended] ?? null)?->isFinal() === true) {
                 continue;
             }
-            $reason = $this->unseen[$extended] ?? ($this->aliasesAny ? 'class_alias() may give it another name to extend' : $this->outside->extending($extended));
+            $related = $this->family($extended);
+            $reason = $this->unseen[$extended] ?? $this->outside->unlisted();
+            foreach ($reason === null ? $this->outside->subclassesOf($extended) : [] as $subclass) {
+                if (!isset($related[$subclass->name ?? '']) && $matters($subclass, $extended)) {
+                    $reason = $subclass->reason;
+                    break;
+                }
+            }
             if ($reason !== null) {
                 return $extended === $class ? $reason : 'its subclass ' . $this->declarations[$extended]?->namespacedName?->toString() . ' is not final either, and ' . $reason;
             }
         }
 
         return null;
+    }
+
+    /**
+     * Lists the properties of a class that its subclasses can access.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @return array<string, true> Names as keys, those of its ancestors included.
+     */
+    private function inheritable(string $class): array
+    {
+        if (!isset($this->inheritable[$class])) {
+            $names = [];
+            foreach ([$class, ...$this->ancestors($class)] as $declaring) {
+                $declaration = $this->declaration($declaring);
+                foreach ($declaration?->getProperties() ?? [] as $group) {
+                    $names = [...$names, ...$group->isPrivate() ? [] : array_map(static fn (Node\PropertyItem $item): string => $item->name->toString(), $group->props)];
+                }
+                foreach ($declaration?->getMethod('__construct')?->params ?? [] as $parameter) {
+                    if ($parameter->isPromoted() && !$parameter->isPrivate() && $parameter->var instanceof Node\Expr\Variable && is_string($parameter->var->name)) {
+                        $names[] = $parameter->var->name;
+                    }
+                }
+            }
+            $this->inheritable[$class] = array_fill_keys($names, true);
+        }
+
+        return $this->inheritable[$class];
     }
 
     /**
