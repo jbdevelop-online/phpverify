@@ -123,6 +123,24 @@ final readonly class ObjectValue implements ValueInterface
     }
 
     /**
+     * Identifies the kind of state: objects of one kind differ only in numbers, strings, floats and the contents of arrays.
+     *
+     * @return string Identity among kinds.
+     */
+    public function kind(): string
+    {
+        return implode("\n", array_map(static fn (ObjectStateData $object): string => "{$object->type->key} " . implode(', ', array_map(
+            static fn (string $name): string => "{$name}: " . match (true) {
+                isset($object->held[$name]) => "#{$object->held[$name]}",
+                $object->values[$name] instanceof ScalarValue && !is_bool($object->values[$name]->value) => get_debug_type($object->values[$name]->value),
+                $object->values[$name] instanceof ArrayValue => $object->values[$name]->elements === [] ? 'empty' : 'array',
+                default => $object->values[$name]->code(),
+            },
+            array_keys($object->type->model()->state()),
+        )), $this->objects));
+    }
+
+    /**
      * Identifies a value, including the next keys of arrays, which their elements do not tell.
      *
      * @param ValueInterface $value Value of a property or element.

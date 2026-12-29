@@ -25,6 +25,7 @@ readonly class GenerationLimitsPolicy
      * @param int $observations Most observations of the state after one way in which a call ends.
      * @param int $observationSolverCalls Most solver queries for the state after all calls.
      * @param int $seconds Seconds after which no further query is asked.
+     * @param int $steps Most method calls in a sequence sought for one outcome.
      */
     public function __construct(
         private int $solverCalls = 300,
@@ -42,6 +43,7 @@ readonly class GenerationLimitsPolicy
         private int $observations = 10,
         private int $observationSolverCalls = 900,
         private int $seconds = 60,
+        private int $steps = 12,
     ) {}
 
     /**
@@ -132,6 +134,16 @@ readonly class GenerationLimitsPolicy
     public function maxCalls(): int
     {
         return $this->calls;
+    }
+
+    /**
+     * Returns the most method calls in a sequence that is sought because an outcome needs the state after it.
+     *
+     * @return int Number of calls.
+     */
+    public function maxSteps(): int
+    {
+        return $this->steps;
     }
 
     /**

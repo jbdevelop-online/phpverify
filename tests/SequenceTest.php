@@ -246,7 +246,7 @@ final class SequenceTest extends GeneratedTestsTestCase
     {
         yield 'no calls' => [new GenerationLimitsPolicy(calls: 0), ['returns 0'], null];
         yield 'one call' => [new GenerationLimitsPolicy(calls: 1), ['returns 0', 'returns 1'], 'States of Counter that need more than 1 method calls were not explored.'];
-        yield 'default' => [new GenerationLimitsPolicy(), ['returns 0', 'returns 3', 'returns 2', 'returns 1'], 'States of Counter that need more than 3 method calls were not explored.'];
+        yield 'default' => [new GenerationLimitsPolicy(), ['returns 0', 'returns 1', 'returns 2', 'returns 3'], 'States of Counter that need more than 3 method calls were not explored.'];
         yield 'one state' => [new GenerationLimitsPolicy(states: 1), ['returns 0', 'returns 1'], 'Further states of Counter were not explored: at most 1 are, a share of them for each length of a sequence.'];
         yield 'no queries' => [new GenerationLimitsPolicy(setupSolverCalls: 0), ['returns 0'], 'Further states of Counter were not explored. The limit of 0 solver queries was reached.'];
     }

@@ -144,6 +144,8 @@ readonly class Z3Solver implements Solver
     /**
      * Runs the script, asking for the values of the declared constants in the same process, and interprets the answer.
      *
+     * The state of all objects is left out: it is no value of the program, and Z3 may never finish writing it.
+     *
      * @param string $script SMT-LIB2 script ending with check-sat.
      * @param array<string, string> $variables Declared constants, used for the counterexample.
      * @return SolverResult Status, with a counterexample when satisfiable.
@@ -151,7 +153,8 @@ readonly class Z3Solver implements Solver
      */
     private function decide(string $script, array $variables): SolverResult
     {
-        $query = $variables === [] ? '' : '(get-value (' . implode(' ', array_keys($variables)) . "))\n";
+        $written = array_filter($variables, static fn (string $sort): bool => !str_starts_with($sort, '(Array '));
+        $query = $written === [] ? '' : '(get-value (' . implode(' ', array_keys($written)) . "))\n";
         $output = $this->run($script . $query);
         [$answer, $rest] = [...explode("\n", $output, 2), ''];
         $answered = $rest === '' || preg_match(self::WITHOUT_MODEL, $output) === 1;

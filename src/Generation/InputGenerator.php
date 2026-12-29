@@ -29,6 +29,9 @@ use PHPVerify\Verification\Data\ExplorationData;
  */
 class InputGenerator
 {
+    /** Most arguments tried for an outcome that callees or loops may prevent. */
+    private const int ATTEMPTS = 4;
+
     /**
      * @param GenerationSolver $solver Decides feasibility within the limits.
      * @param GenerationLimitsPolicy $limits Most inputs.
@@ -67,20 +70,20 @@ class InputGenerator
                     $notes[] = "Further outcomes were not tried: the limit of {$limit} inputs was reached.";
                     break;
                 }
-                $values = $this->witnesses->find($exploration, $condition, $material, $fixed);
-                if ($values !== null) {
-                    $input = self::add($inputs, new InputData($values, $purpose));
-                    $coverage[$purpose] = $this->isCertain($exploration, $input, $condition) ? new OutcomeCoverageData($purpose, CoverageEnum::Covered, $input) : new OutcomeCoverageData($purpose, CoverageEnum::Unresolved);
+                $found = $this->first($exploration, $material, $fixed, $condition, array_diff_key($outcomes, [$purpose => true]));
+                if ($found !== null) {
+                    $input = self::add($inputs, new InputData($found[0], $purpose));
+                    $coverage[$purpose] = $found[1] ? new OutcomeCoverageData($purpose, CoverageEnum::Covered, $input) : new OutcomeCoverageData($purpose, CoverageEnum::Unresolved);
                 } elseif ($this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition))->status !== SolverStatus::Unsatisfiable) {
                     $notes[] = "No input found for the {$purpose}.";
-                    $missed[] = $condition;
+                    $missed[$purpose] = $condition;
                 } else {
                     $coverage[$purpose] = new OutcomeCoverageData($purpose, CoverageEnum::Unreachable);
                 }
             }
             $bases = array_values($inputs);
             if ($receiver === null) {
-                $this->addEdges($inputs, $notes, $exploration, $material, $outcomes, $coverage, $limit);
+                $this->addEdges($inputs, $notes, $missed, $exploration, $material, $outcomes, $coverage, $limit);
             }
             foreach ($bases === [] ? [] : $this->boundaries($exploration, $material, $bases[0], $fixed) as $turn => [$name, $value]) {
                 if (count($inputs) >= $limit) {
@@ -89,7 +92,7 @@ class InputGenerator
                 }
                 $values = $this->atBoundary($exploration, $material, $bases[$turn % count($bases)], [...$fixed, $name => $value]);
                 if ($values !== null) {
-                    self::add($inputs, new InputData($values, "boundary value {$value->code()} of \${$name}"));
+                    self::add($inputs, new InputData($values, 'boundary value ' . ($value instanceof ObjectValue ? $value->describe() : $value->code()) . " of \${$name}"));
                 }
             }
         } catch (GenerationLimitException $exception) {
@@ -116,6 +119,7 @@ class InputGenerator
      *
      * @param array<string, InputData> $inputs Inputs by description, which are added to.
      * @param list<string> $notes Notes, which are added to.
+     * @param array<string, string> $missed Conditions that no input meets by description, which are added to.
      * @param ExplorationData $exploration Explored function.
      * @param MaterialData $material Literals and objects to use.
      * @param array<string, string> $outcomes Boolean SMT condition by description.
@@ -124,7 +128,7 @@ class InputGenerator
      * @throws UnsupportedException When a parameter's type has no supported values.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function addEdges(array &$inputs, array &$notes, ExplorationData $exploration, MaterialData $material, array $outcomes, array $coverage, int $limit): void
+    private function addEdges(array &$inputs, array &$notes, array &$missed, ExplorationData $exploration, MaterialData $material, array $outcomes, array $coverage, int $limit): void
     {
         foreach ($this->edges($exploration, $outcomes, $coverage) as $purpose => $edge) {
             if (count($inputs) >= $limit) {
@@ -132,9 +136,14 @@ class InputGenerator
 
                 return;
             }
-            $values = $this->isMet($exploration, $inputs, $edge) ? null : $this->witnesses->find($exploration, $edge, $material);
+            if ($this->isMet($exploration, $inputs, $edge)) {
+                continue;
+            }
+            $values = $this->witnesses->find($exploration, $edge, $material);
             if ($values !== null) {
                 self::add($inputs, new InputData($values, $purpose));
+            } elseif ($this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($exploration->precondition, $edge))) {
+                $missed[$purpose . ' (' . (count($missed) + 1) . ')'] = $edge;
             }
         }
         $subject = $exploration->signature->parameters['this'] ?? null;
@@ -168,10 +177,10 @@ class InputGenerator
         $edges = [];
         foreach ($outcomes as $purpose => $condition) {
             if (($coverage[$purpose] ?? null)?->coverage === CoverageEnum::Covered) {
-                $edges[$purpose] = $this->outcomes->edges($condition, $about);
+                $edges[$purpose] = $this->outcomes->edges($condition, $about, allocated: $exploration->entry?->next);
             }
         }
-        $edges['preconditions'] = $this->outcomes->edges($exploration->precondition, $about, true);
+        $edges['preconditions'] = $this->outcomes->edges($exploration->precondition, $about, true, $exploration->entry?->next);
         for ($index = 0; $index < max(array_map(count(...), $edges)); ++$index) {
             foreach ($edges as $purpose => $conditions) {
                 if (isset($conditions[$index])) {
@@ -198,18 +207,52 @@ class InputGenerator
     }
 
     /**
-     * Tells whether a call certainly has an outcome, which it need not where the contracts of callees or loops allow several.
+     * Finds arguments with which a call certainly has an outcome, or else ones with which it may.
+     *
+     * @param ExplorationData $exploration Explored function.
+     * @param MaterialData $material Literals and objects to use.
+     * @param array<string, ValueInterface> $fixed Arguments that do not vary.
+     * @param string $condition Boolean SMT condition of the outcome.
+     * @param array<string, string> $others Boolean SMT condition of every other outcome.
+     * @return array{array<string, ValueInterface>, bool}|null Arguments and whether they are certain, or null when none were found.
+     * @throws UnsupportedException When a parameter's type has no supported values.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function first(ExplorationData $exploration, MaterialData $material, array $fixed, string $condition, array $others): ?array
+    {
+        $first = null;
+        for ($attempt = 0; $attempt < self::ATTEMPTS; ++$attempt) {
+            $values = $this->witnesses->find($exploration, $condition, $material, $fixed);
+            if ($values === null) {
+                break;
+            }
+            $first ??= $values;
+            $input = new InputData($values, '');
+            if ($this->isCertain($exploration, $input, $others)) {
+                return [$values, true];
+            }
+            $condition = SmtBuilder::and($condition, SmtBuilder::not($input->matches($exploration)));
+        }
+
+        return $first === null ? null : [$first, false];
+    }
+
+    /**
+     * Tells whether a call certainly has the outcome it was chosen for, which it need not where the contracts of callees or loops allow several.
+     *
+     * What such a contract leaves open about an outcome, as the exact value a callee returns, does not matter as long
+     * as no other outcome is possible: every call has one of them.
      *
      * @param ExplorationData $exploration Explored function.
      * @param InputData $input Arguments that may have the outcome.
-     * @param string $condition Boolean SMT condition of the outcome.
+     * @param array<string, string> $others Boolean SMT condition of every other outcome.
      * @return bool True when no other outcome is possible.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function isCertain(ExplorationData $exploration, InputData $input, string $condition): bool
+    private function isCertain(ExplorationData $exploration, InputData $input, array $others): bool
     {
         return $exploration->abstractions === []
-            || $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $input->matches($exploration), SmtBuilder::not($condition)))->status === SolverStatus::Unsatisfiable;
+            || $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $input->matches($exploration), SmtBuilder::or(...array_values($others))))->status === SolverStatus::Unsatisfiable;
     }
 
     /**

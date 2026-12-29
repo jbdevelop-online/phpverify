@@ -6,13 +6,13 @@ namespace PHPVerify\Generation;
 
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ExpressionData;
-use PHPVerify\Analysis\Data\HeapData;
-use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Generation\Data\ConstructorData;
+use PHPVerify\Generation\Data\InputData;
 use PHPVerify\Generation\Data\LiteralsData;
 use PHPVerify\Generation\Data\MaterialData;
 use PHPVerify\Generation\Exception\GenerationLimitException;
@@ -23,7 +23,6 @@ use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\SourceVerifier;
 use PHPVerify\Verification\Data\ExplorationData;
-use PHPVerify\Verification\Data\ReturnPathData;
 use PHPVerify\VerificationStatus;
 
 /**
@@ -32,8 +31,8 @@ use PHPVerify\VerificationStatus;
  */
 final readonly class ObjectBuilder
 {
-    /** Prefix of the constants for shared property values; no generated constant uses it. */
-    private const string SYMBOL = 'g!shared.';
+    /** Fewest solver queries for the search of one object, however many are sought. */
+    private const int LEAST_QUERIES = 60;
 
     /**
      * @param SourceVerifier $verifier Explores verified constructors.
@@ -41,6 +40,8 @@ final readonly class ObjectBuilder
      * @param InputGenerator $inputs Selects constructor arguments.
      * @param StateEstablisher $states Establishes the state constructors leave.
      * @param SequenceExplorer $sequences Finds the states method calls reach.
+     * @param SetupMethodReader $methods Lists the methods that change objects.
+     * @param StateSearcher $searcher Finds the calls that lead to a state something needs.
      * @param GenerationSolver $solver Solver whose limits apply once to construction and once to the calls after it.
      * @param GenerationLimitsPolicy $limits Most objects per class and deepest nesting.
      */
@@ -50,6 +51,8 @@ final readonly class ObjectBuilder
         private InputGenerator $inputs,
         private StateEstablisher $states,
         private SequenceExplorer $sequences,
+        private SetupMethodReader $methods,
+        private StateSearcher $searcher,
         private GenerationSolver $solver,
         private GenerationLimitsPolicy $limits,
     ) {}
@@ -67,9 +70,21 @@ final readonly class ObjectBuilder
      */
     public static function create(SourceVerifier $verifier, GenerationSolver $solver, GenerationLimitsPolicy $limits, ContractReader $contracts, LiteralReader $literals, InputGenerator $inputs): self
     {
-        $states = new StateEstablisher(new ValueEstablisher($solver, $limits));
+        $states = new StateEstablisher(new ValueEstablisher(new ValueProposer($solver, $limits)));
+        $methods = new SetupMethodReader($verifier, $contracts, $literals);
+        $repetitions = new RepetitionGuard($limits);
 
-        return new self($verifier, $literals, $inputs, $states, new SequenceExplorer($verifier, $contracts, $literals, $inputs, $states, new RepetitionGuard($limits), $limits), $solver, $limits);
+        return new self(
+            $verifier,
+            $literals,
+            $inputs,
+            $states,
+            new SequenceExplorer($methods, $inputs, $states, $repetitions, $limits),
+            $methods,
+            new StateSearcher($inputs, $states, $repetitions, $solver, $limits),
+            $solver,
+            $limits,
+        );
     }
 
     /**
@@ -99,7 +114,7 @@ final readonly class ObjectBuilder
                     $constructed,
                     $literals,
                     $project,
-                    fn (array $types, LiteralsData $literals): MaterialData => $this->construct($types, $literals, $project, 1),
+                    $this->arguments($project),
                     $exact,
                 );
                 $objects[$key] = [...$objects[$key], ...$selection->objects];
@@ -109,6 +124,17 @@ final readonly class ObjectBuilder
         }
 
         return new MaterialData($literals, [...$material->objects, ...$objects], $material->obstacles, $notes, $complete);
+    }
+
+    /**
+     * Provides the objects that methods called to build others are given, which are as constructed.
+     *
+     * @param VerifiedProjectData $project Verified project.
+     * @return \Closure(list<TypeInterface>, LiteralsData): MaterialData Objects of the classes among types.
+     */
+    private function arguments(VerifiedProjectData $project): \Closure
+    {
+        return fn (array $types, LiteralsData $literals): MaterialData => $this->construct($types, $literals, $project, 1);
     }
 
     /**
@@ -149,37 +175,59 @@ final readonly class ObjectBuilder
     /**
      * Adds objects in states that allow a function what the objects there are do not.
      *
-     * Only the states constructors create are searched. Whether a function really does it for an object remains to be established.
+     * The constructor arguments and method calls that lead there are searched. Whether a function really does it for
+     * an object remains to be established.
      *
      * @param MaterialData $material Objects there are.
      * @param ExplorationData $exploration Explored function.
-     * @param list<string> $conditions Boolean SMT conditions of what no input was found for.
+     * @param array<string, string> $conditions Boolean SMT condition of what it is to do, by description.
      * @param VerifiedProjectData $project Verified project.
-     * @param Stmt\Function_|Stmt\ClassMethod $function Function the objects are for.
-     * @return MaterialData The same material when no object was found.
+     * @param Stmt\Function_|Stmt\ClassMethod $function The function.
+     * @return MaterialData The same material if no object was found.
      */
     public function extend(MaterialData $material, ExplorationData $exploration, array $conditions, VerifiedProjectData $project, Stmt\Function_|Stmt\ClassMethod $function): MaterialData
     {
+        $parameters = array_filter($exploration->signature->parameters, static fn (ExpressionData $parameter): bool => isset($material->objects[ObjectType::of($parameter->sort)->key ?? '']));
         $objects = $material->objects;
-        $this->solver->proceed($this->limits->maxSetupSolverCalls());
-        foreach ($conditions as $condition) {
-            foreach ($exploration->signature->parameters as $parameter) {
-                $key = ObjectType::of($parameter->sort)?->key;
-                if (!isset($objects[$key ?? ''])) {
-                    continue;
-                }
-                try {
+        $added = $notes = [];
+        foreach ($parameters === [] ? [] : $conditions as $purpose => $condition) {
+            $this->solver->proceed(max(self::LEAST_QUERIES, intdiv($this->limits->maxSetupSolverCalls(), count($conditions))));
+            try {
+                foreach ($parameters as $name => $parameter) {
+                    $key = ObjectType::of($parameter->sort)->key ?? '';
+                    if ($this->isAllowed($exploration, $condition, $name, $added[$key] ?? [])) {
+                        continue 2;
+                    }
                     $object = $this->firstAllowing($exploration, $condition, $parameter, $material->literals, $project, $function);
-                } catch (GenerationLimitException) {
-                    break 2;
+                    if ($object !== null && !in_array($object->state(), array_map(static fn (ObjectValue $known): string => $known->state(), $objects[$key]), true)) {
+                        $objects[$key][] = $added[$key][] = $object;
+                        continue 2;
+                    }
                 }
-                if ($object !== null && !in_array($object->state(), array_map(static fn (ObjectValue $known): string => $known->state(), $objects[$key]), true)) {
-                    $objects[$key][] = $object;
-                }
+                $notes[] = "No object allowing the {$purpose} was found with up to {$this->limits->maxSteps()} method calls.";
+            } catch (GenerationLimitException $exception) {
+                $notes[] = "The search for an object allowing the {$purpose} was stopped. {$exception->getMessage()}";
             }
         }
 
-        return $objects === $material->objects ? $material : new MaterialData($material->literals, $objects, $material->obstacles, $material->notes, $material->complete);
+        return new MaterialData($material->literals, $objects, $material->obstacles, [...$material->notes, ...$notes], $material->complete);
+    }
+
+    /**
+     * Tells whether one of some objects allows a function something.
+     *
+     * @param ExplorationData $exploration Explored function.
+     * @param string $condition Boolean SMT condition of what it is to do.
+     * @param string $name Its parameter for the object.
+     * @param list<ObjectValue> $objects Objects.
+     * @return bool True when one certainly may.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function isAllowed(ExplorationData $exploration, string $condition, string $name, array $objects): bool
+    {
+        $any = SmtBuilder::or(...array_map(static fn (ObjectValue $object): string => (new InputData([$name => $object], ''))->matches($exploration), $objects));
+
+        return $objects !== [] && $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition, $any));
     }
 
     /**
@@ -198,7 +246,14 @@ final readonly class ObjectBuilder
     {
         foreach (self::concrete(ObjectType::of($parameter->sort) ?? throw new \LogicException('Not an object.'), $function) as $type) {
             try {
-                $object = $this->allowing($exploration, $condition, $parameter, $type, $literals, $project);
+                $object = $this->searcher->search(
+                    $exploration->restricted($condition),
+                    $parameter,
+                    $type,
+                    new ConstructorData(...$this->constructor($type, $literals, $project, 0)),
+                    $this->methods->methods($type, $literals, $project, $this->arguments($project), null)[0],
+                    $project,
+                );
             } catch (UnsupportedException|UnestablishedException) {
                 continue;
             }
@@ -208,47 +263,6 @@ final readonly class ObjectBuilder
         }
 
         return null;
-    }
-
-    /**
-     * Constructs an object whose state allows a function something.
-     *
-     * The function and the constructor are explored separately and may name their constants alike, so those of the
-     * function are bound, and constants of their own stand for the properties, which both share.
-     *
-     * @param ExplorationData $exploration Explored function.
-     * @param string $condition Boolean SMT condition of what it is to do.
-     * @param ExpressionData $parameter Its parameter for the object.
-     * @param ObjectType $type Class of the object.
-     * @param LiteralsData $literals Literals of the function the objects are for.
-     * @param VerifiedProjectData $project Verified project.
-     * @return ObjectValue|null Object, or null when no constructor arguments were found.
-     * @throws UnsupportedException When the constructor cannot be used.
-     * @throws UnestablishedException When the arguments do not establish a complete state.
-     * @throws GenerationLimitException When a limit is exceeded.
-     */
-    private function allowing(ExplorationData $exploration, string $condition, ExpressionData $parameter, ObjectType $type, LiteralsData $literals, VerifiedProjectData $project): ?ObjectValue
-    {
-        [$constructor, $material] = $this->constructor($type, $literals, $project, 0);
-        $object = $constructor->constructed ?? throw new \LogicException('Not a constructor.');
-        $entry = $exploration->entry ?? throw new \LogicException('No heap.');
-        $properties = array_filter($type->model()->state(), static fn (PropertyModelData $property): bool => ObjectType::of($property->type) === null);
-        $shared = [];
-        foreach ($properties as $name => $property) {
-            $shared[self::SYMBOL . $name] = $property->type->smtSort();
-        }
-        $state = static fn (HeapData $heap, string $reference): string => SmtBuilder::and(...array_map(
-            static fn (string $name): string => SmtBuilder::apply('=', self::SYMBOL . $name, $heap->read($properties[$name], $reference)),
-            array_keys($properties),
-        ));
-        $allowed = SmtBuilder::exists($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition, ObjectValue::isPresent($parameter), $entry->isExactly($type->model(), ObjectValue::reference($parameter)), $state($entry, ObjectValue::reference($parameter))));
-        $created = SmtBuilder::or(...array_map(
-            static fn (ReturnPathData $path): string => SmtBuilder::and($path->point->path, $state($path->point->heap ?? throw new \LogicException('No heap.'), $object->term)),
-            $constructor->returns,
-        ));
-        $input = $this->inputs->generate($constructor->restricted(SmtBuilder::and($created, $allowed), $shared), $material, 1)->inputs[0] ?? null;
-
-        return $input === null ? null : $this->states->construct($constructor, $input);
     }
 
     /**

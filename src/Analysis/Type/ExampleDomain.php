@@ -30,21 +30,21 @@ final class ExampleDomain
     {
         $all = $value->sort->domain($value->term, $integers);
 
-        return self::isNested($value->sort) ? SmtBuilder::exampled($all, self::small($value->sort, $value->term, $integers, self::ELEMENTS)) : $all;
+        return self::isQuantified($value->sort) ? SmtBuilder::exampled($all, self::small($value->sort, $value->term, $integers, self::ELEMENTS)) : $all;
     }
 
     /**
-     * Tells whether values of a type may be arrays or strings inside other values.
+     * Tells whether the domain of a type is one that solvers may not find values in: with strings, or arrays inside other values.
      *
      * @param TypeInterface $type Type.
-     * @return bool True for unions, and for arrays unless their elements are plain numbers, booleans or cases.
+     * @return bool True for strings and unions, and for arrays unless their elements are plain numbers, booleans or cases.
      */
-    private static function isNested(TypeInterface $type): bool
+    private static function isQuantified(TypeInterface $type): bool
     {
         return match (true) {
-            $type instanceof NullableType => self::isNested($type->inner),
+            $type instanceof NullableType => self::isQuantified($type->inner),
             $type instanceof ArrayType => !in_array(NullableType::innerOf($type->value), SortEnum::cases(), true) && !NullableType::innerOf($type->value) instanceof EnumType,
-            default => $type instanceof UnionType,
+            default => $type instanceof UnionType || $type instanceof ByteStringType,
         };
     }
 

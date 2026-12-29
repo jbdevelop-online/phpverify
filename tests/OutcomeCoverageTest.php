@@ -76,7 +76,7 @@ final class OutcomeCoverageTest extends GeneratedTestsTestCase
         yield 'operands of a conjunction' => [$f('(int $x, bool $y): bool', '$x > 5 && $y'), ['return path 1, true' => 'covered', 'return path 1, false' => 'covered', 'return path 1, false (2)' => 'covered']];
         yield 'result no input has' => [$f('(int $x): bool', '$x > 5 || $x < 7'), ['return path 1, true' => 'covered', 'return path 1, true (2)' => 'covered', 'return path 1, false' => 'unreachable']];
         yield 'branch the precondition excludes' => [$f('(int $x): int', '$x > 5 ? 1 : 2', '$x > 9'), ['return path 1, branch 1' => 'covered', 'return path 1, branch 2' => 'unreachable']];
-        yield 'result no candidate has' => [$f('(string $s): bool', '$s . "!" === "zebra!"'), ['return path 1, true' => 'unresolved', 'return path 1, false' => 'covered']];
+        yield 'result no candidate has' => [$f('(string $s): bool', '$s . "!" === "zebra!"'), ['return path 1, true' => 'covered', 'return path 1, false' => 'covered']];
     }
 
     public function testEveryOutcomeOfAMatchIsTested(): void

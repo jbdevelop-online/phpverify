@@ -6,6 +6,7 @@ namespace PHPVerify\Generation;
 
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Smt\SmtTerm;
 use PHPVerify\Analysis\Type\EnumType;
@@ -72,20 +73,21 @@ final readonly class OutcomeReader
      * @param string $outcome Boolean SMT condition of the outcome.
      * @param string $about Term that a comparison must contain; the empty string for all.
      * @param bool $relations Whether to leave out comparisons with a constant, whose neighbours are boundary values of the parameters anyway.
+     * @param string|null $allocated SMT term of the next reference, whose comparisons tell nothing about values; null without objects.
      * @return list<string> Distinct Boolean SMT conditions.
      */
-    public function edges(string $outcome, string $about = '', bool $relations = false): array
+    public function edges(string $outcome, string $about = '', bool $relations = false, ?string $allocated = null): array
     {
         $edges = [];
         $limits = [SmtBuilder::integer(PHP_INT_MIN), SmtBuilder::integer(PHP_INT_MAX)];
-        foreach (SmtTerm::literals($outcome) as [$term, $holds]) {
+        foreach ([...SmtTerm::literals($outcome), ...$this->atoms($outcome, true)] as [$term, $holds]) {
             $parts = SmtTerm::parts($term);
             $distance = match ($parts[0]) {
                 '<=', '>=' => $holds ? 0 : 1,
                 '<', '>' => $holds ? 1 : 0,
                 default => null,
             };
-            if ($distance !== null && count($parts) === 3 && str_contains($term, $about) && array_intersect($parts, $limits) === [] && !($relations && array_filter($parts, SmtTerm::isInteger(...)) !== [])) {
+            if ($distance !== null && count($parts) === 3 && str_contains($term, $about) && !str_contains($term, '(arr_pos ') && ($allocated === null || !str_contains($term, $allocated)) && array_intersect($parts, $limits) === [] && !($relations && array_filter($parts, SmtTerm::isInteger(...)) !== [])) {
                 $upper = in_array($parts[0], ['>', '>='], true) === $holds ? $parts[1] : $parts[2];
                 $lower = $upper === $parts[1] ? $parts[2] : $parts[1];
                 $edges[] = SmtBuilder::and($outcome, SmtBuilder::apply('=', $upper, $distance === 0 ? $lower : SmtBuilder::apply('+', $lower, '1')));
@@ -93,6 +95,29 @@ final readonly class OutcomeReader
         }
 
         return array_values(array_unique($edges));
+    }
+
+    /**
+     * Lists the conditions a Boolean term is made of, each with the value by which it contributes to a value of the term.
+     *
+     * Other than for literals, that value need not be certain: after a refusal of `!$empty && $size > $free`, the size may
+     * fit or there is nothing yet.
+     *
+     * @param string $term Boolean SMT term.
+     * @param bool $holds Value of the term.
+     * @return list<array{string, bool}> Conditions and values.
+     */
+    private function atoms(string $term, bool $holds): array
+    {
+        $parts = SmtTerm::parts($term);
+        $operands = array_slice($parts, 1);
+
+        return match ($parts[0]) {
+            'not' => $this->atoms($operands[0], !$holds),
+            'and', 'or' => array_merge(...array_map(fn (string $operand): array => $this->atoms($operand, $holds), $operands)),
+            'let' => array_map(static fn (array $atom): array => [SmtTerm::rebind($term, $atom[0]), $atom[1]], $this->atoms($operands[1], $holds)),
+            default => [[$term, $holds]],
+        };
     }
 
     /**
@@ -199,6 +224,7 @@ final readonly class OutcomeReader
 
         return match (true) {
             $term === SmtBuilder::true(), $term === SmtBuilder::false() => ($term === SmtBuilder::true()) === $value ? [SmtBuilder::true()] : [],
+            PhpArraySmt::isPresence($term) => [$value ? $term : SmtBuilder::not($term)],
             $parts[0] === 'not' => $this->ways($operands[0], !$value),
             $parts[0] === 'and' && !$value, $parts[0] === 'or' && $value => $this->deciding($operands, $value),
             $parts[0] === 'ite' => [

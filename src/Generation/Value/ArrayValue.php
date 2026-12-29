@@ -122,7 +122,7 @@ final readonly class ArrayValue implements TermValueInterface
      * @param int|string $key PHP array key.
      * @return string SMT term.
      */
-    private static function key(int|string $key): string
+    public static function key(int|string $key): string
     {
         return is_int($key) ? PhpArraySmt::intKey(SmtBuilder::integer($key)) : PhpArraySmt::plainStringKey(SmtBuilder::string($key));
     }

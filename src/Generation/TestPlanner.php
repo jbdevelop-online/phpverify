@@ -77,10 +77,10 @@ final readonly class TestPlanner
         $bounded = new GenerationSolver($solver, $limits);
         $contracts ??= new ContractReader((new ParserFactory())->createForHostVersion());
         $literals = new LiteralReader($contracts, $limits);
-        $inputs = new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates));
+        $inputs = new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates, new SmallestValueProposer($bounded, $limits)));
         $repetitions = new RepetitionGuard($limits);
 
-        return new self($verifier, $bounded, $literals, ObjectBuilder::create($verifier, $bounded, $limits, $contracts, $literals, $inputs), $inputs, new ExpectationOracle(new ValueEstablisher($bounded, $limits)), $repetitions, new StateProber($verifier, $contracts, $repetitions, $limits), $limits);
+        return new self($verifier, $bounded, $literals, ObjectBuilder::create($verifier, $bounded, $limits, $contracts, $literals, $inputs), $inputs, new ExpectationOracle(new ValueEstablisher(new ValueProposer($bounded, $limits))), $repetitions, new StateProber($verifier, $contracts, $repetitions, $limits), $limits);
     }
 
     /**

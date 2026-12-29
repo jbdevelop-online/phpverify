@@ -174,6 +174,17 @@ final class PhpArraySmt
     }
 
     /**
+     * Tells whether a condition is the one of has(), whose parts say nothing about the array one by one.
+     *
+     * @param string $term Boolean SMT term.
+     * @return bool True for the condition that a position is one of the array's and holds the key.
+     */
+    public static function isPresence(string $term): bool
+    {
+        return preg_match('/^\(and \(<= 0 (\S+)\) \(< \1 \(arr_count .+\)\) \(= \(select \(arr_keys .+\) \1\) .+\)\)$/s', $term) === 1;
+    }
+
+    /**
      * Returns the value of a key, meaningful where the key is present.
      *
      * @param string $array SMT array term.

@@ -72,13 +72,13 @@ final readonly class ReachableViolationFinder
     public static function create(
         SourceVerifier $verifier,
         Solver $solver,
-        GenerationLimitsPolicy $limits = new GenerationLimitsPolicy(solverCalls: 150, calls: 2, states: 8, setups: 2, setupSolverCalls: 200, seconds: 10),
+        GenerationLimitsPolicy $limits = new GenerationLimitsPolicy(solverCalls: 150, calls: 2, states: 8, setups: 2, setupSolverCalls: 200, seconds: 10, steps: 4),
     ): self {
         $bounded = new GenerationSolver($solver, $limits);
         $candidates = new CandidateValuePolicy();
         $contracts = new ContractReader((new ParserFactory())->createForHostVersion());
         $literals = new LiteralReader($contracts, $limits);
-        $witnesses = new WitnessFinder($bounded, $candidates);
+        $witnesses = new WitnessFinder($bounded, $candidates, new SmallestValueProposer($bounded, $limits));
         $inputs = new InputGenerator($bounded, $limits, $candidates, $witnesses);
 
         return new self($verifier, $bounded, $literals, ObjectBuilder::create($verifier, $bounded, $limits, $contracts, $literals, $inputs), $witnesses);
@@ -137,7 +137,7 @@ final readonly class ReachableViolationFinder
                 return $found;
             }
             $result = $found ?? $result;
-            $extended = $this->objects->extend($material, $exploration->modelled(), array_values($violations), $project, $declaration->function);
+            $extended = $this->objects->extend($material, $exploration->modelled(), $violations, $project, $declaration->function);
             if ($extended !== $material) {
                 $this->solver->proceed();
                 $found = $this->reachable($result, $exploration, $violations, $extended, $project->scope);
