@@ -37,6 +37,7 @@ final readonly class JsonReporter implements ReporterInterface
             'problems' => array_map(static fn (ProblemData $problem): array => ['file' => $problem->path, 'message' => $problem->message], $report->problems),
             'objectsCreatedAt' => $report->creating,
             'objectsChangedAt' => $report->changing,
+            'classesExtendedIn' => $report->extending,
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR) . "\n");
     }
 

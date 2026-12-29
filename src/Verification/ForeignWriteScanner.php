@@ -7,6 +7,7 @@ namespace PHPVerify\Verification;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\Escape\MethodResolver;
 use PHPVerify\Analysis\Heap\ArrayWrapperScanner;
 use PHPVerify\Analysis\Heap\CallableVariableScanner;
 use PHPVerify\Analysis\Heap\ClosureRebindingScanner;
@@ -83,10 +84,11 @@ final readonly class ForeignWriteScanner
      *
      * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
      * @param SourceFactsData $facts What is known about the whole source.
+     * @param MethodResolver $calls Tells which calls run methods of the source, which are judged by their own code.
      * @return list<Node> Calls and other nodes.
      */
-    public function findCreations(array $nodes, SourceFactsData $facts): array
+    public function findCreations(array $nodes, SourceFactsData $facts, MethodResolver $calls): array
     {
-        return [...$this->hydrations->findHydrations($nodes, $facts), ...$this->reflections->findCreations($nodes), ...(new NodeFinder())->findInstanceOf($nodes, Expr\Eval_::class)];
+        return [...$this->hydrations->findHydrations($nodes, $facts, $calls), ...$this->reflections->findCreations($nodes), ...(new NodeFinder())->findInstanceOf($nodes, Expr\Eval_::class)];
     }
 }

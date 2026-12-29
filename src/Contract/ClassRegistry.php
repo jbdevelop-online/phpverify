@@ -9,7 +9,6 @@ use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Data\ClassModelData;
-use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
@@ -17,9 +16,7 @@ use PHPVerify\Analysis\Type\ClassModelsInterface;
 use PHPVerify\Analysis\Type\EnumType;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
-use PHPVerify\Analysis\Type\UnionType;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
-use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\PhpDoc\PhpDocReader;
 
 /**
@@ -232,27 +229,6 @@ class ClassRegistry implements ClassModelsInterface
         }
 
         return null;
-    }
-
-    /**
-     * Fails for a function that works with modelled objects and may release an object whose destructor changes them.
-     *
-     * @param SignatureData $signature Signature of the function.
-     * @throws UnsupportedException When a class of the source has a destructor and a parameter or a property of one may be any object.
-     */
-    public function assertReleasable(SignatureData $signature): void
-    {
-        $types = array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, array_values($signature->parameters));
-        $objects = array_filter(array_map(ObjectType::of(...), $types));
-        foreach ($objects as $object) {
-            array_push($types, ...array_map(static fn (PropertyModelData $property): TypeInterface => $property->type, $object->model()->slots()));
-        }
-        $destructors = $objects === [] || array_filter($types, UnionType::mayHoldAnyObject(...)) === []
-            ? []
-            : array_filter($this->declarations, static fn (?Stmt\ClassLike $class): bool => $class?->getMethod('__destruct') !== null);
-        if ($destructors !== []) {
-            throw new UnsupportedException('Unsupported values of any class beside modelled objects: releasing one may run ' . array_key_first($destructors) . '::__destruct(). Declare their types.');
-        }
     }
 
     /**
@@ -582,7 +558,7 @@ class ClassRegistry implements ClassModelsInterface
             $own = array_filter($properties, static fn (PropertyModelData $property): bool => $property->owner === $key || $property->readonly);
             array_map(fn (Node\Expr $invariant) => $this->assertInvariantSupported($invariant, $own), $invariants);
             array_map(fn (Node\Expr $transition) => $this->assertTransitionSupported($transition, $own), $transitions);
-            $ids = $this->hierarchy->unseenAccess($key) === null ? array_map(fn (string $class): int => $this->ids[$class], [$key, ...$this->hierarchy->descendants($key)]) : null;
+            $ids = $this->hierarchy->isAccessKnown($key) ? array_map(fn (string $class): int => $this->ids[$class], [$key, ...$this->hierarchy->descendants($key)]) : null;
 
             return new ClassModelData($key, $type->className, $this->ids[$key], $declaration, $properties, $methods, $invariants, $transitions, $parent, $ids, $unavailable);
         } catch (UnsupportedException $exception) {

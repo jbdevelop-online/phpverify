@@ -37,8 +37,7 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface, Variabl
     {
         $exits = [];
         foreach ($this->enter($statement, $state, $context) as $entry) {
-            $iteration = LoopIteration::begin($statement, $entry, $this->modified($statement, $context), $context);
-            $exits = [...$exits, ...($iteration === null ? [] : $this->iterate($statement, $iteration, $context))];
+            $exits = [...$exits, ...LoopIteration::explore($statement, $entry, $this->modified($statement, $context), $context, fn (LoopIteration $iteration): array => $this->iterate($statement, $iteration, $context))];
         }
 
         return $exits;

@@ -67,7 +67,7 @@ final class Numbers
         return match (true) {
             $number->sort instanceof UnionType => $number->sort->distribute($number, static fn (ExpressionData $single): ExpressionData => self::single($single, $integer, $float)),
             $number->sort instanceof FloatType => $float($number),
-            default => $integer($number->requireSort(SortEnum::Int)),
+            default => $integer(FloatSemantics::integer($number)),
         };
     }
 
@@ -88,7 +88,7 @@ final class Numbers
             }
         }
         if (!$left->sort instanceof FloatType && !$right->sort instanceof FloatType) {
-            [$left, $right] = [$left->requireSort(SortEnum::Int), $right->requireSort(SortEnum::Int)];
+            [$left, $right] = [FloatSemantics::integer($left), FloatSemantics::integer($right)];
 
             return $integers($left->term, $right->term, SmtBuilder::and($left->safe, $right->safe));
         }

@@ -50,6 +50,31 @@ final class CompletionStack
     public function complete(CompletionData $completion): void
     {
         $this->size->reserve($completion->state->path);
+        $this->route($completion);
+    }
+
+    /**
+     * Executes statements whose abrupt completions count only if the execution succeeds.
+     *
+     * @param \Closure(): list<SymbolicStateData> $walk Executes the statements; when it throws, their completions are dropped.
+     * @return list<SymbolicStateData> States completing normally.
+     */
+    public function attempt(\Closure $walk): array
+    {
+        $frame = new DeferringFrame();
+        $states = $this->within($frame, $walk);
+        array_map($this->route(...), $frame->pending());
+
+        return $states;
+    }
+
+    /**
+     * Passes an abrupt completion to the enclosing constructs, innermost first.
+     *
+     * @param CompletionData $completion Completion.
+     */
+    private function route(CompletionData $completion): void
+    {
         foreach (array_reverse($this->frames) as $frame) {
             $completion = $frame->receive($completion);
             if ($completion === null) {

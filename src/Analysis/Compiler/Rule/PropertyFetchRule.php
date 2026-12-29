@@ -67,7 +67,22 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
             return $enum->property(self::reference($receiver), $node->name->toString());
         }
 
-        $property = self::property($receiver, $node->name->toString(), $compiler);
+        return self::read($receiver, $node->name->toString(), $compiler);
+    }
+
+    /**
+     * Reads a property of an object and records what PHP guarantees about the value.
+     *
+     * @param ExpressionData $receiver Receiver value.
+     * @param string $name Property name.
+     * @param ExpressionCompiler $compiler Compiler providing the heap and access rules.
+     * @param string|null $exists Boolean SMT term: where the receiver is what its type says; null for everywhere.
+     * @return ExpressionData Property value, safe where the receiver is an object whose property is initialized.
+     * @throws UnsupportedException For receivers that are not objects, undeclared or inaccessible properties, or where no heap is available.
+     */
+    public static function read(ExpressionData $receiver, string $name, ExpressionCompiler $compiler, ?string $exists = null): ExpressionData
+    {
+        $property = self::property($receiver, $name, $compiler);
         $heap = $compiler->heaps()->current() ?? throw new UnsupportedException("Unsupported read of \${$property->name}: object state is not available here.");
         $reference = self::reference($receiver);
         $value = new ExpressionData(
@@ -76,7 +91,7 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
             SmtBuilder::and($reference->safe, $heap->isInitialized($property, $reference->term)),
         );
         $compiler->heaps()->observe();
-        $compiler->heaps()->assume(SmtBuilder::implies($value->safe, $compiler->heaps()->valueFacts($value->withoutSafety(), $heap, $compiler->integers())));
+        $compiler->heaps()->assume(SmtBuilder::implies(SmtBuilder::and($exists ?? SmtBuilder::true(), $value->safe), $compiler->heaps()->valueFacts($value->withoutSafety(), $heap, $compiler->integers())));
 
         return $value;
     }

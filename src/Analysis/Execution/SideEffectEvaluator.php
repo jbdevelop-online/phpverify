@@ -547,7 +547,11 @@ final class SideEffectEvaluator
         }
 
         $arguments = [];
-        foreach (CallResultRule::arguments($call) as $argument) {
+        foreach (CallResultRule::arguments($call) as $position => $argument) {
+            $isNew = $argument instanceof Expr\Variable && is_string($argument->name) && !isset($state->variables[$argument->name]);
+            if ($isNew && $this->compiler->functions()->passesReference($call, $position)) {
+                throw new UnsupportedException("Unsupported call to {$this->compiler->functions()->globalFunction($call)}(): it receives argument " . ($position + 1) . ' by reference.');
+            }
             $value = $this->compileScanned($argument, $state, $obligations);
             if ($value === null) {
                 return false;

@@ -147,16 +147,26 @@ class TypeMapper
     public function sortFor(?Node $type): TypeInterface
     {
         $nullable = $type instanceof Node\NullableType ? $type->type : $this->nonNullMember($type);
+        $boolean = array_values(array_filter(array_map(self::boolean(...), $type instanceof Node\UnionType ? $type->types : [$nullable ?? $type]), is_bool(...)))[0] ?? null;
 
         return match (true) {
             $type === null => UnionType::mixed(),
-            $nullable !== null => UnionType::of([new NullType(), $this->named($nullable)]),
-            $type instanceof Node\UnionType => UnionType::of(
-                array_map($this->member(...), $type->types),
-                array_filter($type->types, static fn (Node $member): bool => $member instanceof Node\Identifier && $member->toLowerString() === 'false') !== [],
-            ),
+            $nullable !== null => UnionType::of([new NullType(), $boolean === null ? $this->named($nullable) : SortEnum::Bool], $boolean),
+            $type instanceof Node\UnionType => UnionType::of(array_map($this->member(...), $type->types), $boolean),
+            $boolean !== null => UnionType::of([SortEnum::Bool], $boolean),
             default => $this->named($type),
         };
+    }
+
+    /**
+     * Returns the only value of the types `true` and `false`, of which PHP allows one beside other types but not both.
+     *
+     * @param Node|null $type Declared type node.
+     * @return bool|null Boolean, or null for any other type.
+     */
+    private static function boolean(?Node $type): ?bool
+    {
+        return $type instanceof Node\Identifier ? ['true' => true, 'false' => false][$type->toLowerString()] ?? null : null;
     }
 
     /**
@@ -172,7 +182,7 @@ class TypeMapper
 
         return match (true) {
             $type instanceof Node\Name => $relative ?? $this->enums?->find($type->toLowerString()) ?? new OpaqueType(TypeKindEnum::Object),
-            $type instanceof Node\Identifier && $type->toLowerString() === 'false' => SortEnum::Bool,
+            self::boolean($type) !== null => SortEnum::Bool,
             default => $this->named($type),
         };
     }

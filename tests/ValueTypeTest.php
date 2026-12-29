@@ -161,6 +161,6 @@ final class ValueTypeTest extends PhpComparisonTestCase
         yield 'a promoted property lacks a documented field' => [$unknown, 'final class Row { /** @param array{a: int} $r */ #[Ensures(\'true\')] public function __construct(/** @var array{a: int, b: int} */ private array $r) {} }', 'Cannot establish property refinement'];
         yield 'an untyped property starts as null' => [$verified, $class . '}'];
         yield 'an untyped property holds anything' => [$unknown, $class . '#[Ensures(\'true\')] public function get(): int { return $this->value; } } #[Ensures(\'true\')] function f(Box $b): int { return $b->value; }'];
-        yield 'destructors may run when a value is released' => [$unknown, 'final class Log { #[Ensures(\'true\')] public function n(self $o, $x): int { $x = null; return 1; } } class Closing { function __destruct() {} }', '__destruct'];
+        yield 'empty destructors do not matter when a value is released' => [$verified, 'final class Log { #[Ensures(\'true\')] public function n(self $o, $x): int { $x = null; return 1; } } class Closing { function __destruct() {} }'];
     }
 }

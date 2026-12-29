@@ -42,7 +42,7 @@ final class ObstacleTest extends TestCase
         ];
         yield 'nested in one expression' => ["return \$a + (print 1) + (include 'x');", 'Unsupported side-effecting expression: Expr_Print', [4 => ['Unsupported side-effecting expression: Expr_Include']]];
         yield 'not inside a closure' => ["\$f = function () {\necho 1;\n};\nreturn \$a;", 'Unsupported expression: Expr_Closure', []];
-        yield 'calls' => ["\$b = known(\$a);\n\$c = \\preg_match('/a/', 'a');\n\$d = \\strlen('a');\nreturn \$a;", 'Call to known() cannot be verified', [4 => ['Unsupported call to known()'], 5 => ['Unsupported call to preg_match()']]];
+        yield 'calls' => ["\$b = known(\$a);\n\$c = \\similar_text('a', 'a');\n\$d = \\strlen('a');\nreturn \$a;", 'Call to known() cannot be verified', [4 => ['Unsupported call to known()'], 5 => ['Unsupported call to similar_text()']]];
         yield 'writes that are supported' => ["\$b = [];\n\$b[] = \$a;\n\$b[0] = 1;\n\$a++;\n\$c = \$a ?: throw new \\LogicException();\necho 1;\nreturn \$a;", 'Unsupported statement: Stmt_Echo', []];
         yield 'anonymous class' => ["\$b = new class { function g() { echo 1; } };\necho 1;\nreturn \$a;", 'Unsupported expression: Expr_New', [5 => ['Unsupported statement: Stmt_Echo']]];
     }

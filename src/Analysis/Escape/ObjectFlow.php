@@ -143,8 +143,7 @@ final class ObjectFlow
                 $this->arrays += $variable instanceof Expr\Variable && is_string($variable->name) && $this->mayContain($value) ? [$variable->name => true] : [];
             }
         } while (count($this->variables) + count($this->arrays) > $known);
-        $hidden = $this->variables === [] && $this->arrays === [] && !($unit->isFunction && $this->family->runs($unit->class)) ? null : $finder->findFirst($nodes, static fn (Node $node): bool => ($node instanceof Expr\Variable && !is_string($node->name)) || $node instanceof Expr\Include_ || $node instanceof Expr\Eval_
-            || ($node instanceof Expr\FuncCall && $node->name instanceof Node\Name && in_array(strtolower($node->name->getLast()), self::READING_VARIABLES, true)));
+        $hidden = $this->variables === [] && $this->arrays === [] && !($unit->isFunction && $this->family->runs($unit->class)) ? null : self::hiddenAccess($nodes);
         if ($hidden !== null) {
             return $hidden;
         }
@@ -156,6 +155,18 @@ final class ObjectFlow
         }
 
         return null;
+    }
+
+    /**
+     * Finds code that may use local variables without naming them.
+     *
+     * @param list<Node> $nodes Code.
+     * @return Node|null First such node, or null.
+     */
+    public static function hiddenAccess(array $nodes): ?Node
+    {
+        return (new NodeFinder())->findFirst($nodes, static fn (Node $node): bool => ($node instanceof Expr\Variable && !is_string($node->name)) || $node instanceof Expr\Include_ || $node instanceof Expr\Eval_
+            || ($node instanceof Expr\FuncCall && $node->name instanceof Node\Name && in_array(strtolower($node->name->getLast()), self::READING_VARIABLES, true)));
     }
 
     /**
@@ -334,7 +345,7 @@ final class ObjectFlow
      * @param Expr $value Expression.
      * @return list<Expr> Expressions; none where it makes its value itself.
      */
-    private static function yielded(Expr $value): array
+    public static function yielded(Expr $value): array
     {
         return match (true) {
             $value instanceof Expr\Assign, $value instanceof Expr\AssignRef, $value instanceof Expr\ErrorSuppress => [$value->expr],

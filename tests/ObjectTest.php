@@ -185,15 +185,15 @@ final class ObjectTest extends TestCase
             function remove(Point $p): int { unset($p->x); return 1; }
             PHP, 'remove', $unknown];
 
-        yield 'presence test of a property is unsupported' => [<<<'PHP'
+        yield 'presence test of a property' => [<<<'PHP'
             #[\PHPVerify\Ensures('true')]
             function present(Point $p): bool { return isset($p->x); }
-            PHP, 'present', $unknown, 'Unsupported operand of a presence test'];
+            PHP, 'present', $verified];
 
-        yield 'coalescing a property still requires it to be initialized' => [<<<'PHP'
+        yield 'coalescing a property that may not be initialized' => [<<<'PHP'
             #[\PHPVerify\Ensures('true')]
             function fallback(Point $p): int { return $p->x ?? 0; }
-            PHP, 'fallback', $unknown, 'Cannot establish operation safety.'];
+            PHP, 'fallback', $verified];
 
         yield 'calls pass and return references' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === $p')]

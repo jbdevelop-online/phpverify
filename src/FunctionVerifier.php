@@ -22,6 +22,8 @@ use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\ThrowPointData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Escape\DestructorAnalysis;
+use PHPVerify\Analysis\Escape\SourceCode;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
 use PHPVerify\Analysis\Heap\ArrayWrapperScanner;
@@ -71,6 +73,7 @@ use PHPVerify\Verification\LoadedTree;
 use PHPVerify\Verification\ObligationChecker;
 use PHPVerify\Verification\ResultWriter;
 use PHPVerify\Verification\ScopeClassTrust;
+use PHPVerify\Verification\ReleaseChecker;
 use PHPVerify\Verification\VerificationScope;
 
 /**
@@ -295,7 +298,10 @@ readonly class FunctionVerifier
     {
         $classes = $this->classes($nodes, $outside ?? ProjectEvidenceData::none());
 
-        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions(), $classes->hierarchy()), $classes, new ForeignWrites($source ?? [new LoadedTree($nodes)]));
+        $code = new SourceCode($source ?? [new LoadedTree($nodes)]);
+        $releases = new ReleaseChecker(new DestructorAnalysis($code, $classes->hierarchy()->unseenOverride(...)));
+
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions(), $classes->hierarchy()), $classes, new ForeignWrites($code), $releases);
     }
 
     /**
@@ -557,7 +563,7 @@ readonly class FunctionVerifier
         foreach ($signature->defaults as $name => $default) {
             $this->constant($default)->assignedTo($signature->parameters[$name]->sort);
         }
-        $scope?->classes()->assertReleasable($signature);
+        $scope?->releases()?->assertHarmless($function, $signature, $this->modelsUsedBy($function, $scope));
         $contracts = $this->contracts->read($function);
         if ($function instanceof Stmt\ClassMethod) {
             $scope?->classes()->assertTransitionsChecked($function);
@@ -656,8 +662,20 @@ readonly class FunctionVerifier
             $this->signatures->naming()->heapPrefix(),
             $function instanceof Stmt\ClassMethod ? $scope->declarations()->classOf($function) : null,
             $trust ?? $this->classTrust($scope),
-            $scope->classes()->modelsUsedBy($function, [...$scope->declarations()->callees($function), ...$scope->classes()->methodsCalledBy($function)]),
+            $this->modelsUsedBy($function, $scope),
         );
+    }
+
+    /**
+     * Lists the classes whose objects a function may handle, by itself or through what it calls.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function.
+     * @param VerificationScope $scope Source declarations.
+     * @return list<ClassModelData> Models of the classes.
+     */
+    private function modelsUsedBy(Stmt\Function_|Stmt\ClassMethod $function, VerificationScope $scope): array
+    {
+        return $scope->classes()->modelsUsedBy($function, [...$scope->declarations()->callees($function), ...$scope->classes()->methodsCalledBy($function)]);
     }
 
     /**

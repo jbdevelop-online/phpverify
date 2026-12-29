@@ -128,12 +128,12 @@ final class NullabilityTest extends ProjectTestCase
             while ($i < 3) { $y = $x; $i++; }
             return $y;
             PHP, '$result === $x'), $verified];
-        yield 'null replaced by an int in a loop is unknown' => [self::fn('int $x', 'int', <<<'PHP'
+        yield 'null replaced by an int in a loop' => [self::fn('int $x', 'int', <<<'PHP'
             $i = 0; $y = null;
             /** @invariant $i >= 0 @variant 3 - $i */
             while ($i < 3) { $y = $i; $i++; }
             return 0;
-            PHP, 'true'), $unknown, 'changes from null to Int'];
+            PHP, 'true'), $verified];
     }
 
     public function testCallsPassAndReturnNullableValues(): void
@@ -199,12 +199,12 @@ final class NullabilityTest extends ProjectTestCase
     }
 
     #[DataProvider('guardedReads')]
-    public function testAValueIsUsableWhereATestExcludesNull(string $type, string $returns, string $body, array $inputs): void
+    public function testAValueIsUsableWhereATestExcludesNull(string $type, string $returns, string $body, array $inputs, string $doc = ''): void
     {
-        $this->assertBehavesLikePhp('PHPVerify\Tests\Guarded', '', $type, $returns, $body, $inputs);
+        $this->assertBehavesLikePhp('PHPVerify\Tests\Guarded', '', $type, $returns, $body, $inputs, $doc);
     }
 
-    /** @return iterable<string, array{string, string, string, list<mixed>}> */
+    /** @return iterable<string, array{0: string, 1: string, 2: string, 3: list<mixed>, 4?: string}> */
     public static function guardedReads(): iterable
     {
         $integers = [null, -1, 0, 5];
@@ -225,6 +225,11 @@ final class NullabilityTest extends ProjectTestCase
         yield 'loop after the guard' => ['?int', 'int', "if (\$x === null) { return 7; } \$last = \$x; /** @invariant \$i >= 0 && \$i <= 1 && (\$i === 0 ? \$last === \$x : \$last === null) @variant 1 - \$i */ for (\$i = 0; \$i < 1; \$i++) { \$last = null; } return \$last === null ? 1 : 2;", $integers];
         yield 'string' => ['?string', 'int', 'if ($x === null) { return 7; } return \strlen($x);', [null, '', 'ab']];
         yield 'Boolean' => ['?bool', 'int', 'if ($x === null) { return 7; } if ($x) { return 1; } return 0;', [null, true, false]];
+        yield 'float' => ['?float', 'bool', 'if ($x === null) { return false; } return $x * 2.0 > 1.0;', [null, 0.25, 0.75]];
+        yield 'float in a comparison' => ['?float', 'bool', 'return $x !== null && $x >= 0.5;', [null, 0.25, 0.75]];
+        yield 'array' => ['?array', 'int', 'if ($x === null) { return 7; } return \count($x);', [null, [], ['a' => 1]], '/** @param array<int>|null $x */'];
+        yield 'array that is not empty' => ['?array', 'bool', 'if (!$x) { return false; } return isset($x["f"]);', [null, [], ['f' => 1], ['g' => 1], ['f' => null]], '/** @param array<?int>|null $x */'];
+        yield 'element after a test' => ['?array', 'int', 'if ($x === null || !isset($x[0])) { return 7; } return $x[0];', [null, [], [3], ['a' => 1]], '/** @param array<int>|null $x */'];
         yield 'type without null' => ['int', 'int', 'if ($x === null) { return 7; } return $x;', [-1, 0]];
     }
 

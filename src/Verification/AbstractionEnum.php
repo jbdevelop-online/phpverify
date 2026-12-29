@@ -29,7 +29,7 @@ enum AbstractionEnum
             self::CalleeContracts => 'the callee contracts',
             self::LoopInvariants => 'the loop invariants',
             self::SuppliedObjects => 'the state of supplied objects',
-            self::OpenConversions => 'the conversions of strings to numbers',
+            self::OpenConversions => 'results that are only partly modelled, such as conversions of strings to numbers',
         };
     }
 }

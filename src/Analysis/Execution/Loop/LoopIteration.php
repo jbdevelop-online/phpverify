@@ -13,9 +13,12 @@ use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Loop\LoopObjectResolverInterface;
+use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\AbstractOpaqueType;
 use PHPVerify\Analysis\Type\ArrayType;
+use PHPVerify\Analysis\Type\CommonType;
+use PHPVerify\Analysis\Type\TypeInterface;
 
 /**
  * One loop abstracted by its invariant: checks it on entry, provides the state at the head of an arbitrary iteration and checks every edge back to the head.
@@ -30,6 +33,9 @@ use PHPVerify\Analysis\Type\ArrayType;
  */
 final class LoopIteration
 {
+    /** How often the types at the head may be widened: enough for several variables, and a bound for arrays nested ever deeper. */
+    private const int WIDENINGS = 6;
+
     /**
      * @param Stmt $loop Loop statement.
      * @param ExecutionContextInterface $context Context of the body.
@@ -50,6 +56,44 @@ final class LoopIteration
     ) {}
 
     /**
+     * Explores a loop from its entry, with types at its head that admit what every iteration gives the variables.
+     *
+     * The first exploration takes the types at the entry. Where an iteration needs a wider one, such as `array<string>`
+     * for an array that starts empty or `?int` for a variable that starts as null, all it recorded is dropped and the
+     * loop is explored again with that type, which the value at the entry has too.
+     *
+     * @param Stmt $loop Loop statement.
+     * @param SymbolicStateData $entry State entering the loop head for the first time.
+     * @param list<string> $modified Variables the handlers of the repeated parts declare they may change, including in nested loops.
+     * @param ExecutionContextInterface $context Context of the body.
+     * @param \Closure(self): list<SymbolicStateData> $iterate Explores one arbitrary iteration.
+     * @param (\Closure(SymbolicStateData): ExpressionData)|null $intrinsic Measure of a loop that terminates by construction, as for begin().
+     * @return list<SymbolicStateData> States leaving the loop.
+     * @throws UnsupportedException When the loop or its annotations are unsupported, or no type admits all values.
+     */
+    public static function explore(Stmt $loop, SymbolicStateData $entry, array $modified, ExecutionContextInterface $context, \Closure $iterate, ?\Closure $intrinsic = null): array
+    {
+        for ($attempt = 0; ; $attempt++) {
+            $recorded = $context->obligations()->recorded();
+            try {
+                return $context->completions()->attempt(static function () use ($loop, $entry, $modified, $context, $iterate, $intrinsic): array {
+                    $iteration = self::begin($loop, $entry, $modified, $context, $intrinsic);
+
+                    return $iteration === null ? [] : $iterate($iteration);
+                });
+            } catch (WideningException $exception) {
+                if ($attempt === self::WIDENINGS) {
+                    throw $exception->getPrevious() ?? $exception;
+                }
+                $context->obligations()->restore($recorded);
+                foreach ($exception->types as $name => $type) {
+                    $entry = $entry->withVariable($name, $entry->variables[$name]->convertTo($type));
+                }
+            }
+        }
+    }
+
+    /**
      * Checks the invariant where the loop is entered and builds the state at the head of an arbitrary iteration.
      *
      * @param Stmt $loop Loop statement.
@@ -60,7 +104,7 @@ final class LoopIteration
      * @return self|null Abstracted loop, or null when the path reads an undefined variable in a loop annotation.
      * @throws UnsupportedException When loops or the annotations are unsupported.
      */
-    public static function begin(Stmt $loop, SymbolicStateData $entry, array $modified, ExecutionContextInterface $context, ?\Closure $intrinsic = null): ?self
+    private static function begin(Stmt $loop, SymbolicStateData $entry, array $modified, ExecutionContextInterface $context, ?\Closure $intrinsic = null): ?self
     {
         $loops = $context->loops();
         if (!self::establish($loop, $entry, ObligationEnum::LoopInvariantInitialization, $context)) {
@@ -84,6 +128,9 @@ final class LoopIteration
                 ->assuming($type->domain($symbol, $loops->integers()))
                 ->assuming($heap === null ? SmtBuilder::true() : $context->heaps()->objectFacts(new ExpressionData($type, $symbol), $heap))
                 ->withVariable($name, new ExpressionData($type, $symbol));
+            if ($type instanceof ArrayType && AppendScanner::onlyAppends($loop, $name)) {
+                $head = $head->assuming(PhpArraySmt::extended($symbol, $value->term));
+            }
         }
 
         $head = $head->assuming(self::preserved($loop, $entry, $head, $havocked, $context));
@@ -203,13 +250,19 @@ final class LoopIteration
      *
      * @param SymbolicStateData $state State about to re-enter the loop head.
      * @throws UnsupportedException When a head variable is removed, changes its sort, or changes its value without being declared modified, or a variable's initialization state changes without being declared.
+     * @throws WideningException When wider types at the head admit the values of the modified variables.
      */
     public function back(SymbolicStateData $state): void
     {
         $this->requireHeapFramed($state);
+        $wider = $this->widened($state);
         foreach ($this->head->variables as $name => $atHead) {
             $value = self::converted($state->variables[$name] ?? null, $atHead);
-            $this->requireFramed($name, $atHead, $value);
+            try {
+                $this->requireFramed($name, $atHead, $value);
+            } catch (UnsupportedException $exception) {
+                throw isset($wider[$name]) ? new WideningException($wider, $exception) : $exception;
+            }
             $state = $value === null ? $state : $state->withVariable($name, $value);
         }
 
@@ -218,6 +271,26 @@ final class LoopIteration
         self::establish($this->loop, $state, ObligationEnum::LoopInvariantPreservation, $this->context);
         self::requireCandidates($this->loop, $state, $this->modified, $this->context);
         $this->decrease($state);
+    }
+
+    /**
+     * Finds types for the modified variables whose values returning to the head are not of their types there.
+     *
+     * @param SymbolicStateData $state State about to re-enter the loop head.
+     * @return array<string, TypeInterface> Types admitting both values, by variable name, where there are such types.
+     */
+    private function widened(SymbolicStateData $state): array
+    {
+        $types = [];
+        foreach (array_keys($this->modified) as $name) {
+            [$atHead, $value] = [$this->head->variables[$name] ?? null, $state->variables[$name] ?? null];
+            if ($atHead !== null && $value !== null && !$value->convertsTo($atHead->sort)) {
+                $type = CommonType::of([$atHead, $value->sort instanceof ArrayType ? new ExpressionData($value->sort->withoutFields(), $value->term) : $value]);
+                $types += $type === null ? [] : [$name => $type];
+            }
+        }
+
+        return $types;
     }
 
     /**

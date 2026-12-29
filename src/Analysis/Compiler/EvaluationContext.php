@@ -9,7 +9,6 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\OperationData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Analysis\Smt\SmtTerm;
 
 /**
  * The conditions under which the code being compiled is evaluated: the precondition, the path of the state and the
@@ -29,6 +28,8 @@ final class EvaluationContext
 
     private bool $approximates = false;
 
+    private int $openValues = 0;
+
     /**
      * Starts an analysis.
      *
@@ -39,6 +40,7 @@ final class EvaluationContext
         $this->precondition = $precondition;
         $this->operations = [];
         $this->approximates = false;
+        $this->openValues = 0;
     }
 
     /**
@@ -104,6 +106,16 @@ final class EvaluationContext
     public function approximate(): void
     {
         $this->approximates = true;
+    }
+
+    /**
+     * Numbers a value that may differ each time PHP evaluates the code, such as the current time.
+     *
+     * @return int|null Number of no other value of the analysis, or null outside inState(), as for contracts, which state facts that hold at any time.
+     */
+    public function nextOpenValue(): ?int
+    {
+        return $this->state === null ? null : ++$this->openValues;
     }
 
     /**

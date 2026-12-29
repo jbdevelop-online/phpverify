@@ -115,7 +115,22 @@ final class PresenceTest extends TestCase
         yield 'coalescing requires a safe offset of an absent variable' => [self::fn('int', 'return $y[intdiv(1, 0)] ?? 7;', 'true'), $unknown, $safety];
         yield 'coalescing an element of an absent variable' => [self::fn('int', 'return $y[$x] ?? 7;', '$result === 7'), $verified];
         yield 'coalescing requires a safe offset of an existing array' => [self::fn('int', '$a = [1]; return $a[intdiv(1, 0)] ?? 7;', 'true'), $unknown, $safety];
-        yield 'presence test of a nullable array is unknown' => ["<?php\n/** @param ?list<int> \$a */\n#[\\PHPVerify\\Ensures('true')]\nfunction subject(?array \$a): bool { return isset(\$a[0]); }\n", $unknown, 'Unsupported offset test of ?array'];
+        foreach ([
+            'empty' => ['return empty($this->items);', '$result === ($this->items === [])', $verified],
+            'isset of an element' => ['return isset($this->items[$x]);', '$result === (\\array_key_exists($x, $this->items) && $this->items[$x] !== null)', $verified],
+            'isset of an element of nothing' => ['$this->items = []; return isset($this->items[$x]);', '!$result', $verified],
+            'isset of a nullable property' => ['return isset($this->next);', '$result === ($this->next !== null)', $verified],
+            'isset of a nullable property is not always true' => ['return isset($this->next);', '$result', $unknown],
+            'property of what may be null' => ['return isset($this->next->n);', '$result === ($this->next !== null)', $verified],
+            'default for a property of what may be null' => ['return ($this->next->n ?? 5) === 5;', '$this->next !== null || $result', $verified],
+            'property known after the test' => ['if (isset($this->next)) { return $this->next->n > 0; } return false;', '$this->next !== null || !$result', $verified],
+            'property that is not declared' => ['return isset($this->other);', 'true', $unknown],
+        ] as $name => [$body, $ensures, $status]) {
+            yield "property: {$name}" => ["<?php final class Q { /** @var array<int, ?int> */ private array \$items = []; private int \$n = 0; #[\\PHPVerify\\Ensures('true')] public function __construct(private ?Q \$next) {} #[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('{$ensures}')] public function subject(int \$x): bool { {$body} } }", $status];
+        }
+        yield 'default for a property evaluates its object once' => ['<?php final class Q { public int $n = 1; #[\PHPVerify\Modifies(\'$this->n\')] #[\PHPVerify\Ensures(\'$result === $this && $this->n === 5\')] public function five(): self { $this->n = 5; return $this; } #[\PHPVerify\Modifies(\'$q->n\')] #[\PHPVerify\Ensures(\'$result === 5\')] public static function subject(Q $q): int { return $q->five()->n ?? 7; } }', $verified];
+        yield 'property that has no value yet' => ['<?php final class Q { public int $n; #[\PHPVerify\Ensures(\'true\')] public function __construct() {} #[\PHPVerify\Ensures(\'!$result\')] public static function subject(): bool { $q = new self(); return isset($q->n) || !empty($q->n); } }', $unknown];
+        yield 'presence test of a nullable array' => ["<?php\n/** @param ?list<int> \$a */\n#[\\PHPVerify\\Ensures('true')]\nfunction subject(?array \$a): bool { return isset(\$a[0]); }\n", $verified];
     }
 
     public function testCalleeContractDoesNotSeeCallerVariables(): void
@@ -254,8 +269,8 @@ final class PresenceTest extends TestCase
     private function verify(string $source): VerificationResult
     {
         $results = (new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3')))->verify($source);
-        self::assertCount(1, $results);
+        self::assertNotEmpty($results);
 
-        return $results[0];
+        return $results[array_key_last($results)];
     }
 }

@@ -22,6 +22,12 @@ Findings of the first uses in real Laravel applications. More code is supported,
 - Class constants whose value is certain, in code, contracts and defaults. See [Class constants](README.md#class-constants).
 - A test that excludes `null` makes a nullable value usable as non-null, also after a guard clause that returns or throws.
 - Compound assignments, increments and `??=` of properties.
+- `strtolower()`, `strtoupper()`, `is_numeric()`, `array_keys()` and `array_values()`; `round()`, exact for whole numbers except where versions of PHP differ; and `number_format()`, `preg_match()` without groups, `time()`, `date()` and `strtotime()`, of whose results only the possible values are known. See [Strings](README.md#strings) and [Floats](README.md#floats).
+- A variable may get another type in a loop, as in `$last = null; foreach (...) { $last = $item; }` or a list that starts as `[]`. A list that a loop only appends to stays a list without an invariant about its next key. See [Loops](README.md#loops).
+- `foreach ($rows as [$id, 'name' => $name])` into local variables.
+- `isset()`, `empty()` and `??` of properties, also of an object that may be `null`.
+- The types `true` and `?true`, and `true` or `false` in unions.
+- The JSON report has the new field `classesExtendedIn`: the files outside the analysed ones whose classes may extend one of the source, where this makes a result unknown.
 - Results name the operation that may fail, its line and what may happen, the postcondition that is violated where there are several, and the values of the counterexample in PHP. The JSON report has the new fields `inputs` and `counterexampleKind`, which tells values that certainly fail from those that may never occur.
 - A declaration that violates its contract for an object its class can really build is disproved by the commands, with the calls that build it. It was unknown before. `SourceVerifier` alone still gives unknown; `ReachableViolationFinder` does the search.
 - A class without a constructor is checked as if it had an empty one: the defaults of its properties must establish its invariants and refinements. Its objects are then assumed well-formed, and generated tests create them. It was unknown before whenever the class had an invariant. See [Objects](README.md#objects).
@@ -35,6 +41,13 @@ Findings of the first uses in real Laravel applications. More code is supported,
 
 ### Changed
 
+- The search for subclasses reads every file of the project once and keeps only the names in its class heads. It could take most of a run: a synthetic project of 10,000 files with documentation and archives now takes 3.2 s and 38 MB instead of 8.2 s and 428 MB.
+- A file that PHP cannot load, such as an example in documentation or an archive with an opening tag by chance, declares nothing and no longer makes calls or classes unknown. Files that only another version of PHP accepts still do.
+- A destructor makes a function unknown only where it may change what is proved, throw or call code outside the analysed source, not wherever one exists in the project.
+- A method named like one that fetches database rows counts as such only if the object may be one of PHP's, and arguments given by name are read as PHP assigns them. Reading the file, line or function from a call stack no longer makes all classes untrusted.
+- Constant arrays of hundreds of entries can be read; they were too large for a query before. An element under a literal key has its own type.
+- A nullable value of any type, such as `?float` or `?array`, can be used after a test that excludes `null`; only some types could before. Messages name what is missing, and an argument that PHP takes by reference is named as the reason why a call is not supported.
+- For extensions: `ExpressionData` has no `present` any more, since `NullableType::narrow()` gives a value of the inner type. `UnionType` takes the literal type of its Boolean, `true`, `false` or null for both, instead of `onlyFalse`. `LoopIteration::explore()` replaces `begin()` and takes the code that runs an iteration. `FinallyFrame` is `DeferringFrame`. Migration: use the new names.
 - A class that a file outside the analysed ones may extend is unknown only in what the subclass may change: methods it declares and properties its code names. A computed `class_alias()`, as in Laravel and Mockery, no longer makes every class that is not `final` count as extended. See [Functions and subclasses of the whole project](README.md#functions-and-subclasses-of-the-whole-project).
 - Files that no contract can depend on no longer stay in memory, and every file is parsed once instead of twice.
 - A run that reaches `memory_limit` or `max_execution_time` ends with a problem and exit status 2 instead of a PHP error and 255. A file that is too large to be read within `memory_limit` is refused before PHP is killed.

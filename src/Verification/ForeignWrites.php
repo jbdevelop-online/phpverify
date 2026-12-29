@@ -6,6 +6,8 @@ namespace PHPVerify\Verification;
 
 use PhpParser\Node;
 use PHPVerify\Analysis\Escape\EscapeAnalysis;
+use PHPVerify\Analysis\Escape\MethodResolver;
+use PHPVerify\Analysis\Escape\SourceCode;
 use PHPVerify\Analysis\Heap\Data\SourceFactsData;
 use PHPVerify\Analysis\SourcePlace;
 use PHPVerify\Analysis\SourceTreeInterface;
@@ -31,10 +33,10 @@ final class ForeignWrites
     private array $reasons = [];
 
     /**
-     * @param list<SourceTreeInterface> $source The whole analysed source.
+     * @param SourceCode $source The whole analysed source.
      * @param ForeignWriteScanner $scanner Finds the code.
      */
-    public function __construct(private readonly array $source, private readonly ForeignWriteScanner $scanner = new ForeignWriteScanner()) {}
+    public function __construct(private readonly SourceCode $source = new SourceCode([]), private readonly ForeignWriteScanner $scanner = new ForeignWriteScanner()) {}
 
     /**
      * Explains why such code may concern a class.
@@ -61,10 +63,14 @@ final class ForeignWrites
         if ($creating !== []) {
             return 'code of the analysed source may create or change its objects from data, through unserialization, a database fetch, a reflection method that skips the constructor, or eval, at ' . self::nearest($creating, $declaration);
         }
-        $escape = $given === [] ? null : ($this->escapes ??= new EscapeAnalysis($this->source))->escape($class);
+        $this->escapes ??= new EscapeAnalysis($this->source);
+        $revealing = $given === [] ? null : $this->escapes->revealing();
+        $escape = $given === [] ? null : $this->escapes->escape($class);
 
         return $escape === null ? null : 'code of the analysed source may change its properties through array_walk(), mb_convert_variables(), an ArrayObject, reflection, a closure bound to it or a callable the source does not name, at '
-            . self::nearest($given, $declaration) . ', since an object, its class name or an object holding it is used where no declared type names the class, at ' . SourcePlace::of($escape);
+            . self::nearest($given, $declaration) . ', since ' . ($revealing === null
+                ? 'an object, its class name or an object holding it is used where no declared type names the class, at '
+                : 'any object may be taken from a call stack or a closure, whose content is not only counted or read as text, at ') . SourcePlace::of($escape);
     }
 
     /**
@@ -103,11 +109,12 @@ final class ForeignWrites
      */
     private function places(): array
     {
-        $facts = SourceFactsData::merged(array_map(static fn (SourceTreeInterface $tree): SourceFactsData => $tree->facts(), $this->source));
+        $facts = SourceFactsData::merged(array_map(static fn (SourceTreeInterface $tree): SourceFactsData => $tree->facts(), $this->source->trees()));
         $creating = $given = [];
-        foreach ($this->source as $tree) {
+        $calls = new MethodResolver($this->source);
+        foreach ($this->source->trees() as $tree) {
             $nodes = $tree->nodes();
-            $creating[] = self::locate($this->scanner->findCreations($nodes, $facts));
+            $creating[] = self::locate($this->scanner->findCreations($nodes, $facts, $calls));
             $given[] = self::locate($this->scanner->findWrites($nodes, $facts));
         }
 

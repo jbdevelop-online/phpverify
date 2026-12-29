@@ -133,7 +133,7 @@ class PropertyWriteScanner
      * @param Node $node Node of the body.
      * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may walk or convert an object, clones given other values, closures, eval, include and require.
      */
-    protected function isWrite(Node $node): bool
+    public function isWrite(Node $node): bool
     {
         return match (true) {
             $node instanceof Expr\Assign, $node instanceof Expr\AssignOp, $node instanceof Expr\AssignRef => $this->targetsProperty($node->var) || (($node instanceof Expr\AssignRef || $this->bindsReference($node->var)) && $this->targetsProperty($node->expr)),
@@ -155,7 +155,7 @@ class PropertyWriteScanner
      * @param Node $node Any node.
      * @return bool True for iteration by reference, code from elsewhere, and calls that change whatever properties an object has.
      */
-    private function reachesUnnamed(Node $node): bool
+    public function reachesUnnamed(Node $node): bool
     {
         return match (true) {
             $node instanceof Stmt\Foreach_ => $node->byRef || $this->bindsReference($node->valueVar),

@@ -31,7 +31,8 @@ final class DeclarationIndex
      */
     public function __construct(ProjectSource $source, ProjectEvidenceData $outside)
     {
-        $unparsed = array_filter($source->files, static fn (SourceFile $file): bool => $file->error !== null);
+        $syntax = new SourceSyntax();
+        $unparsed = array_filter($source->files, static fn (SourceFile $file): bool => $file->error !== null && $syntax->mayLoad($file->file->source));
         $open = $unparsed === [] ? null : $source->openNames();
         foreach ($unparsed as $file) {
             $text = new DeclarationText($file->file->source);
@@ -63,12 +64,12 @@ final class DeclarationIndex
     private static function subclasses(ProjectSource $source): array
     {
         $files = array_column(array_map(static fn (SourceFile $file): array => [$file->file->path, $file], $source->files), 1, 0);
-        $index = new SubclassIndex(static fn (string $path): string => $files[$path]->file->source);
+        $classes = new DeclaredClasses(static fn (string $path): SourceText => SourceText::of($files[$path]->file->source));
         foreach ($files as $path => $file) {
-            $index->add((string) $path, $file->file->source);
+            $classes->add((string) $path, SourceText::of($file->file->source));
         }
 
-        return $index->subclasses($source->openNames(), array_map(static fn (): bool => true, array_filter($files, static fn (SourceFile $file): bool => $file->isSettled)));
+        return (new SubclassIndex($classes))->subclasses($source->openNames(), array_map(static fn (): bool => true, array_filter($files, static fn (SourceFile $file): bool => $file->isSettled)));
     }
 
     /**

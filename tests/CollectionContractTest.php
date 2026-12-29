@@ -147,7 +147,7 @@ final class CollectionContractTest extends TestCase
                 return $out;
             }
             PHP, ['zeros' => $verified]];
-        yield 'a list built in a loop needs its next key' => [<<<'PHP'
+        yield 'a list built in a loop stays a list without an invariant about its next key' => [<<<'PHP'
             /**
              * @param list<int> $a
              * @return list<int>
@@ -161,7 +161,7 @@ final class CollectionContractTest extends TestCase
                 foreach ($a as $v) { $out[] = 0; }
                 return $out;
             }
-            PHP, ['zeros' => $unknown], 'Cannot establish loop invariant preservation.'];
+            PHP, ['zeros' => $verified]];
         yield 'the next key of a list parameter may exceed its count' => [<<<'PHP'
             /** @param list<int> $a */
             #[\PHPVerify\Ensures('$result === (\PHPVerify\nextKey($a) === \count($a))')]
@@ -187,10 +187,10 @@ final class CollectionContractTest extends TestCase
             #[\PHPVerify\Ensures('true')]
             function wrong(int $x): int { /** @var list<callable> $out */ $out = []; return 1; }
             PHP, ['wrong' => $unknown], 'Unsupported PHPDoc type: list<callable>.'];
-        yield 'an undeclared empty array keeps its type in a loop' => [<<<'PHP'
+        yield 'an undeclared empty array takes the type of what a loop appends' => [<<<'PHP'
             /** @param list<int> $a */
             #[\PHPVerify\Ensures('true')]
             function zeros(array $a): int { $out = []; /** @invariant true */ foreach ($a as $v) { $out[] = 0; } return 1; }
-            PHP, ['zeros' => $unknown], 'Unsupported loop: $out changes from array<never> to array<Int> in an iteration.'];
+            PHP, ['zeros' => $verified]];
     }
 }

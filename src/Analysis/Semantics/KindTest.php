@@ -36,7 +36,7 @@ final class KindTest
         if ($type instanceof NullableType) {
             $inner = self::of($type->withoutNull($value), $kinds);
 
-            return $value->present ? $inner : self::either($type->nullness($value->term), $has(TypeKindEnum::Null), $inner);
+            return self::either($type->nullness($value->term), $has(TypeKindEnum::Null), $inner);
         }
         if ($type instanceof AbstractIntStringType) {
             return self::either(PhpArraySmt::isIntKey($value->term), $has(TypeKindEnum::Int), $has(TypeKindEnum::String));

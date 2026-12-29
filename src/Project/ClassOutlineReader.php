@@ -34,9 +34,10 @@ final class ClassOutlineReader
     public function read(array $nodes): array
     {
         return array_values(array_map(fn (Stmt\Class_|Stmt\Trait_ $class): ClassMembersData => new ClassMembersData(
-            new ClassHeaderData($class->namespacedName?->toLowerString(), $class instanceof Stmt\Class_ ? $class->extends?->toLowerString() : null),
+            new ClassHeaderData($class->namespacedName?->toLowerString(), $class instanceof Stmt\Class_ ? $class->extends?->toLowerString() : null, $class instanceof Stmt\Trait_),
             $this->methods($class),
             $this->properties($class),
+            array_intersect_key($this->methods($class), array_fill_keys(self::IMPLICIT, true)) !== [] || $this->writes->walksObjects($class->stmts),
             $this->traits($class),
         ), (new NodeFinder())->find($nodes, static fn (Node $node): bool => $node instanceof Stmt\Class_ || $node instanceof Stmt\Trait_)));
     }
@@ -65,11 +66,11 @@ final class ClassOutlineReader
      * Lists the properties a class declares or its code names, of whatever object.
      *
      * @param Stmt\ClassLike $class Class or trait.
-     * @return array<string, true>|null Names as keys; null when its code computes a name, may write properties without naming them, or runs where any property is accessed or an object released.
+     * @return array<string, true>|null Names as keys; null when its code computes a name or may write properties without naming them.
      */
     private function properties(Stmt\ClassLike $class): ?array
     {
-        if (array_intersect_key($this->methods($class), array_fill_keys(self::IMPLICIT, true)) !== [] || $this->writes->writesUnnamed($class->stmts)) {
+        if ($this->writes->writesUnnamed($class->stmts)) {
             return null;
         }
         $names = [];

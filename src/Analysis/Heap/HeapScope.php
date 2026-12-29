@@ -508,7 +508,7 @@ final class HeapScope
     {
         $entry = $this->entry();
         if ($entry === null) {
-            return SmtBuilder::true();
+            return SmtBuilder::and(...array_keys($this->facts));
         }
 
         $stored = array_map(fn (PropertyModelData $property): string => $this->storedReferences($entry, $property), $this->slots());

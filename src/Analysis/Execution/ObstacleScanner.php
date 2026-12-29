@@ -64,7 +64,7 @@ final readonly class ObstacleScanner
             $this->handlers->for($node);
         }
         $isNewElement = $node instanceof Expr\ArrayDimFetch && $node->dim === null;
-        if ($node instanceof Expr && !$isNewElement) {
+        if ($node instanceof Expr && !$isNewElement && !$node instanceof Expr\List_) {
             $this->compiler->assertSupported($node);
         }
         if ($node instanceof Expr\CallLike) {

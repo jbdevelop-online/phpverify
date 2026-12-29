@@ -22,6 +22,9 @@ final class PhpArraySmt
 
     private const int MAX = PHP_INT_MAX;
 
+    /** More elements than PHP can give an array: its hash tables end at 2^31 and an append beyond that ends the process. */
+    private const int CAPACITY = 1 << 32;
+
     /**
      * Lists the datatype declarations the terms use, after those of SmtBuilder::preamble()'s Nullable.
      *
@@ -321,6 +324,30 @@ final class PhpArraySmt
     }
 
     /**
+     * Builds what an array still has in common with an earlier one after nothing but appends to it.
+     *
+     * Appending to an array whose next key is its count keeps that so, and keeps a list a list. The next key then stays
+     * far below PHP_INT_MAX, since PHP cannot hold as many elements.
+     *
+     * @param string $array SMT array term.
+     * @param string $earlier Term of the array before the appends.
+     * @return string Boolean SMT term.
+     */
+    public static function extended(string $array, string $earlier): string
+    {
+        $isDense = static fn (string $a): string => SmtBuilder::apply('=', self::appendInteger($a), self::count($a));
+
+        return SmtBuilder::and(
+            SmtBuilder::apply('<=', self::count($earlier), self::count($array)),
+            SmtBuilder::implies($isDense($earlier), SmtBuilder::and(
+                $isDense($array),
+                SmtBuilder::apply('<=', self::count($array), SmtBuilder::integer(self::CAPACITY)),
+                SmtBuilder::implies(self::isList($earlier), self::isList($array)),
+            )),
+        );
+    }
+
+    /**
      * Builds the condition that all keys of an array satisfy one.
      *
      * @param string $array Array term.
@@ -396,6 +423,26 @@ final class PhpArraySmt
 
             return self::make($valueSort, "(arr_keys {$a})", "(lambda (({$i} Int)) " . $value(self::valueAt($a, $i)) . ')', "(arr_pos {$a})", self::count($a), "(arr_next {$a})");
         });
+    }
+
+    /**
+     * Builds the list of the keys or values of an array, in its order.
+     *
+     * @param string $array Array term.
+     * @param bool $keys Whether of its keys.
+     * @param string $valueSort Sort of the elements of the list, which represents keys as they are.
+     * @return string Array term.
+     */
+    public static function listed(string $array, bool $keys, string $valueSort): string
+    {
+        return self::bind([$array], static fn (string $a): string => self::make(
+            $valueSort,
+            '(lambda ((i!key Int)) (ikey i!key))',
+            $keys ? "(arr_keys {$a})" : "(arr_values {$a})",
+            '(lambda ((k!key Key)) (ite ((_ is ikey) k!key) (key_int k!key) (- 1)))',
+            self::count($a),
+            SmtBuilder::select(SmtBuilder::apply('=', self::count($a), '0'), SmtBuilder::integer(self::MIN), self::count($a)),
+        ));
     }
 
     /**

@@ -156,8 +156,8 @@ final readonly class NullableType implements TypeInterface, NarrowableInterface
     /** @inheritDoc */
     public function narrow(ExpressionData $value, array $facts): ExpressionData
     {
-        $isPresent = !$value->present && array_filter($facts, fn (string $fact): bool => SmtTerm::excludes($fact, $this->nullness($value->term))) !== [];
+        $isNull = $this->nullness($value->term);
 
-        return $isPresent ? $value->present() : $value;
+        return array_filter($facts, static fn (string $fact): bool => SmtTerm::excludes($fact, $isNull)) !== [] ? $this->withoutNull($value) : $value;
     }
 }

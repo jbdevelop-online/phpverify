@@ -27,38 +27,51 @@ final readonly class UnionType implements TypeInterface, NarrowableInterface, Of
 
     /**
      * @param list<TypeInterface> $members Types of a single kind each, in the order of the kinds.
-     * @param bool $onlyFalse Whether the only boolean is false.
+     * @param bool|null $boolean The only boolean, as of `false` or `true` in a declared type; null when both are values.
      */
-    private function __construct(public array $members, public bool $onlyFalse = false) {}
+    private function __construct(public array $members, public ?bool $boolean = null) {}
 
     /**
      * Returns the type of values that are of any of some types.
      *
      * @param list<TypeInterface> $types Types, which may be unions themselves.
-     * @param bool $onlyFalse Whether the only boolean is false.
+     * @param bool|null $boolean The only boolean, as of `false` or `true` in a declared type; null when both are values.
      * @return TypeInterface The simplest type for them: a single type, a nullable type, `int|string` or a union.
      * @throws UnsupportedException When a type cannot be in a union.
      */
-    public static function of(array $types, bool $onlyFalse = false): TypeInterface
+    public static function of(array $types, ?bool $boolean = null): TypeInterface
     {
         $members = [];
         foreach ($types as $type) {
-            $onlyFalse = $onlyFalse || ($type instanceof self && $type->onlyFalse);
             foreach (self::parts($type) as $member) {
                 $known = array_filter($members, static fn (TypeInterface $other): bool => $other->equals($member));
                 $members = $known === [] ? [...$members, $member] : $members;
             }
         }
-        $isBare = static fn (string ...$kinds): bool => !$onlyFalse && array_map(static fn (TypeInterface $member): ?string => TypeKindEnum::of($member)?->value, self::ordered($members)) === $kinds;
+        $boolean ??= self::commonBoolean($types);
+        $isBare = static fn (string ...$kinds): bool => $boolean === null && array_map(static fn (TypeInterface $member): ?string => TypeKindEnum::of($member)?->value, self::ordered($members)) === $kinds;
         $others = array_values(array_filter($members, static fn (TypeInterface $member): bool => !$member instanceof NullType));
 
         return match (true) {
-            count($members) === 1 && !$onlyFalse && !$members[0] instanceof OpaqueType => $members[0],
+            count($members) === 1 && $boolean === null && !$members[0] instanceof OpaqueType => $members[0],
             $isBare('int', 'string') => new IntStringType(),
             $isBare('null', 'int', 'string') => new NullableType(new IntStringType()),
-            count($members) === 2 && count($others) === 1 && !$onlyFalse && !$others[0] instanceof OpaqueType => new NullableType($others[0]),
-            default => new self(self::generalized($members), $onlyFalse),
+            count($members) === 2 && count($others) === 1 && $boolean === null && !$others[0] instanceof OpaqueType => new NullableType($others[0]),
+            default => new self(self::generalized($members), $boolean),
         };
+    }
+
+    /**
+     * Returns the only boolean among the values of some types.
+     *
+     * @param list<TypeInterface> $types Types.
+     * @return bool|null Boolean; null when none or both are values.
+     */
+    private static function commonBoolean(array $types): ?bool
+    {
+        $booleans = array_map(static fn (TypeInterface $type): ?bool => $type instanceof self ? $type->boolean : null, array_values(array_filter($types, static fn (TypeInterface $type): bool => in_array(SortEnum::Bool, self::parts($type), true))));
+
+        return count(array_unique($booleans, SORT_REGULAR)) === 1 ? $booleans[0] : null;
     }
 
     /**
@@ -80,7 +93,7 @@ final readonly class UnionType implements TypeInterface, NarrowableInterface, Of
     public function name(): string
     {
         $names = array_map(fn (TypeInterface $member): string => match (true) {
-            $member === SortEnum::Bool => $this->onlyFalse ? 'false' : 'bool',
+            $member === SortEnum::Bool => $this->boolean === null ? 'bool' : var_export($this->boolean, true),
             $member instanceof ArrayType, $member instanceof EnumType => $member instanceof EnumType ? $member->name() : 'array',
             default => TypeKindEnum::of($member)->value ?? $member->name(),
         }, $this->members);
@@ -97,7 +110,7 @@ final readonly class UnionType implements TypeInterface, NarrowableInterface, Of
     /** @inheritDoc */
     public function equals(TypeInterface $other): bool
     {
-        return $other instanceof self && $other->onlyFalse === $this->onlyFalse && count($other->members) === count($this->members)
+        return $other instanceof self && $other->boolean === $this->boolean && count($other->members) === count($this->members)
             && array_filter($this->members, static fn (TypeInterface $member, int $index): bool => !$member->equals($other->members[$index]), ARRAY_FILTER_USE_BOTH) === [];
     }
 
@@ -121,7 +134,7 @@ final readonly class UnionType implements TypeInterface, NarrowableInterface, Of
         foreach ($this->members as $member) {
             $constraints[] = $member instanceof NullType || $member instanceof OpaqueType
                 ? SmtBuilder::true()
-                : SmtBuilder::implies(self::isMember($member, $term), $member === SortEnum::Bool && $this->onlyFalse ? SmtBuilder::not(self::content($member, $term)) : $domain($member, self::content($member, $term)));
+                : SmtBuilder::implies(self::isMember($member, $term), $member === SortEnum::Bool && $this->boolean !== null ? SmtBuilder::apply('=', self::content($member, $term), SmtBuilder::boolean($this->boolean)) : $domain($member, self::content($member, $term)));
         }
 
         return SmtBuilder::and(...$constraints);
@@ -145,7 +158,7 @@ final readonly class UnionType implements TypeInterface, NarrowableInterface, Of
         $value = new ExpressionData($this, $term);
 
         return SmtBuilder::or(...array_map(fn (TypeInterface $member): string => match (true) {
-            $member instanceof NullType, $member === SortEnum::Bool && $this->onlyFalse => self::isMember($member, $term),
+            $member instanceof NullType => self::isMember($member, $term),
             $member instanceof OpaqueType && $member->kind === TypeKindEnum::Resource => SmtBuilder::false(),
             $member instanceof OpaqueType && $member->kind === TypeKindEnum::Array => SmtBuilder::and(self::isMember($member, $term), SmtBuilder::apply('=', PhpArraySmt::count(self::content($member, $term)), '0')),
             $member instanceof OpaqueType && $member->kind === TypeKindEnum::Object => throw new UnsupportedException("Unsupported condition of type {$this->name()}: PHP converts objects of some built-in classes to false. Test the type first, such as with is_object()."),
@@ -173,13 +186,13 @@ final readonly class UnionType implements TypeInterface, NarrowableInterface, Of
         if ($sort instanceof self) {
             $foreign = array_filter($sort->members, fn (TypeInterface $member): bool => !$this->admits($member));
 
-            return $foreign === [] && (!$this->onlyFalse || $sort->onlyFalse || !$sort->admits(SortEnum::Bool)) ? new ExpressionData($this, $value->term, $value->safe) : throw $rejected();
+            return $foreign === [] && ($this->boolean === null || $sort->boolean === $this->boolean || !$sort->admits(SortEnum::Bool)) ? new ExpressionData($this, $value->term, $value->safe) : throw $rejected();
         }
         if ($sort instanceof NullableType) {
             $inner = $this->accept($sort->withoutNull($value));
 
-            return $this->admits(new NullType()) || $value->present
-                ? new ExpressionData($this, $value->present ? $inner->term : SmtBuilder::select($sort->nullness($value->term), ValueSmt::wrap(TypeKindEnum::Null, ''), $inner->term), $value->safe)
+            return $this->admits(new NullType())
+                ? new ExpressionData($this, SmtBuilder::select($sort->nullness($value->term), ValueSmt::wrap(TypeKindEnum::Null, ''), $inner->term), $value->safe)
                 : throw $rejected();
         }
         if ($sort instanceof AbstractIntStringType) {
@@ -188,7 +201,7 @@ final readonly class UnionType implements TypeInterface, NarrowableInterface, Of
             return new ExpressionData($this, SmtBuilder::select(PhpArraySmt::isIntKey($value->term), $this->accept($integer)->term, $this->accept($string)->term), $value->safe);
         }
         $kind = TypeKindEnum::of($sort);
-        if ($kind === null || !$this->admits($sort) || ($kind === TypeKindEnum::Bool && $this->onlyFalse && $value->term !== SmtBuilder::false())) {
+        if ($kind === null || !$this->admits($sort) || ($kind === TypeKindEnum::Bool && $this->boolean !== null && $value->term !== SmtBuilder::boolean($this->boolean))) {
             throw $rejected();
         }
 
@@ -320,7 +333,7 @@ final readonly class UnionType implements TypeInterface, NarrowableInterface, Of
     {
         return new ExpressionData($member, match (true) {
             $member instanceof NullType => SmtBuilder::true(),
-            $member === SortEnum::Bool && $this->onlyFalse => SmtBuilder::false(),
+            $member === SortEnum::Bool && $this->boolean !== null => SmtBuilder::boolean($this->boolean),
             $member instanceof OpaqueType => $value->term,
             default => self::content($member, $value->term),
         }, $value->safe);
@@ -389,7 +402,7 @@ final readonly class UnionType implements TypeInterface, NarrowableInterface, Of
         return match (true) {
             $members === [] => null,
             count($members) === 1 && !$members[0] instanceof OpaqueType => $this->member($value, $members[0]),
-            default => new ExpressionData(new self($members, $this->onlyFalse && in_array(SortEnum::Bool, $members, true)), $value->term, $value->safe),
+            default => new ExpressionData(new self($members, in_array(SortEnum::Bool, $members, true) ? $this->boolean : null), $value->term, $value->safe),
         };
     }
 

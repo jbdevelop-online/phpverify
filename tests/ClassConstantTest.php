@@ -31,6 +31,12 @@ final class ClassConstantTest extends ProjectTestCase
             public static function parent(): int { return parent::LIMIT; }
         }
         final class Last extends Child { const LIMIT = 11; }
+        final class Large
+        {
+            const BY_NAME = ['k0' => 0, /* more */];
+            const MIXED = [7 => 1, 'n' => [4, 5], '7' => 2, 'eight' => 3, 9, -5 => 6];
+            const NEGATIVE = [-5 => 6, 7];
+        }
         enum Mode: string { case A = 'a'; case B = 'b'; const DEFAULT = self::B; const self FIRST = self::A; const SIZE = 2; }
         PHP;
 
@@ -42,8 +48,10 @@ final class ClassConstantTest extends ProjectTestCase
     public function testConstantsHaveTheValuesPhpGivesThem(string $type, string $expression): void
     {
         $namespace = 'PHPVerify\Tests\Constant' . bin2hex(random_bytes(6));
-        eval("namespace {$namespace}; " . self::CLASSES);
-        $this->assertBehavesLikePhp($namespace, self::CLASSES, 'int', $type, "return {$expression};", [0, 1]);
+        $entries = implode(', ', array_map(static fn (int $index): string => "'k{$index}' => " . $index * 3, range(1, 199)));
+        $classes = str_replace('/* more */', $entries, self::CLASSES);
+        eval("namespace {$namespace}; {$classes}");
+        $this->assertBehavesLikePhp($namespace, $classes, 'int', $type, "return {$expression};", [0, 1]);
     }
 
     /** @return iterable<string, array{string, string}> */
@@ -57,6 +65,12 @@ final class ClassConstantTest extends ProjectTestCase
         yield 'arithmetic' => ['int', 'Child::WIDE + $x'];
         yield 'null' => ['bool', '$x === 0 ? Child::NOTHING === null : false'];
         yield 'element of an array' => ['int', 'Child::LIST[\'k\'] + Child::LIST[1] + $x'];
+        yield 'element of a large array' => ['int', 'Large::BY_NAME[\'k3\'] + Large::BY_NAME[\'k149\'] + $x'];
+        yield 'missing element of a large array' => ['int', 'Large::BY_NAME[$x === 0 ? \'k7\' : \'none\'] ?? -1'];
+        yield 'element of an array in an array' => ['int', 'Large::MIXED[\'n\'][1] + $x'];
+        yield 'element under a key given again' => ['int', 'Large::MIXED[7] + $x'];
+        yield 'element after a key' => ['int', 'Large::MIXED[8] + $x'];
+        yield 'element after a negative key' => ['int', 'Large::NEGATIVE[-4] + $x'];
         yield 'Boolean' => ['bool', '$x === 0 ? Child::FLAG : false'];
         yield 'enum constant that is no case' => ['int', 'Mode::SIZE + $x'];
         yield 'enum case held by a class' => ['string', '$x === 0 ? Child::MODE->value : \'\''];

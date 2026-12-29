@@ -7,9 +7,10 @@ namespace PHPVerify\Analysis\Execution\Completion;
 use PHPVerify\Analysis\Data\CompletionData;
 
 /**
- * Try statement holding back every abrupt completion until its finally block has run.
+ * Holds back every abrupt completion of a part of the code until it is known what happens next: until the finally block
+ * of a try statement has run, or until an exploration of a loop is known to be the last one.
  */
-final class FinallyFrame implements CompletionFrameInterface
+final class DeferringFrame implements CompletionFrameInterface
 {
     /** @var list<CompletionData> */
     private array $pending = [];
@@ -23,7 +24,7 @@ final class FinallyFrame implements CompletionFrameInterface
     }
 
     /**
-     * Returns the completions waiting for the finally block.
+     * Returns the completions held back.
      *
      * @return list<CompletionData> Returns, exceptions, breaks and continues.
      */

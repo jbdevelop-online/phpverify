@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Compiler\Rule;
 
 use PhpParser\Node\Expr;
+use PhpParser\Node\Identifier;
 use PHPVerify\Analysis\Data\DecisionData;
 use PHPVerify\Analysis\Data\OutcomeData;
 use PHPVerify\Analysis\Enum\OutcomeEnum;
@@ -12,8 +13,8 @@ use PHPVerify\Analysis\Enum\OutcomeEnum;
 /**
  * Compiles `$left ?? $right`: the left value when it exists and is not null, otherwise the right operand.
  *
- * A variable or element on the left may be absent; any other left operand, and the offsets of an element, are
- * evaluated as usual, once.
+ * A variable, element or property on the left may be absent; any other left operand, and the offsets of an element,
+ * are evaluated as usual, once.
  */
 class CoalesceRule extends AbstractConditionalRule
 {
@@ -44,14 +45,15 @@ class CoalesceRule extends AbstractConditionalRule
     /**
      * Lists the parts of the left operand PHP evaluates whether or not the value exists.
      *
-     * @param Expr $left Left operand or container of an element.
-     * @return list<Expr> Offsets, preceded by the operand itself unless it is a variable or an element.
+     * @param Expr $left Left operand, or the container or object of one.
+     * @return list<Expr> Offsets, preceded by the operand itself unless it is a variable, an element or a property.
      */
     private static function evaluated(Expr $left): array
     {
         return match (true) {
             $left instanceof Expr\Variable => [],
             $left instanceof Expr\ArrayDimFetch && $left->dim !== null => [...self::evaluated($left->var), $left->dim],
+            $left instanceof Expr\PropertyFetch && $left->name instanceof Identifier => self::evaluated($left->var),
             default => [$left],
         };
     }

@@ -85,6 +85,7 @@ final readonly class VerificationRunner
             array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $project->files),
             $failure === null ? $run->problems : [...$run->problems, $failure],
             ...$project->scope->foreignWrites()->concerned(),
+            extending: $project->scope->classes()->hierarchy()->hindering(),
         );
     }
 

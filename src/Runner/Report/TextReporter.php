@@ -86,7 +86,7 @@ final readonly class TextReporter implements ReporterInterface
     }
 
     /**
-     * Counts the code that keeps objects from being assumed well-formed, when the results name only some of it.
+     * Counts the code that results depend on although it is not analysed or verified, when they name only some of it.
      *
      * @param ReportData $report Report.
      * @return string Line, or an empty string when they name all of it.
@@ -100,6 +100,10 @@ final readonly class TextReporter implements ReporterInterface
             }
         }
 
-        return $parts === [] ? '' : ucfirst(implode(', and ', $parts)) . ": --format=json lists all places.\n";
+        if (count($report->extending) > 1 && $report->count(VerificationStatus::Unknown) > 0) {
+            $parts[] = 'classes in ' . count($report->extending) . ' files may extend some of the source';
+        }
+
+        return $parts === [] ? '' : ucfirst(implode(', and ', $parts)) . ": --format=json lists them.\n";
     }
 }

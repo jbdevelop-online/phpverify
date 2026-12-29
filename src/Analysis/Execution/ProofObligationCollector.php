@@ -118,6 +118,26 @@ final class ProofObligationCollector
     }
 
     /**
+     * Returns what is recorded, so that an exploration to be repeated can be dropped.
+     *
+     * @return array{array<string, list<string>>, array<string, array<string, list<string>>>, array<string, array<int, list<string>>>} Records for restore().
+     */
+    public function recorded(): array
+    {
+        return [$this->conditions, $this->subjects, $this->lines];
+    }
+
+    /**
+     * Drops everything recorded since.
+     *
+     * @param array{array<string, list<string>>, array<string, array<string, list<string>>>, array<string, array<int, list<string>>>} $recorded Records returned by recorded().
+     */
+    public function restore(array $recorded): void
+    {
+        [$this->conditions, $this->subjects, $this->lines] = $recorded;
+    }
+
+    /**
      * Stores a violating path condition with the current line.
      *
      * @param ObligationEnum $obligation Violated property.

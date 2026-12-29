@@ -11,6 +11,7 @@ use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Smt\SmtTerm;
 use PHPVerify\Analysis\Type\FloatType;
+use PHPVerify\Analysis\Type\NullableType;
 
 /**
  * Float arithmetic as PHP does it on 64-bit platforms: IEEE 754 doubles, each operation rounded to the nearest, ties to even.
@@ -74,6 +75,20 @@ final class FloatSemantics
     }
 
     /**
+     * Requires a number that is no float to be an int.
+     *
+     * @param ExpressionData $number Number.
+     * @return ExpressionData The int.
+     * @throws UnsupportedException When the value may be something else.
+     */
+    public static function integer(ExpressionData $number): ExpressionData
+    {
+        return $number->sort instanceof NullableType && $number->sort->inner instanceof FloatType
+            ? throw new UnsupportedException("Expected int or float, got {$number->sort->name()}: no test before this excludes null.")
+            : $number->requireSort(SortEnum::Int);
+    }
+
+    /**
      * Converts a number to a float as PHP does.
      *
      * @param ExpressionData $number Int or float.
@@ -85,7 +100,7 @@ final class FloatSemantics
         if ($number->sort instanceof FloatType) {
             return $number;
         }
-        $integer = $number->requireSort(SortEnum::Int);
+        $integer = self::integer($number);
         $value = SmtTerm::integerValue($integer->term);
 
         return $value !== null

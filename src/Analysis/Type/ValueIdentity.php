@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Type;
 
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Enum\TypeKindEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
@@ -47,6 +48,10 @@ final class ValueIdentity
     {
         $ways = [];
         foreach ($type->members as $member) {
+            if ($member === SortEnum::Bool && $type->boolean !== null && in_array($other->term, [SmtBuilder::true(), SmtBuilder::false()], true)) {
+                $ways[] = $other->sort === $member && $other->term === SmtBuilder::boolean($type->boolean) ? UnionType::isMember($member, $value->term) : SmtBuilder::false();
+                continue;
+            }
             $isEnum = $member instanceof OpaqueType && $member->kind === TypeKindEnum::Object && $other->sort instanceof EnumType;
             $identical = $isEnum
                 ? SmtBuilder::apply('=', $value->term, UnionType::mixed()->accept($other)->term)

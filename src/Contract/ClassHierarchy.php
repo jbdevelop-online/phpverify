@@ -30,6 +30,9 @@ final class ClassHierarchy
     /** @var array<string, array<string, true>> */
     private array $inheritable = [];
 
+    /** @var array<string, true> */
+    private array $hindering = [];
+
     /**
      * @param list<Node> $nodes Name-resolved top-level nodes of the source.
      * @param array<string, Stmt\Class_|null> $declarations Classes by lower-case fully qualified name; null for those declared more than once.
@@ -151,7 +154,36 @@ final class ClassHierarchy
      */
     public function unseenAccess(string $class): ?string
     {
-        return $this->unseen($class, fn (ClassOutlineData $subclass, string $extended): bool => $subclass->properties === null || array_intersect_key($subclass->properties, $this->inheritable($extended)) !== []);
+        return $this->unseen($class, $this->accesses(...));
+    }
+
+    /**
+     * Tells whether unseenAccess() has no reason, without counting one among those given.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @return bool True when only code of the source changes what the properties hold or do.
+     */
+    public function isAccessKnown(string $class): bool
+    {
+        $given = $this->hindering;
+        $reason = $this->unseenAccess($class);
+        $this->hindering = $given;
+
+        return $reason === null;
+    }
+
+    /**
+     * Tells whether a possible subclass may change what the properties of the class it extends hold or do.
+     *
+     * @param ClassOutlineData $subclass Possible subclass.
+     * @param string $extended Lower-case fully qualified name of the class it extends.
+     * @return bool True when it touches a property it can access, or may do so without such access.
+     */
+    private function accesses(ClassOutlineData $subclass, string $extended): bool
+    {
+        $inheritable = $this->inheritable($extended);
+
+        return $subclass->reachesPrivate || array_intersect_key($subclass->properties ?? $inheritable, $inheritable) !== [];
     }
 
     /**
@@ -168,12 +200,17 @@ final class ClassHierarchy
                 continue;
             }
             $related = $this->family($extended);
-            $reason = $this->unseen[$extended] ?? $this->outside->unlisted();
+            $reason = $this->unseen[$extended] ?? $this->outside->unlisted($extended);
+            $files = [];
             foreach ($reason === null ? $this->outside->subclassesOf($extended) : [] as $subclass) {
                 if (!isset($related[$subclass->name ?? '']) && $matters($subclass, $extended)) {
-                    $reason = $subclass->reason;
-                    break;
+                    $first ??= $subclass->reason;
+                    $files[$subclass->file] = true;
                 }
+            }
+            if ($files !== []) {
+                $this->hindering += $files;
+                $reason = $first . (count($files) > 1 ? ', and ' . (count($files) - 1) . ' more ' . (count($files) > 2 ? 'files' : 'file') . ' may too' : '');
             }
             if ($reason !== null) {
                 return $extended === $class ? $reason : 'its subclass ' . $this->declarations[$extended]?->namespacedName?->toString() . ' is not final either, and ' . $reason;
@@ -181,6 +218,16 @@ final class ClassHierarchy
         }
 
         return null;
+    }
+
+    /**
+     * Lists the files whose classes some reason given so far concerns.
+     *
+     * @return list<string> Files in the order they were found.
+     */
+    public function hindering(): array
+    {
+        return array_map(strval(...), array_keys($this->hindering));
     }
 
     /**

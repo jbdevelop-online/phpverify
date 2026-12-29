@@ -39,6 +39,31 @@ final readonly class ArrayType implements TypeInterface, OffsetReadableInterface
         return new self(new NeverType());
     }
 
+    /**
+     * Builds the array a literal creates, whose size grows only with the number of its items.
+     *
+     * @param list<array{ExpressionData|null, ExpressionData}> $items Key, or null for the next free one, and value of each item in order.
+     * @return ExpressionData|null Array of this type, or null when a key is no literal or an item finds no free key.
+     */
+    public function literalOfItems(array $items): ?ExpressionData
+    {
+        $values = $fields = [];
+        $next = null;
+        foreach ($items as [$offset, $value]) {
+            $key = $offset === null ? ($next ?? 0) : self::literalOf($offset);
+            if ($key === null || ($offset === null && isset($values[$key]))) {
+                return null;
+            }
+            $values[$key] = $value->convertTo($this->value);
+            $fields[$key] = $value->sort;
+            $next = is_int($key) ? max($next ?? PHP_INT_MIN, $key === PHP_INT_MAX ? $key : $key + 1) : $next;
+        }
+        $entries = array_map(static fn (int|string $key, ExpressionData $value): array => [self::literal($key), $value->term], array_keys($values), $values);
+        $safe = SmtBuilder::and(...array_merge(...array_map(static fn (array $item): array => [$item[0]->safe ?? SmtBuilder::true(), $item[1]->safe], $items)));
+
+        return new ExpressionData($this->withFields($fields, []), PhpArraySmt::literal($entries, $this->value->smtSort(), $next ?? PHP_INT_MIN), $safe);
+    }
+
     /** @inheritDoc */
     public function name(): string
     {
@@ -72,11 +97,11 @@ final readonly class ArrayType implements TypeInterface, OffsetReadableInterface
      *
      * @param array<int|string, TypeInterface> $fields Types of the values of some keys.
      * @param array<int|string, true> $optional Those of these keys that need not exist.
-     * @return self Array type; fields are kept only where they say more than the value type.
+     * @return self Array type.
      */
     public function withFields(array $fields, array $optional): self
     {
-        return self::isGeneral($this->value) ? new self($this->value, $fields, $optional) : $this;
+        return new self($this->value, $fields, $optional);
     }
 
     /**
@@ -264,22 +289,10 @@ final readonly class ArrayType implements TypeInterface, OffsetReadableInterface
         $key = $offset === null ? null : self::literalOf($offset);
 
         return new self($value, match (true) {
-            !self::isGeneral($value) => [],
             $offset === null => $this->fields,
             $key === null => [],
             default => [$key => $element->sort] + $this->fields,
         }, $key === null ? $this->optional : array_diff_key($this->optional, [$key => true]));
-    }
-
-    /**
-     * Tells whether a type is one for several kinds of values, of which a single value may be known better.
-     *
-     * @param TypeInterface $type Type.
-     * @return bool True for nullable types, `int|string` and other unions.
-     */
-    private static function isGeneral(TypeInterface $type): bool
-    {
-        return $type instanceof NullableType || $type instanceof AbstractIntStringType || $type instanceof UnionType;
     }
 
     /**
@@ -288,7 +301,7 @@ final readonly class ArrayType implements TypeInterface, OffsetReadableInterface
      * @param ExpressionData $offset Offset.
      * @return int|string|null Key as PHP stores it, or null when the offset is no literal.
      */
-    private static function literalOf(ExpressionData $offset): int|string|null
+    public static function literalOf(ExpressionData $offset): int|string|null
     {
         $value = match (true) {
             $offset->sort === SortEnum::Int => SmtTerm::integerValue($offset->term),

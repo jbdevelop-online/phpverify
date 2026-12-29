@@ -58,7 +58,7 @@ final readonly class ProjectSource
     }
 
     /**
-     * Selects the files a contract may depend on.
+     * Selects the files a contract may depend on, among them those with destructors, which may run in any function.
      *
      * @param array<int, SourceFile> $files Files that can be parsed.
      * @param SourceSummarizer $summarizer Lists the names in declarations.
@@ -76,11 +76,12 @@ final readonly class ProjectSource
                 $extending[$parent][] = $index;
             }
         }
-        $pending = array_keys(array_filter($files, static fn (SourceFile $file): bool => $file->summary?->declaresContracts === true));
+        $contracts = array_filter($files, static fn (SourceFile $file): bool => $file->summary?->declaresContracts === true);
+        $pending = $contracts === [] ? [] : array_keys(array_filter($files, static fn (SourceFile $file): bool => $file->summary?->hasRelevantCode() === true));
         $selected = array_fill_keys($pending, true);
         while ($pending !== []) {
             $file = $files[array_pop($pending)];
-            $names = $summarizer->names($file->nodes(), $file->summary?->declaresContracts === true);
+            $names = $summarizer->names($file->nodes(), $file->summary?->hasRelevantCode() === true);
             $reached = [
                 ...array_values(array_intersect_key($declaring, $names)),
                 ...array_values(array_intersect_key($extending, array_fill_keys(self::declared($file->summary), true))),

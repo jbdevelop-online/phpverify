@@ -16,7 +16,7 @@ use PHPVerify\Analysis\Heap\InvocationReader;
 use PHPVerify\Analysis\SourceTreeInterface;
 
 /**
- * An analysed source, indexed once by what its code uses and declares.
+ * An analysed source, indexed by what its code uses and declares, once and only when someone asks.
  */
 final class SourceCode
 {
@@ -40,59 +40,77 @@ final class SourceCode
 
     private bool $callsComputed = false;
 
+    private bool $isIndexed = false;
+
     /**
      * @param list<SourceTreeInterface> $source The whole source.
      * @param InvocationReader $invocations Reader of calls through callables.
      */
-    public function __construct(array $source, private readonly InvocationReader $invocations = new InvocationReader())
+    public function __construct(private readonly array $source, private readonly InvocationReader $invocations = new InvocationReader()) {}
+
+    /** @return list<SourceTreeInterface> The files. */
+    public function trees(): array
     {
-        foreach ($source as $tree) {
+        return $this->source;
+    }
+
+    /**
+     * Indexes the source before its first use.
+     *
+     * @return self This object.
+     */
+    private function indexed(): self
+    {
+        foreach ($this->isIndexed ? [] : $this->source as $tree) {
             foreach (self::divided($tree->nodes()) as $position => $unit) {
                 $this->addUnit($tree, $position, ...$unit);
             }
         }
+        $this->isIndexed = true;
+
+        return $this;
     }
 
     /** @return list<CodeUnitData> All code. */
     public function units(): array
     {
-        return $this->units;
+        return $this->indexed()->units;
     }
 
     /** @return array<string, list<Stmt\ClassLike>> Named class-likes by lower-case name, with none of their members but the traits they use; several when a name is declared repeatedly. */
     public function classes(): array
     {
-        return $this->classes;
+        return $this->indexed()->classes;
     }
 
     /** @return array<string, list<MemberData>> Functions by lower-case fully qualified name. */
     public function functions(): array
     {
-        return $this->functions;
+        return $this->indexed()->functions;
     }
 
     /** @return array<string, list<MemberData>> Methods of all class-likes by lower-case name. */
     public function methods(): array
     {
-        return $this->methods;
+        return $this->indexed()->methods;
     }
 
     /** @return array<string, list<MemberData>> Properties of all class-likes by name. */
     public function properties(): array
     {
-        return $this->properties;
+        return $this->indexed()->properties;
     }
 
     /** @return array<string, Node> Strings, and literal parts of strings, in lower case with their first occurrence. */
     public function strings(): array
     {
-        return $this->strings;
+        return $this->indexed()->strings;
     }
 
     /** @return bool Whether PHP or the code calls something the code does not name. */
     public function callsComputed(): bool
     {
-        return $this->callsComputed;
+        return $this->indexed()->callsComputed;
     }
 
     /**
@@ -138,7 +156,7 @@ final class SourceCode
     private function addUnit(SourceTreeInterface $tree, int $position, array $nodes, string $class, bool $isFunction, string $namespace, ?Stmt\ClassLike $declaration): void
     {
         if ($declaration !== null) {
-            $this->index($declaration);
+            $this->index($declaration, true);
         }
         $finder = new NodeFinder();
         $contracts = array_filter($finder->findInstanceOf($nodes, Node\Attribute::class), static fn (Node\Attribute $attribute): bool => str_starts_with($attribute->name->toLowerString(), 'phpverify\\'));
@@ -160,10 +178,10 @@ final class SourceCode
                 $this->strings["{$namespace}\\"] ??= $node;
             } elseif ($node instanceof Stmt\ClassLike || $node instanceof Stmt\Function_) {
                 $names[$node instanceof Stmt\ClassLike ? self::key($node) : ''] = true;
-                $this->index($node);
+                $this->index($node, $isFunction && $node === $nodes[0]);
             }
         }
-        $this->units[] = new CodeUnitData(static fn (): array => self::divided($tree->nodes())[$position][0], $class, $isFunction, $names, $members);
+        $this->units[] = new CodeUnitData(static fn (): array => self::divided($tree->nodes())[$position][0], $class, $isFunction, $names, $members, $nodes === [] ? '' : self::functionKey($nodes[0]));
     }
 
     /**
@@ -186,12 +204,13 @@ final class SourceCode
      * Records what a declaration makes available to other code.
      *
      * @param Stmt\ClassLike|Stmt\Function_ $declaration Declaration at any place.
+     * @param bool $isDivided Whether its functions are units of their own.
      */
-    private function index(Stmt\ClassLike|Stmt\Function_ $declaration): void
+    private function index(Stmt\ClassLike|Stmt\Function_ $declaration, bool $isDivided): void
     {
         if ($declaration instanceof Stmt\Function_) {
-            $name = $declaration->namespacedName?->toLowerString() ?? $declaration->name->toLowerString();
-            $this->functions[$name][] = new MemberData($name, '', $declaration->returnType, array_values($declaration->params));
+            $name = self::functionKey($declaration);
+            $this->functions[$name][] = new MemberData($name, '', $declaration->returnType, array_values($declaration->params), $isDivided);
 
             return;
         }
@@ -203,17 +222,32 @@ final class SourceCode
         }
         foreach ($declaration->getProperties() as $property) {
             foreach ($property->props as $item) {
-                $this->properties[$item->name->toString()][] = new MemberData($item->name->toString(), $class, $property->type);
+                $this->properties[$item->name->toString()][] = new MemberData($item->name->toString(), $class, $property->type, hasUnit: $property->hooks === []);
             }
         }
         foreach ($declaration->getMethods() as $method) {
-            $this->methods[$method->name->toLowerString()][] = new MemberData($method->name->toLowerString(), $class, $method->returnType, array_values($method->params));
+            $this->methods[$method->name->toLowerString()][] = new MemberData($method->name->toLowerString(), $class, $method->returnType, array_values($method->params), $isDivided, $method->stmts === null);
             foreach ($method->params as $parameter) {
                 if ($parameter->isPromoted() && $parameter->var instanceof Expr\Variable && is_string($parameter->var->name)) {
-                    $this->properties[$parameter->var->name][] = new MemberData($parameter->var->name, $class, $parameter->type);
+                    $this->properties[$parameter->var->name][] = new MemberData($parameter->var->name, $class, $parameter->type, hasUnit: $parameter->hooks === []);
                 }
             }
         }
+    }
+
+    /**
+     * Names a function or method.
+     *
+     * @param Node $function Function or method.
+     * @return string Lower-case name, fully qualified for a function; an empty string for other nodes.
+     */
+    private static function functionKey(Node $function): string
+    {
+        return match (true) {
+            $function instanceof Stmt\Function_ => $function->namespacedName?->toLowerString() ?? $function->name->toLowerString(),
+            $function instanceof Stmt\ClassMethod => $function->name->toLowerString(),
+            default => '',
+        };
     }
 
     /**

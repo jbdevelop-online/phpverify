@@ -95,10 +95,10 @@ final class ForeachTest extends TestCase
             '/** @invariant true */ foreach (["a" => 1] as $k => $v) { $k = "5"; } return 1;',
             '$result === 1',
         ), $verified];
-        yield 'a key variable cannot take a string across iterations' => [self::fn(
+        yield 'a key variable takes a string across iterations' => [self::fn(
             '/** @invariant true */ foreach (["a" => 1] as $k => $v) { $i = 0; /** @invariant $i >= 0 && $i <= 1 @variant 1 - $i */ while ($i < 1) { $k = "5"; $i++; } } return 1;',
             'true',
-        ), $unknown, 'changes from array-key to String'];
+        ), $verified];
         yield 'a key variable havocked by a loop stays a stored key' => [self::fn(
             '$r = 0; /** @invariant $r === 0 */ foreach (["a" => 1] as $k => $v) { $i = 0; /** @invariant $i >= 0 && $i <= 1 && $r === 0 @variant 1 - $i */ while ($i < 1) { /** @invariant true */ foreach (["b" => 2] as $k => $w) { } $i++; } if ($k === "5") { $r = 1; } } return $r;',
             '$result === 0',
@@ -133,12 +133,12 @@ final class ForeachTest extends TestCase
         yield 'the position is hidden after the loop' => [self::fn('/** @invariant true */ foreach ([1] as $v) { } /** @invariant $i >= 0 && $i <= 1 @variant 1 - $i */ for ($i = 0; $i < 1; $i++) { } return 1;', '$result === 1'), $verified];
         yield 'the value variable is potentially initialized after the loop' => [self::doc($list, '/** @invariant true */ foreach ($a as $v) { } return $v ?? 0;', 'true'), $unknown, 'Cannot establish whether $v is initialized.'];
         yield 'a previous value variable keeps its type' => [self::doc($list, '$v = 0; /** @invariant true */ foreach ($a as $v) { } return $v;', 'true'), $verified];
-        yield 'a value variable of another type is unknown' => [self::doc($list, '$v = "x"; /** @invariant true */ foreach ($a as $v) { } return 1;', 'true'), $unknown, 'changes from String to Int'];
+        yield 'a value variable had another type before the loop' => [self::doc($list, '$v = "x"; /** @invariant true */ foreach ($a as $v) { } return 1;', 'true'), $verified];
         yield 'position outside a foreach invariant is unknown' => [self::fn('return 1;', '\PHPVerify\position() === 0'), $unknown, '\PHPVerify\position() is only available in foreach invariants.'];
         yield 'position in program code is unknown' => [self::fn('foreach ([1] as $v) { return \PHPVerify\position(); } return 0;', 'true'), $unknown, 'Unsupported call to PHPVerify\position()'];
         yield 'foreach over an int is unknown' => [self::fn('foreach ($x as $v) { } return 1;', 'true'), $unknown, 'Unsupported foreach over Int.'];
         yield 'foreach by reference is unknown' => [self::fn('$a = [1]; foreach ($a as &$v) { } return 1;', 'true'), $unknown, 'Unsupported statement'];
-        yield 'foreach with list destructuring is unknown' => [self::fn('foreach ([[1]] as [$v]) { } return 1;', 'true'), $unknown, 'Unsupported statement'];
+        yield 'foreach with list destructuring by reference is unknown' => [self::fn('$a = [[1]]; foreach ($a as [&$v]) { } return 1;', 'true'), $unknown, 'Unsupported statement'];
         yield 'the same key and value variable is unknown' => [self::fn('foreach ([1] as $v => $v) { } return 1;', 'true'), $unknown, 'Unsupported statement'];
         yield 'an explicit measure is still checked' => [self::doc($list, '/** @invariant true @variant 5 */ foreach ($a as $v) { } return 1;', 'true'), $unknown, 'Cannot establish termination.'];
     }

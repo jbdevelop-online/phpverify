@@ -114,7 +114,7 @@ final class ProjectScaleTest extends TestCase
         [$exit, $output] = $this->execute(['verify', 'lib', 'src']);
         self::assertSame(2, $exit);
         self::assertStringContainsString('at src/app/z.php:1, src/y.php:1, lib/a.php:1 and 2 more places', $output);
-        self::assertStringContainsString("\nCode at 5 places may create objects from data: --format=json lists all places.\n", $output);
+        self::assertStringContainsString("\nCode at 5 places may create objects from data: --format=json lists them.\n", $output);
 
         $report = json_decode($this->execute(['verify', '--format=json', 'lib', 'src'])[1], true);
         self::assertSame(['lib/a.php:1', 'lib/b.php:1', 'lib/c.php:1', 'src/app/z.php:1', 'src/y.php:1'], $report['objectsCreatedAt']);
@@ -166,6 +166,47 @@ final class ProjectScaleTest extends TestCase
         [$exit, $output] = $this->execute(['verify', 'src'], '32M');
         self::assertSame(2, $exit);
         self::assertStringContainsString('lib/data.php cannot be read', $output);
+    }
+
+    public function testLongFilesAreReadInBoundedParts(): void
+    {
+        $this->write('composer.json', '{}');
+        $this->write('src/Rate.php', '<?php namespace App; use PHPVerify\Ensures; class Rate { protected int $v = 1; #[Ensures(\'$result === $this->v\')] public function v(): int { return $this->v; } }');
+        mt_srand(1);
+        $bytes = implode('', array_map(static fn (): string => pack('N', mt_rand(0, 0xFFFFFFFF)), range(1, 1 << 20)));
+        $this->write('vendor/composer/tmp.zip~', "{$bytes}<?php class Q extends Z {{$bytes} trait A extends <? class R extends \\App\\Rate {{$bytes}");
+        $this->write('vendor/data.php', '<?php return [' . str_repeat("['text' => 'class A extends B', 'n' => [1, 2, 3]], ", 100_000) . '];');
+        $this->write('vendor/list.php', '<?php ' . str_repeat("\$a[] = ['text' => 'class A extends B', 'n' => [1, 2, 3]];\n", 100_000));
+
+        $start = hrtime(true);
+        [$exit, $output, $errors] = $this->execute(['verify', 'src'], '48M');
+        self::assertSame([2, ''], [$exit, $errors], $output);
+        self::assertStringContainsString('vendor/data.php, which is too large to be read, may extend it', $output, 'It is one statement.');
+
+        unlink("{$this->directory}/vendor/data.php");
+        [$exit, $output, $errors] = $this->execute(['verify', 'src'], '48M');
+        self::assertSame([0, ''], [$exit, $errors], $output);
+        self::assertLessThan(10, (hrtime(true) - $start) / 1e9);
+    }
+
+    public function testFilesWithClassesOfUndeclaredParentsAreAllNamed(): void
+    {
+        $this->write('composer.json', '{}');
+        $this->write('src/Rate.php', '<?php namespace App; use PHPVerify\Ensures; class Rate { protected int $v = 1; #[Ensures(\'$result === $this->v\')] public function v(): int { return $this->v; } }');
+        for ($file = 0; $file < 1_000; $file++) {
+            $this->write("vendor/{$file}.php", "<?php namespace Lib; class A{$file} extends Missing{$file} { private \$own; function " . ($file % 100 === 0 ? 'v' : 'w') . '() { return $this->own; } } class B' . $file . " extends Base{$file} {}");
+            $this->write("vendor/base/{$file}.php", "<?php namespace Lib; class Base{$file} {}");
+        }
+
+        [$exit, $output] = $this->execute(['verify', 'src'], '64M');
+        self::assertSame(0, $exit, $output);
+
+        $this->write('src/use.php', '<?php namespace App; #[\PHPVerify\Ensures(\'$result === $rate->v()\')] function rate(Rate $rate): int { return $rate->v(); }');
+        [$exit, $output] = $this->execute(['verify', 'src'], '64M');
+        self::assertSame(2, $exit);
+        self::assertStringContainsString('vendor/0.php may extend it as lib\missing0, which nothing in the project declares, and 9 more files may too', $output);
+        self::assertStringContainsString("\nClasses in 10 files may extend some of the source: --format=json lists them.\n", $output);
+        self::assertCount(10, json_decode($this->execute(['verify', '--format=json', 'src'])[1], true)['classesExtendedIn']);
     }
 
     #[DataProvider('texts')]

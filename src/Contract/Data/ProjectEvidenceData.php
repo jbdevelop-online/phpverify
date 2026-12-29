@@ -17,7 +17,7 @@ final readonly class ProjectEvidenceData
      * @param array<string, string> $declared Functions that may be declared: the place by lower-case fully qualified name.
      * @param string|null $gap Why other functions may be declared and other classes extended too, as a clause; null when it is established that they are not.
      * @param bool $accepted Whether the functions not listed are assumed undeclared in spite of the gap.
-     * @param array<string, list<ClassOutlineData>>|null $subclasses Classes that may extend one the source names, directly or not, by its lower-case fully qualified name; under an empty name those that may extend any class, since nothing declares their parent. Null when only the source tells.
+     * @param array<string, list<ClassOutlineData>>|null $subclasses Classes that may extend one the source names, directly or not, by its lower-case fully qualified name; under an empty name those that may extend any class, since nothing declares their parent. A class that is no key was not searched for. Null when the source is known to be all there is.
      */
     public function __construct(public array $declared = [], public ?string $gap = null, public bool $accepted = false, public ?array $subclasses = null) {}
 
@@ -87,12 +87,15 @@ final readonly class ProjectEvidenceData
     }
 
     /**
-     * Explains why classes that are not listed may extend one.
+     * Explains why classes that are not listed may extend a class.
      *
+     * @param string $class Lower-case fully qualified class name.
      * @return string|null Reason as a clause, or null when it is established that none does.
      */
-    public function unlisted(): ?string
+    public function unlisted(string $class): ?string
     {
-        return $this->gap === null ? null : "it is not established that no other code extends it: {$this->gap}";
+        $gap = $this->gap ?? ($this->subclasses === null || isset($this->subclasses[$class]) ? null : 'no contract depends on it, so the project was not searched for its subclasses');
+
+        return $gap === null ? null : "it is not established that no other code extends it: {$gap}";
     }
 }

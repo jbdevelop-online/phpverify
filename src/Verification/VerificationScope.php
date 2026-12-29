@@ -34,8 +34,9 @@ final class VerificationScope
      * @param DeclarationRegistry $declarations Declarations calls are resolved against.
      * @param ClassRegistry $classes Classes whose objects the source's functions may use.
      * @param ForeignWrites $foreignWrites What code of the source may do to objects of any class.
+     * @param ReleaseChecker|null $releases What releasing an object of unknown class may do; null for a source without destructors.
      */
-    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([]), private readonly ForeignWrites $foreignWrites = new ForeignWrites([])) {}
+    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([]), private readonly ForeignWrites $foreignWrites = new ForeignWrites(), private readonly ?ReleaseChecker $releases = null) {}
 
     /**
      * Returns what code of the source, whichever class it is in, may do to objects of any class.
@@ -45,6 +46,16 @@ final class VerificationScope
     public function foreignWrites(): ForeignWrites
     {
         return $this->foreignWrites;
+    }
+
+    /**
+     * Returns what tells whether releasing an object of unknown class is harmless.
+     *
+     * @return ReleaseChecker|null Checker, or null for a source without destructors.
+     */
+    public function releases(): ?ReleaseChecker
+    {
+        return $this->releases;
     }
 
     /**

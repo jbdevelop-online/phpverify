@@ -35,6 +35,17 @@ final class SmtBuilder
     }
 
     /**
+     * Returns a Boolean literal.
+     *
+     * @param bool $value Value.
+     * @return string SMT term.
+     */
+    public static function boolean(bool $value): string
+    {
+        return $value ? self::true() : self::false();
+    }
+
+    /**
      * Builds a conjunction, dropping trivially true operands.
      *
      * @param string ...$terms Boolean terms.
@@ -268,10 +279,16 @@ final class SmtBuilder
             'Value' => ValueSmt::declaration(),
             'approx_int' => '(declare-fun approx_int (String) Int)',
             'approx_float' => '(declare-fun approx_float (String) ' . FloatSemantics::SORT . ')',
+            'approx_round' => '(declare-fun approx_round (' . FloatSemantics::SORT . ' Int) ' . FloatSemantics::SORT . ')',
+            'approx_format' => '(declare-fun approx_format (' . FloatSemantics::SORT . ' Int String String) String)',
+            'approx_match' => '(declare-fun approx_match (String String) Value)',
+            'open_int' => '(declare-fun open_int (Int) Int)',
+            'open_value' => '(declare-fun open_value (Int) Value)',
+            'open_string' => '(declare-fun open_string (Int) String)',
             ...StringSmt::declarations(),
             self::EXAMPLED => '(define-fun ' . self::EXAMPLED . ' ((all Bool) (example Bool)) Bool ' . ($examples ? 'example)' : 'all)'),
         ];
-        $needsValues = str_contains($script, 'val.') || str_contains($script, 'of.');
+        $needsValues = str_contains($script, 'val.') || str_contains($script, 'of.') || str_contains($script, 'approx_match') || str_contains($script, 'open_value');
         $needed = array_filter($optional, static fn (string $name): bool => str_contains($script, $name) || ($needsValues && $name === 'Value'), ARRAY_FILTER_USE_KEY);
 
         return ['(declare-datatypes (T) ((Nullable null (some (some_value T)))))', ...PhpArraySmt::declarations(), ...array_values($needed)];

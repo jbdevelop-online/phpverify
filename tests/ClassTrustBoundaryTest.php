@@ -140,6 +140,14 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'rows fetched by a mode named in a string' => [$fetch('$m = \constant("PDO::FETCH_CLASS"); $GLOBALS["p"] = $s->fetchAll($m | \PDO::FETCH_PROPS_LATE, "Purse", [5])[0];')];
         yield 'rows passed to a computed function' => [$attack("\$f = 'unser' . 'ialize'; \$q = \"select 'O:5:\\\"Purse\\\":1:{s:8:\\\"' || char(0) || 'Purse' || char(0) || 'n\\\";i:-1;}'\"; \$GLOBALS['p'] = (new \\PDO('sqlite::memory:'))->query(\$q)->fetchAll(\\PDO::FETCH_FUNC, \$f)[0];")];
 
+        $late = '8 | \PDO::FETCH_PROPS_LATE';
+        $rows = '(new \PDO("sqlite::memory:"))->query("select -1 as n")';
+        yield 'rows fetched by a method given the mode' => [$attack("\$GLOBALS['p'] = (new Db())->fetchAll({$rows}, {$late}, 'Purse')[0];", 'final class Db { public function fetchAll(\PDOStatement $s, int $m, string $c): array { return $s->fetchAll($m, $c, [5]); } }')];
+        yield 'rows fetched by an inherited method' => [$attack('$GLOBALS["p"] = (new Db("sqlite::memory:"))->one();', "final class Db extends \\PDO { public function one(): mixed { return \$this->query('select -1 as n', {$late}, 'Purse', [5])->fetch(); } }")];
+        yield 'rows fetched by the method of the parent' => [$attack('$GLOBALS["p"] = (new Db("sqlite::memory:"))->query("select -1 as n")->fetch();', "final class Db extends \\PDO { public function query(string \$q, ?int \$m = null, mixed ...\$a): \\PDOStatement|false { return parent::query(\$q, {$late}, 'Purse', [5]); } }")];
+        yield 'rows fetched by an object replacing a parameter' => [$attack("\$GLOBALS['p'] = go(new Db(), {$rows});", "final class Db { public function fetchAll(int \$m, string \$c, array \$a): array { return []; } } function go(Db \$d, \\PDOStatement \$s): mixed { \$d = \$s; return \$d->fetchAll({$late}, 'Purse', [5])[0]; }")];
+        yield 'rows fetched by an implementation of an interface' => [$attack("\$GLOBALS['p'] = go({$rows});", "function go(\\Traversable \$s): mixed { return \$s->fetchAll({$late}, 'Purse', [5])[0]; }")];
+
         yield 'eval' => [$attack('eval(\'\array_\' . \'walk($p, "smash");\');')];
         yield 'clone with properties in a bound closure' => [$attack('$GLOBALS["p"] = (function () { return clone($this, ["n" => -1]); })->call($p);'), 80500];
         yield 'clone as a callback in a bound closure' => [$attack('$GLOBALS["p"] = (function () { return \array_map("clone", [$this], [["n" => -1]])[0]; })->call($p);'), 80500];
@@ -156,12 +164,22 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         self::assertSame(VerificationStatus::Unknown, $this->resultsOf(['a' => "<?php {$class}", 'b' => "<?php {$code}"])['Row::n']->status);
     }
 
+    public function testMethodThatATraitOnlyRequiresIsThatOfPhp(): void
+    {
+        $source = '<?php #[\PHPVerify\Invariant("\$this->n >= 0")] final class Row { private int $n = 0; #[\PHPVerify\Ensures("\$this->n === 0")] public function __construct() {} #[\PHPVerify\Ensures("\$result >= 0")] public function n(): int { return $this->n; } } trait Fetches { %s public function fetchObject(?string $class = "stdClass", array $constructorArgs = []): object|false%s } class Rows extends \PDOStatement { use Fetches; } function load(Rows $s): object { return $s->fetchObject(Row::class); }';
+
+        self::assertSame(VerificationStatus::Unknown, $this->resultsOf(['a' => sprintf($source, 'abstract', ';')])['Row::n']->status);
+        self::assertSame(VerificationStatus::Verified, $this->resultsOf(['a' => sprintf($source, '', ' { return new Row(); }')])['Row::n']->status);
+    }
+
     /** @return iterable<string, array{string}> */
     public static function hydrations(): iterable
     {
         yield 'fetchObject' => ['return $s->fetchObject(Row::class);'];
         yield 'fetchObject by a computed method' => ['$m = "fetch" . "Object"; return $s->$m("Row");'];
         yield 'fetchObject by an array callable' => ['return \call_user_func([$s, "fetchObject"], "Row");'];
+        yield 'fetchObject with named arguments' => ['return $s->fetchObject(constructorArgs: [], class: Row::class);'];
+        yield 'fetchAll with a named and an unpacked argument' => ['return $s->fetchAll(...[\PDO::FETCH_CLASS, "Row"])[0];'];
         yield 'fetchAll' => ['return $s->fetchAll(\PDO::FETCH_CLASS, "Row")[0];'];
         yield 'fetch mode as a number' => ['$s->setFetchMode(8, "Row"); return $s->fetch();'];
     }
@@ -219,6 +237,11 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'unserialize without classes' => ['function f(string $s): array { return [\unserialize($s, ["allowed_classes" => false]), \unserialize($s, ["max_depth" => 5, "allowed_classes" => [\DateTimeImmutable::class]])]; }'];
         yield 'rows fetched as arrays and other objects' => ['function f(\PDO $d, string $q): array { $s = $d->query($q); $s->setFetchMode(\PDO::FETCH_ASSOC); return [$s->fetchObject(), $s->fetchObject(\stdClass::class), $s->fetchAll(\PDO::FETCH_COLUMN, 0), $s->fetchAll(\PDO::FETCH_CLASS, "stdClass"), $s->fetchAll(\PDO::FETCH_FUNC, fn ($x) => $x)]; }'];
         yield 'methods named as those of PDO' => ['function f(object $db, string $sql, array $values): array { return [$db->fetchAll($sql, $values), $db->query($sql, $values, $values)]; }'];
+        $open = 'final class Db { public function open(): \PDO { return new \PDO("sqlite::memory:"); } public function query(string $sql, mixed $values = null, mixed $more = null): array { return [$sql, $values, $more]; } } ';
+        yield 'own method named as one of PDO' => [$open . 'final class Repo { public function f(int $id, string $t): array { return $this->query(companyId: $id, employeeType: (int) $t); } private function query(int $companyId, int $employeeType): array { return [$companyId, $employeeType]; } }'];
+        yield 'methods of declared classes named as those of PDO' => [$open . 'final class Repo { public function __construct(private Db $db) {} public function f(Db $other, array $v): array { return [$this->db->query("a", $v, $v), $other->query("a", $v, $v), (new Db())->query("a", $v, $v)]; } }'];
+        yield 'inherited method and method of a trait named as those of PDO' => [$open . 'trait Rows { private function fetchAll(mixed ...$a): array { return $a; } } abstract class Base { protected function query(mixed ...$a): array { return $a; } } final class Repo extends Base { use Rows; public function f(array $v): array { return [$this->query(...$v), $this->fetchAll(...$v)]; } }'];
+        yield 'named arguments PDO does not have' => [$open . 'function f(object $repo, int $id, string $t): array { return $repo->query(companyId: $id, employeeType: (int) $t); }'];
         yield 'method named call' => ['final class C { public int $n = 0; public function f(object $kernel): void { $kernel->call("migrate", ["--force" => true]); $this->call($kernel); $g = function () { $this->n = 1; }; $g(); } private function call(object $o): void {} }'];
     }
 
@@ -288,6 +311,17 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'included code' => [$attack('$f = \tempnam("/tmp", "x"); \file_put_contents($f, "<?php reach(\$p);"); include $f; \unlink($f);')];
         yield 'arguments of an exception' => [$attack('try { fail($p); } catch (\LogicException $e) { reach($e->getTrace()[0]["args"]); }', 'function fail(Purse $p): never { throw new \LogicException(); }')];
         yield 'call stack' => [$attack('stack($p);', 'function stack(Purse $p): void { reach(\debug_backtrace()[0]["args"]); }')];
+        $stack = 'function stack(Purse $p): void { %s }';
+        yield 'call stack in a variable' => [$attack('stack($p);', sprintf($stack, '$t = \debug_backtrace(); foreach ($t as $f) { reach($f["args"]); }'))];
+        yield 'call of a stack passed on' => [$attack('stack($p);', sprintf($stack, '$t = \array_slice(\debug_backtrace(), 0, 1); $f = $t[0] ?? []; reach($f);'))];
+        yield 'call stack read by a computed key' => [$attack('stack($p);', sprintf($stack, '$k = "args"; reach(\debug_backtrace()[0][$k]);'))];
+        yield 'column of a call stack' => [$attack('stack($p);', sprintf($stack, 'reach(\array_column(\debug_backtrace(), "args"));'))];
+        yield 'call stack captured by a closure' => [$attack('stack($p);', sprintf($stack, '$t = \debug_backtrace(); (function () use ($t) { reach($t[0]["args"]); })();'))];
+        yield 'call stack read by name' => [$attack('stack($p);', sprintf($stack, '$t = \debug_backtrace(); reach(\compact("t"));'))];
+        yield 'call stack added to an array' => [$attack('stack($p);', sprintf($stack, '$t = [] + \debug_backtrace(); reach($t);'))];
+        yield 'call stack in a property' => [$attack('stack($p);', 'final class Box { public static $x; } ' . sprintf($stack, 'Box::$x = \debug_backtrace(); reach(Box::$x);'))];
+        yield 'call stack returned' => [$attack('reach(stack($p));', 'function stack(Purse $p): array { $t = \debug_backtrace(); return $t; }')];
+        yield 'closure of the call stack' => [$attack('stack($p);', sprintf($stack, '$f = \debug_backtrace(...); reach($f());'))];
         yield 'properties of a holder' => [$attack('reach((new Holder($p))->all());', $holder)];
         yield 'holder as an array' => [$attack('reach((new Holder($p))->cast());', $holder)];
         yield 'loop over a holder' => [$attack('(new Holder($p))->each();', $holder)];
@@ -375,6 +409,7 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'interface with declared implementations' => ['interface Till { public function put(Purse $p): void; } final class Shop implements Till { public function put(Purse $p): void {} } final class User { public function __construct(private Till $t) {} public function run(Purse $p): void { $this->t->put($p); } }'];
         yield 'other objects and numbers in arrays' => ['function f(Purse $p, \DateTimeInterface $d): array { return [$p->n(), $d, "n" => $p->n() > 1]; }'];
         yield 'class name in a comparison and in other text' => ['function f(object $o): string { return $o::class === Purse::class ? "The purse, Purse no. 1" : "purses"; }'];
+        yield 'call stack that is only counted and described' => ['function depth(Purse $p, \Throwable $e): array { $t = $e->getTrace(); $files = []; foreach ($t as $i => $call) { $files[] = ($call["file"] ?? "") . ":" . $call["line"]; } return [\count($e->getTrace()), $t === [], $files, $e->getTrace()[0]["function"] ?? null, \array_column(\array_slice($t, 1), "file"), \count(\debug_backtrace()), $p->n()]; }'];
         yield 'closure using the object' => ['function f(Purse $p): \Closure { return function (int $n) use ($p): bool { return $p->n() > $n; }; }'];
         yield 'static factory' => ['final class Purses { public static function one(): Purse { return new Purse(1); } } function f(): int { return Purses::one()->n(); }'];
         yield 'an array holding a class of a similar name' => ['namespace Lib; final class Purse {} function f(Purse $p): array { return [$p, Purse::class]; }'];
@@ -400,16 +435,5 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
     private function stateAfter(string $code): string
     {
         return $this->outputOf(self::PURSE . self::SUPPORT . "{$code}\n\$p = new Purse(5);\ntry { attack(\$p); } catch (\\Throwable) {}\necho \$p->n();");
-    }
-
-    private function outputOf(string $code): string
-    {
-        $script = tempnam(sys_get_temp_dir(), 'phpverify');
-        file_put_contents($script, "<?php error_reporting(0); {$code}");
-        try {
-            return (string) shell_exec(PHP_BINARY . ' ' . escapeshellarg($script));
-        } finally {
-            unlink($script);
-        }
     }
 }

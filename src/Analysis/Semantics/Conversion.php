@@ -125,7 +125,7 @@ final readonly class Conversion
             return new ExpressionData($target, SmtBuilder::select($isInteger, $integer->term, $string->term), SmtBuilder::and($value->safe, SmtBuilder::implies($isInteger, $integer->safe), SmtBuilder::implies(SmtBuilder::not($isInteger), $string->safe)));
         }
         if ($type instanceof NullableType) {
-            $isNull = $value->present ? SmtBuilder::false() : $type->nullness($value->term);
+            $isNull = $type->nullness($value->term);
             $inner = $this->converted($type->withoutNull($value)->withoutSafety(), $target, $conversion);
 
             return new ExpressionData(

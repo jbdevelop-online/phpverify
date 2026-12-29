@@ -94,7 +94,6 @@ final class RunnerTest extends TestCase
         yield 'any extension' => [['app/includes/functions.inc' => $min], 'includes/functions.inc'];
         yield 'conditional, in a braced namespace and other case' => [['app/lib/a.php' => "<?php\nNAMESPACE /* x */ app { if (!function_exists('App\\min')) { function &MIN() {} } }"], 'lib/a.php'];
         yield 'declared by a method' => [['app/lib/a.php' => "<?php\nnamespace App;\nclass A { function load() { function min() {} } }"], 'lib/a.php'];
-        yield 'file that does not parse' => [['app/lib/a.php' => $min . 'function {'], 'lib/a.php'];
         yield 'installed package' => [['app/vendor/acme/helpers/functions.php' => $min], 'vendor/acme/helpers/functions.php'];
         yield 'autoloaded file outside the project' => [['app/composer.json' => '{"autoload": {"files": ["../shared/functions.php"]}}', 'shared/functions.php' => $min], '../shared/functions.php'];
         yield 'autoloaded directory outside the project' => [['app/composer.json' => '{"autoload-dev": {"psr-4": {"App\\\\": ["src", "../shared"]}}}', 'shared/a/functions.php' => $min], '../shared/a/functions.php'];
@@ -105,7 +104,7 @@ final class RunnerTest extends TestCase
         yield 'long comment before the name of the function' => [['app/lib/a.php' => $filler("<?php\nnamespace App;", 1_042_576) . "function{$comment}min() {}"], 'lib/a.php'];
         yield 'long comment before the name of the namespace' => [['app/lib/a.php' => $filler('<?php', 1_042_576) . "namespace{$comment}App; function min() {}"], 'lib/a.php'];
         yield 'long white space before both names' => [['app/lib/a.php' => $filler('<?php namespace', 1_100_000) . $filler('App; function', 2_200_000) . 'min() {}'], 'lib/a.php'];
-        yield 'long comment in a file that does not parse' => [['app/lib/a.php' => "<?php namespace{$comment}App; function{$comment}&{$comment}min() {} function {"], 'lib/a.php'];
+        yield 'long comment beside a short tag' => [['app/lib/a.php' => "<?php namespace{$comment}App; function{$comment}&{$comment}min() {} ?><? "], 'lib/a.php'];
         yield 'executable file' => [['app/tool' => "#!/usr/bin/env php\n{$min}"], 'tool'];
     }
 
@@ -155,7 +154,9 @@ final class RunnerTest extends TestCase
         yield 'subclass using a trait that uses a trait' => [['lib/a.php' => '<?php class Step extends App\Counter { use Outer; }', 'lib/b.php' => "<?php trait Outer { use Inner; } trait Inner {$body}"], 'lib/a.php'];
         yield 'subclass using a trait that may be another name of one' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Counts; }', 'lib/b.php' => '<?php trait Sets { function set() { $this->n = 5; } }'], 'lib/a.php'];
         yield 'subclass using a trait that cannot be another name of any' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Counts; }'], null];
-        yield 'subclass using a trait that may be in an invalid file' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Counts; }', 'lib/b.php' => '<?php trait Sets { function set() { $this->n = $s{0}; } }'], 'lib/a.php'];
+        yield 'subclass using a trait that may be in a file that is not parsed' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Counts; }', 'lib/b.php' => "<?php\n{$filler}trait Sets { function set() {} }"], 'lib/a.php'];
+        yield 'subclass using a trait that no valid file declares' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Counts; }', 'lib/b.php' => '<?php trait Sets { function set() { $this->n = $s[0; } }'], null];
+        yield 'subclass in a file that only a newer version of PHP accepts' => [['lib/a.php' => "<?php class Step extends App\\Counter {$body} \$f = \$a |> f(...);"], 'lib/a.php'];
         yield 'subclass naming the property' => [['lib/a.php' => '<?php class Step extends App\Counter { function f() { $this->n = 1; } }'], 'lib/a.php'];
         yield 'subclass computing the name of a property' => [['lib/a.php' => '<?php class Step extends App\Counter { function f($p) { $this->$p = 1; } }'], 'lib/a.php'];
         yield 'subclass with an accessor method' => [['lib/a.php' => '<?php class Step extends App\Counter { function __get($p) { return 1; } }'], 'lib/a.php'];
@@ -163,10 +164,20 @@ final class RunnerTest extends TestCase
         yield 'subclass that does not touch the property' => [['lib/a.php' => '<?php class Step extends App\Counter { private $m; function other() { return $this->m; } }'], null];
         yield 'subclass using a trait that does not touch the property' => [['lib/a.php' => '<?php class Step extends App\Counter { use Lib\Logs; }', 'lib/b.php' => '<?php namespace Lib; trait Logs { private $log; function log() { $this->log = 1; } }'], null];
         yield 'file that does not parse' => [['lib/a.php' => '<?php class Step extends Counter { function {', 'lib/b.php' => '<?php class Counter {}'], null];
-        yield 'subclass in a file that does not parse' => [['lib/a.php' => '<?php class Step extends App\Counter { function {'], 'lib/a.php'];
+        yield 'subclass in a file that does not parse' => [['lib/a.php' => '<?php class Step extends App\Counter { function {'], null];
         yield 'short tags' => [['lib/a.php' => "<? class Step extends \\App\\Counter {$body}"], 'lib/a.php'];
-        yield 'short tags in a file that does not parse' => [['lib/a.php' => '<p><? class Step extends \App\Counter { function {'], 'lib/a.php'];
-        yield 'template starting with text' => [['lib/a.phtml' => "<p><?php class Step extends \\App\\Counter {$body}"], 'lib/a.phtml'];
+        yield 'short tags in a file that does not parse' => [['lib/a.php' => '<p><? class Step extends \App\Counter { function {'], null];
+        yield 'documentation' => [['docs/a.rst' => "Example::\n\n<?php\nclass Step extends \\App\\Counter {\n    ...some text\n}\n"], null];
+        yield 'short tags in a file that is valid only without them' => [['lib/a.php' => '<?xml version="1.0"?><?php class Step extends \App\Counter { protected int $n = 5; }'], 'lib/a.php'];
+        yield 'subclass that includes a file' => [['lib/a.php' => '<?php class Step extends App\Counter { function f() { include "lang.php"; } }'], 'lib/a.php'];
+        yield 'file after others in the data of an archive' => [['lib/pack' => "<?php echo 1; __HALT_COMPILER(); ?>\r\n\0\1\2manifest'<?php namespace Lib; class First {}\n<?php class Step extends App\\Counter {$body}\0\xff"], 'lib/pack'];
+        yield 'large archive' => [['lib/pack' => '<?php echo 1; __HALT_COMPILER();' . str_repeat("\0'<?php \"\1", 150_000) . "<?php class Step extends App\\Counter {$body}"], 'lib/pack'];
+        yield 'large file with every kind of string' => [['lib/a.php' => '<?php ' . str_repeat('$a = "{$b["{$c}"]}" . `ls {$d}` . \'?>\' . b"$e[0] ${f}" . <<<X' . "\n  {\$g} class A extends App\\Counter {}\n  X; f(function () { return 1; }); ?> it's <?php\n", 12_000)], null];
+        yield 'class after every kind of string in a large file' => [['lib/a.php' => '<?php ' . str_repeat('$a = "{$b["{$c}"]}" . `ls {$d}` . \'?>\' . b"$e[0] ${f}" . <<<X' . "\n  {\$g}\n  X; f(function () { return 1; }); ?> it's <?php\n", 12_000) . 'class Step extends App\Counter {}'], 'lib/a.php'];
+        yield 'large file with an error' => [['lib/a.php' => "<?php\n{$filler}class Step extends \\App\\Counter {}\n)"], null];
+        yield 'large file with a comment and a string longer than its parts' => [['lib/a.php' => '<?php /*' . str_repeat('x', 600_000) . "*/ \$a = '" . str_repeat(';', 600_000) . "'; class Step extends App\\Counter {}"], 'lib/a.php'];
+        yield 'large file whose short tags are code' => [['lib/a.php' => "<? \n{$filler}?>text<? class Step extends \\App\\Counter {}"], 'lib/a.php'];
+        yield 'large file of a braced namespace' => [['lib/a.php' => "<?php namespace Lib { use App\\Counter as Base;\n" . str_repeat("function f() { return 1; }\n", 45_000) . 'class Step extends Base {} }'], 'lib/a.php'];        yield 'template starting with text' => [['lib/a.phtml' => "<p><?php class Step extends \\App\\Counter {$body}"], 'lib/a.phtml'];
         yield 'large file' => [['lib/a.php' => "<?php\n{$filler}class Step extends \\App\\Counter {}"], 'lib/a.php'];
         yield 'large template' => [['lib/a.phtml' => "<p>\n{$filler}<?php class Step extends \\App\\Counter {}"], 'lib/a.phtml'];
         yield 'large template without code' => [['lib/a.txt' => "<p>\n{$filler}class Step extends Counter"], null];
@@ -306,18 +317,36 @@ final class RunnerTest extends TestCase
         self::assertSame(0, $exit, $output);
     }
 
-    public function testSelectedFileThatCannotBeParsedConcernsOnlyWhatItMayDeclare(): void
+    public function testSelectedFileThatPhpCannotLoadDeclaresNothing(): void
     {
-        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, 'src/half.php' => self::SMALLER, 'src/broken.php' => '<?php namespace Old; class Text { function first($s) { return $s{0}; } }']);
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, 'src/half.php' => self::SMALLER, 'src/broken.php' => '<?php namespace Old; class Text { function first($s) { return $s[0; } function min() {} } class Next extends \App\Counter { protected int $n = 5; }']);
 
         [$exit, $output] = $this->execute(['src']);
         self::assertSame(2, $exit);
         self::assertStringContainsString('Declarations: 2 (2 verified, 0 disproved, 0 unknown). Problems: 1.', $output);
+    }
 
-        $this->files(['src/broken.php' => '<?php namespace App; class Text extends Counter { function first($s) { return $s{0}; } function min() {} }']);
-        [, $output] = $this->execute(['src']);
-        self::assertStringContainsString('src/broken.php may declare App\min()', $output);
-        self::assertStringContainsString('src/broken.php, which is not analysed, may extend it', $output);
+    public function testDestructorCallsWhatAnUnseenSubclassDeclares(): void
+    {
+        $tally = '<?php namespace App; final class Tally { public int $n = 0; #[\PHPVerify\Modifies(\'$t\')] #[\PHPVerify\Ensures(\'$result === 1\')] public static function kept(Tally $t, mixed $o): int { $t->n = 1; $o = null; return $t->n; } }';
+        $closing = '<?php namespace App; class Closing { public function __destruct() { $this->close(); } protected function close(): void {} }';
+        $this->files(['composer.json' => '{}', 'src/Tally.php' => $tally, 'src/Closing.php' => $closing]);
+        self::assertSame(0, $this->execute(['src'])[0]);
+
+        $this->files(['lib/Late.php' => '<?php class Late extends App\Closing { public $t; protected function close(): void { $this->t->n = 0; } }']);
+        [$exit, $output] = $this->execute(['src']);
+        self::assertSame(2, $exit);
+        self::assertStringContainsString('App\Closing::__destruct()', $output);
+    }
+
+    public function testParentInAFileThatPhpCannotLoadMayBeAnotherNameOfAClass(): void
+    {
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, 'lib/a.php' => '<?php class Step extends Base { protected int $n = 5; }', 'docs/base.md' => '<?php class Base { ...text }']);
+
+        [$exit, $output] = $this->execute(['src/Counter.php']);
+
+        self::assertSame(2, $exit, $output);
+        self::assertStringContainsString('lib/a.php may extend it as base, which nothing in the project declares', $output);
     }
 
     #[DataProvider('mixedFiles')]
@@ -357,19 +386,33 @@ final class RunnerTest extends TestCase
         $finder = new ProjectEvidenceFinder();
         $selected = [new SourceFileData('half.php', self::SMALLER)];
         $fragments = ['', 'function /*', 'function //', 'function #', 'namespace /*', '/*', '*/', '//', '#', "\n", "'", '"', "<<<X\n", '`', '<?', '<?php ', '?>', '\\', '{', '&', "\0", '1 '];
-        $starts = ['short tag' => '<?php namespace App; ?><? ', 'not valid' => '<?php namespace App; } '];
+        $loads = static function (string $source): bool {
+            try {
+                return \PhpToken::tokenize($source, TOKEN_PARSE) !== [];
+            } catch (\ParseError) {
+                return false;
+            }
+        };
+        $loaded = 0;
 
-        foreach ($starts as $reading => $start) {
+        foreach (['<? ', ''] as $start) {
             foreach ($fragments as $first) {
                 foreach ($fragments as $second) {
                     foreach ([' ', '/**/'] as $gap) {
-                        $source = "{$start}{$first}{$second} function{$gap}Min() {}";
+                        $source = "<?php namespace App; ?>{$start}{$first}{$second}\n?><?php function{$gap}Min() {}";
                         $this->files(['a.php' => $source]);
-                        self::assertArrayHasKey('app\min', $finder->find(ProjectSource::read($selected, new SourceReader()), new ConfigurationData(['half.php']), $this->directory)->declared, "{$reading}: {$source}");
+                        $declared = $finder->find(ProjectSource::read($selected, new SourceReader()), new ConfigurationData(['half.php']), $this->directory)->declared;
+                        if ($loads($source) || $loads(str_replace(['<? ', "<?\n"], '<?php ', $source))) {
+                            self::assertArrayHasKey('app\min', $declared, $source);
+                            $loaded++;
+                        } elseif (preg_match('~<\?(?!php )~', $source) === 0) {
+                            self::assertSame([], $declared, $source);
+                        }
                     }
                 }
             }
         }
+        self::assertGreaterThan(300, $loaded);
         foreach ($fragments as $fragment) {
             $this->files(['a.php' => "<?php namespace App; {$fragment}" . str_repeat(' ', 1 << 20) . 'function min() {}']);
             self::assertArrayHasKey('app\min', $finder->find(ProjectSource::read($selected, new SourceReader()), new ConfigurationData(['half.php']), $this->directory)->declared, "too long: {$fragment}");
@@ -509,11 +552,11 @@ final class RunnerTest extends TestCase
         self::assertSame(['App\max'], $results['App\reads']['assumedUndeclared'], 'The method that sets the property establishes the invariant.');
     }
 
-    public function testFunctionsOfAnUnparsableFileAreNotAssumedUndeclared(): void
+    public function testFileThatPhpCannotLoadDeclaresNoFunction(): void
     {
-        $this->files(['phpverify.json' => '{"acceptAssumptions": true}', 'src/half.php' => self::SMALLER, 'src/functions.php' => "<?php\nnamespace App;\nfunction min(int \$a, int \$b): int { return -1; }\nfunction {\n"]);
+        $this->files(['composer.json' => '{}', 'src/half.php' => self::SMALLER, 'src/functions.php' => "<?php\nnamespace App;\nfunction min(int \$a, int \$b): int { return -1; }\nfunction {\n"]);
 
-        self::assertStringStartsWith('src/half.php:3 App\smaller [unknown] Unsupported call to min()', $this->execute(['src'])[1]);
+        self::assertStringStartsWith('src/half.php:3 App\smaller [verified]', $this->execute(['src'])[1]);
     }
 
     public function testFunctionsOfAMissingPathAreNotAssumedUndeclared(): void
@@ -647,7 +690,7 @@ final class RunnerTest extends TestCase
 
         self::assertSame('', $errors);
         self::assertSame(2, $exit);
-        self::assertSame(['version', 'status', 'exitCode', 'summary', 'results', 'problems', 'objectsCreatedAt', 'objectsChangedAt'], array_keys($report));
+        self::assertSame(['version', 'status', 'exitCode', 'summary', 'results', 'problems', 'objectsCreatedAt', 'objectsChangedAt', 'classesExtendedIn'], array_keys($report));
         self::assertSame([1, 'unknown', 2], [$report['version'], $report['status'], $report['exitCode']]);
         self::assertSame(['files' => 4, 'declarations' => 3, 'verified' => 1, 'disproved' => 1, 'unknown' => 1], $report['summary']);
         self::assertSame([

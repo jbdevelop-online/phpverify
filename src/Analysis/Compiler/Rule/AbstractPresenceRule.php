@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Analysis\Compiler\Rule;
 
 use PhpParser\Node\Expr;
+use PhpParser\Node\Identifier;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -17,7 +18,7 @@ use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\OffsetReadableInterface;
 
 /**
- * Shared basis of the constructs that test a variable or an element without requiring it to exist: isset(), empty() and ??.
+ * Shared basis of the constructs that test a variable, an element or a property without requiring it to exist: isset(), empty() and ??.
  *
  * A variable is read only where the state establishes it as definitely initialized or definitely uninitialized;
  * a potentially initialized variable gives unknown, since a missing binding is never proof of absence.
@@ -48,9 +49,33 @@ abstract class AbstractPresenceRule implements ExpressionRuleInterface
             return PresenceData::present($evaluated);
         }
 
-        return $node instanceof Expr\ArrayDimFetch && $node->dim !== null
-            ? $this->elementPresence($this->presence($node->var, $variables, $compiler), $compiler->compile($node->dim, $variables))
-            : ($node instanceof Expr\ClassConstFetch ? PresenceData::present($compiler->compile($node, $variables)) : $this->variablePresence($this->localName($node), $variables, $compiler));
+        return match (true) {
+            $node instanceof Expr\ArrayDimFetch && $node->dim !== null => $this->elementPresence($this->presence($node->var, $variables, $compiler), $compiler->compile($node->dim, $variables)),
+            $node instanceof Expr\PropertyFetch && $node->name instanceof Identifier => $this->propertyPresence($this->presence($node->var, $variables, $compiler), $node->name->toString(), $compiler),
+            $node instanceof Expr\ClassConstFetch, $node instanceof Expr\Variable && $node->name === 'this' => PresenceData::present($compiler->compile($node, $variables)),
+            default => $this->variablePresence($this->localName($node), $variables, $compiler),
+        };
+    }
+
+    /**
+     * Describes a property, which exists where its object does and it is initialized.
+     *
+     * @param PresenceData $receiver Presence of the object.
+     * @param string $name Property name.
+     * @param ExpressionCompiler $compiler Compiler providing the object state.
+     * @return PresenceData Property presence; absent when the object never exists.
+     * @throws UnsupportedException When the property cannot be read here.
+     */
+    private function propertyPresence(PresenceData $receiver, string $name, ExpressionCompiler $compiler): PresenceData
+    {
+        $object = $receiver->value;
+        if ($object === null) {
+            return PresenceData::absent($receiver->safe);
+        }
+        $isObject = SmtBuilder::and($receiver->exists, SmtBuilder::not($object->sort->nullness($object->term)));
+        $value = PropertyFetchRule::read($object->withoutNull(), $name, $compiler, $isObject);
+
+        return new PresenceData(SmtBuilder::and($isObject, $value->safe), $value->withoutSafety(), $receiver->safe);
     }
 
     /**
@@ -88,10 +113,10 @@ abstract class AbstractPresenceRule implements ExpressionRuleInterface
             return PresenceData::absent(SmtBuilder::and($container->safe, $offset->safe));
         }
 
-        if ($value->sort instanceof NullableType && !$value->present) {
+        if ($value->sort instanceof NullableType) {
             $isSet = SmtBuilder::not($value->sort->nullness($value->term));
 
-            return $this->elementPresence(new PresenceData(SmtBuilder::and($container->exists, $isSet), $value->present(), $container->safe), $offset);
+            return $this->elementPresence(new PresenceData(SmtBuilder::and($container->exists, $isSet), $value->sort->withoutNull($value), $container->safe), $offset);
         }
         $type = $value->sort;
         $element = $type instanceof OffsetReadableInterface

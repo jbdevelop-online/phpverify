@@ -64,6 +64,13 @@ class BuiltinFunctionRegistry
             ...ConversionFunction::defaults(),
             ...RoundingFunction::defaults(),
             ...FloatPredicateFunction::defaults(),
+            new RoundFunction(),
+            new NumberFormatFunction(),
+            new IsNumericFunction(),
+            ...LetterCaseFunction::defaults(),
+            ...ArrayColumnFunction::defaults(),
+            new PregMatchFunction(),
+            ...ClockFunction::defaults(),
         ];
     }
 }

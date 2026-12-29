@@ -11,11 +11,14 @@ use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\Project\Data\OpenNamesData;
 use PHPVerify\Project\Data\ParsedSourceData;
 use PHPVerify\Project\DeclarationText;
+use PHPVerify\Project\DeclaredClasses;
 use PHPVerify\Project\MemoryBudget;
 use PHPVerify\Project\MemoryLimitException;
 use PHPVerify\Project\ProjectSource;
 use PHPVerify\Project\SourceFile;
 use PHPVerify\Project\SourceReader;
+use PHPVerify\Project\SourceSyntax;
+use PHPVerify\Project\SourceText;
 use PHPVerify\Project\SubclassIndex;
 use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\ProblemData;
@@ -33,17 +36,15 @@ use UnexpectedValueException;
  */
 final readonly class ProjectEvidenceFinder
 {
-    /** Bytes of the longest file that is parsed, and of the parts in which longer ones without a namespace are read. */
-    private const int LONGEST = 1 << 20;
-
     /** First bytes of a file that can declare a namespace, which PHP allows only as the first statement. */
     private const string START = '~^(?:<\?(?!xml)|#!)~i';
 
     /**
      * @param SourceReader $reader Parses files.
      * @param MemoryBudget $memory Tells which files are too large to read.
+     * @param SourceSyntax $syntax Tells which files PHP cannot load.
      */
-    public function __construct(private SourceReader $reader = new SourceReader(), private MemoryBudget $memory = new MemoryBudget()) {}
+    public function __construct(private SourceReader $reader = new SourceReader(), private MemoryBudget $memory = new MemoryBudget(), private SourceSyntax $syntax = new SourceSyntax()) {}
 
     /**
      * Searches the project around a selection.
@@ -58,7 +59,7 @@ final readonly class ProjectEvidenceFinder
         $paths = new PathResolver($workingDirectory);
         $open = $source->openNames();
         if ($open->isEmpty()) {
-            return new ProjectEvidenceData();
+            return new ProjectEvidenceData(subclasses: []);
         }
 
         $directory = $this->projectDirectory($paths) ?? $configuration->directory;
@@ -68,16 +69,16 @@ final readonly class ProjectEvidenceFinder
         [$roots, $gaps] = $this->roots($directory, $paths);
         $selected = array_column(array_map(static fn (SourceFile $file): array => [(string) realpath($paths->absolute($file->file->path)), $file], $source->files), 1, 0);
         $declared = $visited = $analysed = [];
-        $subclasses = new SubclassIndex(fn (string $place): string => $this->contents($place, $paths), $this->reader, memory: $this->memory);
+        $classes = $open->classes === [] ? null : new DeclaredClasses(fn (string $place): ?SourceText => $this->contents($place, $paths), $this->reader);
         foreach ($roots as $root) {
             foreach ($this->files($root, $paths, $visited) as $candidate) {
                 $file = $candidate instanceof ProblemData ? null : $selected[(string) realpath($paths->absolute($candidate))] ?? null;
                 if ($file?->isSettled === true) {
                     $analysed[$candidate] = true;
-                    $subclasses->add($candidate, $file->file->source);
+                    $classes?->add($candidate, SourceText::of($file->file->source));
                     continue;
                 }
-                $found = $candidate instanceof ProblemData ? null : $this->search($candidate, $paths, $open, $subclasses);
+                $found = $candidate instanceof ProblemData ? null : $this->search($candidate, $paths, $open, $classes);
                 if ($found === null) {
                     $gaps[] = ($candidate instanceof ProblemData ? $candidate->path : $candidate) . ' cannot be read';
                 } else {
@@ -90,7 +91,7 @@ final readonly class ProjectEvidenceFinder
             $gaps[] = "{$file->file->path} is outside the project directory";
         }
 
-        return new ProjectEvidenceData($declared, $gaps[0] ?? null, $configuration->acceptsAssumptions, $gaps === [] ? $subclasses->subclasses($open, $analysed) : []);
+        return new ProjectEvidenceData($declared, $gaps[0] ?? null, $configuration->acceptsAssumptions, $gaps === [] && $classes !== null ? (new SubclassIndex($classes))->subclasses($open, $analysed) : []);
     }
 
     /**
@@ -196,18 +197,18 @@ final readonly class ProjectEvidenceFinder
      * @param string $file File, relative to the working directory or absolute.
      * @param PathResolver $paths Paths of the run.
      * @param OpenNamesData $open Names of the selected files.
-     * @param SubclassIndex $subclasses Receives the classes.
+     * @param DeclaredClasses|null $classes Receives the classes, or null when they do not matter.
      * @return list<string>|null Lower-case fully qualified function names; null when the file cannot be read.
      */
-    private function search(string $file, PathResolver $paths, OpenNamesData $open, SubclassIndex $subclasses): ?array
+    private function search(string $file, PathResolver $paths, OpenNamesData $open, ?DeclaredClasses $classes): ?array
     {
         $archive = $this->archive($paths->absolute($file));
         if ($archive === null) {
-            return $this->searchFile($file, $paths->absolute($file), $open, $subclasses);
+            return $this->searchFile($file, $paths->absolute($file), $open, $classes);
         }
-        $functions = $this->declarations($file, $archive->getStub(), $open, $subclasses);
+        $functions = $this->declarations($file, SourceText::of($archive->getStub()), $open, $classes);
         foreach (new RecursiveIteratorIterator($archive) as $entry) {
-            $found = $this->searchFile($entry->getPathname(), $entry->getPathname(), $open, $subclasses);
+            $found = $this->searchFile($entry->getPathname(), $entry->getPathname(), $open, $classes);
             if ($found === null) {
                 return null;
             }
@@ -222,13 +223,14 @@ final readonly class ProjectEvidenceFinder
      *
      * @param string $file File, or an archive, whose stub is meant.
      * @param PathResolver $paths Paths of the run.
-     * @return string Contents.
+     * @return SourceText|null Contents, or null when it cannot be read any more.
      */
-    private function contents(string $file, PathResolver $paths): string
+    private function contents(string $file, PathResolver $paths): ?SourceText
     {
         $path = str_starts_with($file, 'phar://') ? $file : $paths->absolute($file);
+        $archive = $this->archive($path);
 
-        return $this->archive($path)?->getStub() ?? (string) file_get_contents($path);
+        return $archive === null ? SourceText::at($path) : SourceText::of($archive->getStub());
     }
 
     /**
@@ -255,68 +257,51 @@ final readonly class ProjectEvidenceFinder
      * @param string $file Name of the file.
      * @param string $path Path to read it from.
      * @param OpenNamesData $open Names of the selected files.
-     * @param SubclassIndex $subclasses Receives the classes it extends.
+     * @param DeclaredClasses|null $classes Receives the classes, or null when they do not matter.
      * @return list<string>|null Functions; null when the file cannot be read.
      */
-    private function searchFile(string $file, string $path, OpenNamesData $open, SubclassIndex $subclasses): ?array
+    private function searchFile(string $file, string $path, OpenNamesData $open, ?DeclaredClasses $classes): ?array
     {
-        $start = is_readable($path) ? file_get_contents($path, length: 5) : false;
-        $fits = $this->memory->holds((int) filesize($path));
-        if ($start !== false && preg_match(self::START, $start) === 0 && ($open->classes === [] || !$fits)) {
-            if ($open->classes !== [] && $this->mayExtend($path)) {
-                $subclasses->addUnread($file);
-            }
-
+        if ($classes === null && is_readable($path) && preg_match(self::START, (string) file_get_contents($path, length: 5)) === 0) {
             return [];
         }
-        $source = $start === false || !$fits ? false : file_get_contents($path);
+        $text = SourceText::at($path);
 
-        return $source === false ? null : $this->declarations($file, $source, $open, $subclasses);
+        return $text === null ? null : $this->declarations($file, $text, $open, $classes);
     }
 
     /**
-     * Lists the functions a source may declare, and notes the classes it extends.
+     * Lists the functions a source may declare, and notes its classes.
      *
-     * Its text only tells whether it must be parsed. It decides on its own about a source that is too long, cannot be parsed or
-     * can be read in two ways, where every name counts.
+     * Its text only tells whether it must be parsed. It decides on its own about a source that is too long or can be read in two
+     * ways, or that only another version of PHP may load, where every name counts.
      *
      * @param string $file Name of the file.
-     * @param string $source Its contents.
+     * @param SourceText $text Its contents.
      * @param OpenNamesData $open Names of the selected files.
-     * @param SubclassIndex $subclasses Receives the classes.
-     * @return list<string> Functions.
+     * @param DeclaredClasses|null $classes Receives the classes, or null when they do not matter.
+     * @return list<string>|null Functions; null when they need more memory than there is.
      */
-    private function declarations(string $file, string $source, OpenNamesData $open, SubclassIndex $subclasses): array
+    private function declarations(string $file, SourceText $text, OpenNamesData $open, ?DeclaredClasses $classes): ?array
     {
-        if ($open->classes !== []) {
-            $subclasses->add($file, $source);
-        }
-        $text = new DeclarationText($source);
-        if (preg_match(self::START, $source) === 0 || $text->functionNamespaces($open) === []) {
+        $classes?->add($file, $text);
+        if ($open->namespaces === [] || preg_match(self::START, $text->part(0, 5)) === 0) {
             return [];
         }
-        $parsed = strlen($source) > self::LONGEST ? null : $this->parsed($source);
-
-        return $parsed === null || $parsed->isAmbiguous ? $text->functions($open) : array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($parsed->nodes)));
-    }
-
-    /**
-     * Tells whether a file too large to be read at once may have PHP code that extends a class or declares a trait for one that does.
-     *
-     * @param string $path Readable file.
-     * @return bool True when it contains an opening tag and a word that begins such code.
-     */
-    private function mayExtend(string $path): bool
-    {
-        $sought = ['~<\?~' => false, '~extends|trait\s~i' => false];
-        for ($offset = 0, $size = filesize($path); $offset < $size; $offset += self::LONGEST) {
-            $part = file_get_contents($path, offset: $offset, length: self::LONGEST + strlen('extends'));
-            foreach ($sought as $pattern => $isFound) {
-                $sought[$pattern] = $isFound || $part === false || preg_match($pattern, $part) !== 0;
-            }
+        if (!$this->memory->holds($text->size)) {
+            return null;
+        }
+        $source = $text->part(0, $text->size);
+        $declared = new DeclarationText($source);
+        if ($declared->functionNamespaces($open) === []) {
+            return [];
+        }
+        $parsed = $text->whole() === null ? null : $this->parsed($source);
+        if ($parsed !== null && !$parsed->isAmbiguous) {
+            return array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($parsed->nodes)));
         }
 
-        return !in_array(false, $sought, true);
+        return $this->syntax->mayLoad($source) ? $declared->functions($open) : [];
     }
 
     /**

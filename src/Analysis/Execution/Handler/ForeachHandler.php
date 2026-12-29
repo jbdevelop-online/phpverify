@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Execution\Handler;
 
+use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr;
+use PhpParser\Node\Scalar;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
@@ -18,6 +20,7 @@ use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayKeyType;
 use PHPVerify\Analysis\Type\ArrayType;
+use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\NeverType;
 
 /**
@@ -44,7 +47,7 @@ class ForeachHandler extends AbstractLoopHandler
     public function __construct(private readonly VariablePolicy $variables) {}
 
     /**
-     * Accepts by-value foreach loops whose key and value targets are distinct local variables.
+     * Accepts by-value foreach loops whose key and value targets are distinct local variables, or lists of them under literal keys.
      *
      * @param Stmt $statement PHP statement node.
      * @return bool True for supported foreach loops.
@@ -52,7 +55,7 @@ class ForeachHandler extends AbstractLoopHandler
     public function supports(Stmt $statement): bool
     {
         $names = $statement instanceof Stmt\Foreach_ && !$statement->byRef
-            ? array_map($this->localName(...), array_values(array_filter([$statement->keyVar, $statement->valueVar])))
+            ? array_merge(...array_map($this->localNames(...), array_values(array_filter([$statement->keyVar, $statement->valueVar]))))
             : [null];
 
         return !in_array(null, $names, true) && count(array_unique($names)) === count($names);
@@ -94,8 +97,7 @@ class ForeachHandler extends AbstractLoopHandler
         $entry = $before
             ->withVariable(self::ARRAY_VARIABLE, $array->withoutSafety())
             ->withVariable(self::POSITION_VARIABLE, new ExpressionData(SortEnum::Int, SmtBuilder::integer(0)));
-        $iteration = LoopIteration::begin($statement, $entry, $this->modified($statement, $context), $context, self::remaining(...));
-        $exits = $iteration === null ? [] : $this->iterate($statement, $iteration, $context);
+        $exits = LoopIteration::explore($statement, $entry, $this->modified($statement, $context), $context, fn (LoopIteration $iteration): array => $this->iterate($statement, $iteration, $context), self::remaining(...));
 
         return array_map(static fn (SymbolicStateData $exit): SymbolicStateData => self::restore($exit, $before), $exits);
     }
@@ -125,8 +127,8 @@ class ForeachHandler extends AbstractLoopHandler
         $bounded = $head->assuming(SmtBuilder::and(SmtBuilder::apply('<=', '0', $position), SmtBuilder::apply('<=', $position, $count)));
         $type = $copy->sort instanceof ArrayType ? $copy->sort : throw new \LogicException('Expected an array copy.');
 
-        $visiting = $bounded->assuming(SmtBuilder::apply('<', $position, $count))
-            ->withVariable(self::name($loop->valueVar), new ExpressionData($type->value, PhpArraySmt::valueAt($copy->term, $position)));
+        $visiting = $bounded->assuming(SmtBuilder::apply('<', $position, $count));
+        $visiting = $this->assign($loop->valueVar, new ExpressionData($type->value, PhpArraySmt::valueAt($copy->term, $position)), $visiting, $context);
         if ($loop->keyVar !== null) {
             $visiting = $visiting->withVariable(self::name($loop->keyVar), new ExpressionData(new ArrayKeyType(), PhpArraySmt::keyAt($copy->term, $position)));
         }
@@ -138,6 +140,51 @@ class ForeachHandler extends AbstractLoopHandler
         }
 
         return [$bounded->assuming(SmtBuilder::apply('=', $position, $count)), ...$body->broken];
+    }
+
+    /**
+     * Assigns a value to a target; the elements a list takes must exist, since PHP warns about others.
+     *
+     * @param Expr $target Target accepted by supports().
+     * @param ExpressionData $value Value.
+     * @param SymbolicStateData $state State before the assignment.
+     * @param ExecutionContextInterface $context Context receiving the obligations.
+     * @return SymbolicStateData State after it.
+     * @throws UnsupportedException When a list takes elements of a value that is no array.
+     */
+    private function assign(Expr $target, ExpressionData $value, SymbolicStateData $state, ExecutionContextInterface $context): SymbolicStateData
+    {
+        if (!$target instanceof Expr\List_) {
+            return $state->withVariable(self::name($target), $value);
+        }
+        $type = $value->sort instanceof ArrayType ? $value->sort : throw new UnsupportedException("Unsupported foreach over elements of type {$value->sort->name()}: a list takes values from arrays.");
+        foreach ($target->items as $index => $item) {
+            if ($item === null) {
+                continue;
+            }
+            $key = self::key($item, $index);
+            $offset = is_int($key) ? new ExpressionData(SortEnum::Int, SmtBuilder::integer($key)) : new ExpressionData(new ByteStringType(), SmtBuilder::string($key ?? ''));
+            $element = $type->offsetValue($value, $offset)->withSafety($type->offsetExists($value, $offset));
+            $state = $this->assign($item->value, $element->withoutSafety(), $state->withPath($context->obligations()->assumeSafe($state->path, $element)), $context);
+        }
+
+        return $state;
+    }
+
+    /**
+     * Returns the key under which a list takes an element.
+     *
+     * @param ArrayItem $item Item of the list.
+     * @param int $index Its position.
+     * @return int|string|null Key, or null when it is no literal.
+     */
+    private static function key(ArrayItem $item, int $index): int|string|null
+    {
+        return match (true) {
+            $item->key === null => $index,
+            $item->key instanceof Scalar\Int_, $item->key instanceof Scalar\String_ => $item->key->value,
+            default => null,
+        };
     }
 
     /** @inheritDoc */
@@ -196,7 +243,43 @@ class ForeachHandler extends AbstractLoopHandler
      */
     private static function targets(Stmt\Foreach_ $loop): array
     {
-        return array_map(self::name(...), array_values(array_filter([$loop->keyVar, $loop->valueVar])));
+        return array_merge(...array_map(self::names(...), array_values(array_filter([$loop->keyVar, $loop->valueVar]))));
+    }
+
+    /**
+     * Lists the names of the variables a target accepted by supports() assigns.
+     *
+     * @param Expr $target Key or value target.
+     * @return list<string> Variable names without the dollar sign.
+     */
+    private static function names(Expr $target): array
+    {
+        return $target instanceof Expr\List_
+            ? array_merge(...array_map(static fn (ArrayItem $item): array => self::names($item->value), array_values(array_filter($target->items))))
+            : [self::name($target)];
+    }
+
+    /**
+     * Lists the names of the local variables a target assigns.
+     *
+     * @param Expr $target Key or value target.
+     * @return non-empty-list<string|null> Variable names, with null for what is not supported.
+     */
+    private function localNames(Expr $target): array
+    {
+        if (!$target instanceof Expr\List_) {
+            return [$this->localName($target)];
+        }
+        $names = [];
+        foreach ($target->items as $index => $item) {
+            $names = [...$names, ...match (true) {
+                $item === null => [],
+                $item->byRef, self::key($item, $index) === null => [null],
+                default => $this->localNames($item->value),
+            }];
+        }
+
+        return $names === [] ? [null] : $names;
     }
 
     /**

@@ -44,7 +44,7 @@ final readonly class SourceSummarizer
             }
         }
 
-        return new SourceSummaryData((new NodeFinder())->findFirst($nodes, self::isContract(...)) !== null, FunctionNameResolver::declaredIn($nodes), $classes, $constants, $parents, $this->writes->facts($nodes));
+        return new SourceSummaryData((new NodeFinder())->findFirst($nodes, self::isContract(...)) !== null, (new NodeFinder())->findFirst($nodes, self::isDestructor(...)) !== null, FunctionNameResolver::declaredIn($nodes), $classes, $constants, $parents, $this->writes->facts($nodes));
     }
 
     /**
@@ -97,6 +97,17 @@ final readonly class SourceSummarizer
     private static function isContract(Node $node): bool
     {
         return $node instanceof Node\Attribute && str_starts_with($node->name->toLowerString(), 'phpverify\\');
+    }
+
+    /**
+     * Tells whether a node is a destructor that does something.
+     *
+     * @param Node $node Any node.
+     * @return bool True for one with statements.
+     */
+    private static function isDestructor(Node $node): bool
+    {
+        return $node instanceof Stmt\ClassMethod && $node->name->toLowerString() === '__destruct' && ($node->stmts ?? []) !== [];
     }
 
     /**

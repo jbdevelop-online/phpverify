@@ -17,8 +17,9 @@ final readonly class CodeUnitData
      * @param bool $isFunction Whether variables of the unit are local.
      * @param array<string, true> $names Lower-case class and function names the unit uses, as keys.
      * @param array<string, true> $members Lower-case names of the properties, methods and functions it accesses, as keys; an empty one when some are computed.
+     * @param string $function Lower-case name of the function, fully qualified, or method that the unit is, or an empty string.
      */
-    public function __construct(private \Closure $nodes, public string $class, public bool $isFunction, public array $names, public array $members) {}
+    public function __construct(private \Closure $nodes, public string $class, public bool $isFunction, public array $names, public array $members, public string $function = '') {}
 
     /**
      * Returns the code, which may be read again each time.

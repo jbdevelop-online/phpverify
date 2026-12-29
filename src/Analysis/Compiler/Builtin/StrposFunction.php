@@ -41,6 +41,6 @@ final readonly class StrposFunction implements BuiltinFunctionInterface
             ValueSmt::wrap(TypeKindEnum::Int, $position),
         ));
 
-        return new ExpressionData(UnionType::of([SortEnum::Int, SortEnum::Bool], true), $term, SmtBuilder::and($haystack->safe, $needle->safe));
+        return new ExpressionData(UnionType::of([SortEnum::Int, SortEnum::Bool], false), $term, SmtBuilder::and($haystack->safe, $needle->safe));
     }
 }
