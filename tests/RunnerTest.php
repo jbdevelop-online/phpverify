@@ -6,7 +6,10 @@ namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Project\Data\SourceFileData;
+use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\RunRequestData;
+use PHPVerify\Runner\FunctionDeclarationFinder;
 use PHPVerify\Runner\Output\StreamReportOutput;
 use PHPVerify\Runner\VerificationRunner;
 use PHPVerify\Solver\Solver;
@@ -129,8 +132,44 @@ final class RunnerTest extends TestCase
         yield 'declared after a short tag that is text' => ["<?php namespace App; ?>\n<? /*\n<?php function min() { return -1; } /* */", true];
         yield 'declared in short tags around a long one' => ["<?php namespace App; ?>\n<? // <?php /*\nfunction min() { return -1; } // */", true];
         yield 'declared after a comment that a closing tag ends' => ["<?php namespace App; // <?>\n/* <?php function min() { return -1; } /* */", true];
-        yield 'called in short tags' => ['<? namespace App; function first($a) { return min($a, 1); } ?>text<?= min(1, 2) ?>', false];
+        yield 'declared after the keyword and an open comment in text' => ["<?php namespace App; ?>\n<? function /*\n<?php function min() { return -1; } /* */", true];
+        yield 'only named in short tags' => ['<? namespace App; function first($a) { return min($a, 1); }', true];
+        yield 'not named in short tags' => ['<? namespace App; function minimum($a) { return $a; } ?>text<?= max(1, 2) ?>', false];
         yield 'short tag in a string' => ["<?php namespace App; function first(\$a) { return '<? function min() {} ?>' . min(\$a, 1); }", false];
+    }
+
+    public function testNoNameIsMissedInAFileWithoutOneCertainReading(): void
+    {
+        $this->files(['composer.json' => '{}']);
+        $finder = new FunctionDeclarationFinder();
+        $selected = [new SourceFileData('half.php', self::SMALLER)];
+        $fragments = ['', 'function /*', 'function //', 'function #', 'namespace /*', '/*', '*/', '//', '#', "\n", "'", '"', "<<<X\n", '`', '<?', '<?php ', '?>', '\\', '{', '&', "\0", '1 '];
+        $starts = ['short tag' => '<?php namespace App; ?><? ', 'not valid' => '<?php namespace App; } '];
+
+        foreach ($starts as $reading => $start) {
+            foreach ($fragments as $first) {
+                foreach ($fragments as $second) {
+                    foreach ([' ', '/**/'] as $gap) {
+                        $source = "{$start}{$first}{$second} function{$gap}Min() {}";
+                        $this->files(['a.php' => $source]);
+                        self::assertArrayHasKey('app\min', $finder->find($selected, new ConfigurationData(['half.php']), $this->directory)->declared, "{$reading}: {$source}");
+                    }
+                }
+            }
+        }
+        foreach ($fragments as $fragment) {
+            $this->files(['a.php' => "<?php namespace App; {$fragment}" . str_repeat(' ', 1 << 20) . 'function min() {}']);
+            self::assertArrayHasKey('app\min', $finder->find($selected, new ConfigurationData(['half.php']), $this->directory)->declared, "too long: {$fragment}");
+        }
+    }
+
+    public function testNamespaceOfASelectedFileIsReadAsPhpDoes(): void
+    {
+        $this->files(['composer.json' => '{}', 'src/half.php' => str_replace("<?php\n", "<?php\n// The namespace /* of the application.\n", self::SMALLER), 'lib/a.php' => "<?php\nnamespace App;\nfunction min() { return -1; }\n"]);
+
+        [$exit, $output] = $this->execute(['src']);
+        self::assertSame(2, $exit, $output);
+        self::assertStringContainsString('lib/a.php may declare App\min()', $output);
     }
 
     public function testSearchedProjectThatDoesNotDeclareTheFunctionEstablishesTheGlobalOne(): void
@@ -143,7 +182,7 @@ final class RunnerTest extends TestCase
             'README.md' => "namespace App;\nfunction min() {}\n",
             'lib/page.html' => "<p>Example</p>\n<?php namespace App; function min() {}\n",
             'lib/feed.xml' => "<?xml version=\"1.0\"?>\n<code>namespace App; function min() {}</code>\n",
-            'lib/legacy.php' => "<?php\nnamespace App;\nfunction first(\$a) { return min(\$a{0}, 1); }\n",
+            'lib/legacy.php' => "<?php\nnamespace App;\nfunction first(\$a) { return \$a{0}; }\n",
             'lib/large.php' => "<?php\nnamespace App;\nfunction other() {}\n" . str_repeat("// filler\n", 200_000),
         ]);
         mkdir("{$this->directory}/sub");
