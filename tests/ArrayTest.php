@@ -299,6 +299,26 @@ final class ArrayTest extends TestCase
         return '[' . implode(', ', $items) . ']';
     }
 
+    #[DataProvider('referencesToArrays')]
+    public function testVerifiedCodeCannotShareArrayElementsByReference(string $body): void
+    {
+        self::assertSame(VerificationStatus::Unknown, $this->verify(self::doc('@param list<int> $a', 'array $a', 'int', "{$body} return 1;", '$result === 1'))->status);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function referencesToArrays(): iterable
+    {
+        yield 'element of a literal' => ['$x = 1; $b = [&$x];'];
+        yield 'element bound to a variable' => ['$b = &$a[0];'];
+        yield 'variable bound to an element' => ['$x = 1; $a[0] = &$x;'];
+        yield 'iteration by reference' => ['foreach ($a as &$x) {}'];
+        yield 'destructuring by reference' => ['[&$x] = $a;'];
+        yield 'captured variable' => ['$f = function () use (&$a) {};'];
+        yield 'argument passed by reference' => ['\sort($a);'];
+        yield 'global variable' => ['global $a;'];
+        yield 'static variable' => ['static $b = [];'];
+    }
+
     private static function fn(string $parameters, string $return, string $body, string $ensures = '$result === true'): string
     {
         return "<?php\n#[\\PHPVerify\\Ensures('{$ensures}')]\nfunction subject({$parameters}): {$return} {\n{$body}\n}\n";

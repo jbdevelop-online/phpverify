@@ -15,6 +15,9 @@ readonly class Z3Solver implements Solver
     /** Exit code of a child process that could not execute the command. */
     private const int NOT_STARTED = 127;
 
+    /** Answers of a working Z3 that did not decide a query in time. */
+    private const array UNDECIDED = ['unknown', 'timeout'];
+
     /**
      * @param string $binary Z3 executable name or path.
      * @param int $timeoutSeconds Per-query timeout within the bounds of minimumTimeout() and maximumTimeout().
@@ -84,7 +87,7 @@ readonly class Z3Solver implements Solver
         try {
             return $this->decide($this->script($variables, $formula), $variables);
         } catch (RuntimeException $exception) {
-            return new SolverResult(SolverStatus::Unknown, diagnostic: $exception->getMessage());
+            return new SolverResult(SolverStatus::Unknown, diagnostic: $exception->getMessage(), failed: true);
         }
     }
 
@@ -124,7 +127,7 @@ readonly class Z3Solver implements Solver
         $status = SolverStatus::tryFrom($output) ?? SolverStatus::Unknown;
 
         return match (true) {
-            $status === SolverStatus::Unknown => new SolverResult(SolverStatus::Unknown, diagnostic: $output),
+            $status === SolverStatus::Unknown => new SolverResult(SolverStatus::Unknown, diagnostic: $output, failed: !in_array($output, self::UNDECIDED, true)),
             $status !== SolverStatus::Satisfiable || $variables === [] => new SolverResult($status),
             default => $this->counterexample($script, $variables),
         };
@@ -140,11 +143,29 @@ readonly class Z3Solver implements Solver
      */
     private function counterexample(string $script, array $variables): SolverResult
     {
-        $model = $this->run($script . '(get-value (' . implode(' ', array_keys($variables)) . "))\n");
+        try {
+            $model = $this->run($script . '(get-value (' . implode(' ', array_keys($variables)) . "))\n");
+        } catch (RuntimeException $exception) {
+            $model = $exception->getMessage();
+            if (!$this->isCutOff($model)) {
+                throw $exception;
+            }
+        }
 
         return str_starts_with($model, "sat\n") && str_ends_with($model, '))')
             ? new SolverResult(SolverStatus::Satisfiable, trim(substr($model, 4)))
-            : new SolverResult(SolverStatus::Satisfiable, diagnostic: 'Counterexample model unavailable.');
+            : new SolverResult(SolverStatus::Satisfiable, diagnostic: 'Counterexample model unavailable.', failed: !$this->isCutOff($model));
+    }
+
+    /**
+     * Tells whether a missing model is explained by the timeout, which a working Z3 may reach on the second attempt only.
+     *
+     * @param string $output What Z3 reported instead of the model.
+     * @return bool False when Z3 failed.
+     */
+    private function isCutOff(string $output): bool
+    {
+        return preg_match('/\b(?:unknown|timeout|canceled)\b/', $output) === 1;
     }
 
     /**

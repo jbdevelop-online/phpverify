@@ -8,14 +8,15 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\Data\InvocationData;
 
 /**
  * Finds code that may put an object into an ArrayObject or ArrayIterator, whose elements then are the properties of the
  * object: any code can read, write and unset them, private ones included.
  *
  * The scan is syntactic and conservative: only arguments that are certainly arrays are known not to be objects, and a
- * class or method whose name is computed may be a wrapper or refill one with anything but literals. Computed names
- * passed on, as in a callback, are not followed.
+ * class or method whose name is computed may be a wrapper or refill one with anything but literals, whether the code
+ * calls it or gives it to a function of PHP that does. An alias of a class the source does not name may be a wrapper.
  */
 class ArrayWrapperScanner
 {
@@ -25,6 +26,11 @@ class ArrayWrapperScanner
     private const array REPLACING_METHODS = ['exchangearray', '__construct', '__unserialize', '__invoke'];
 
     /**
+     * @param InvocationReader $invocations Reader of the callables a node makes PHP call.
+     */
+    public function __construct(private readonly InvocationReader $invocations = new InvocationReader()) {}
+
+    /**
      * Tells whether code may give any code access to all properties of an object.
      *
      * @param list<Node> $nodes Name-resolved statements or expressions to inspect, including their descendants.
@@ -32,20 +38,20 @@ class ArrayWrapperScanner
      */
     public function wrapsObjects(array $nodes): bool
     {
-        return $this->firstWrap($nodes) !== null;
+        return $this->findWraps($nodes) !== [];
     }
 
     /**
-     * Finds the first node for which wrapsObjects() holds.
+     * Finds every node for which wrapsObjects() holds.
      *
      * @param list<Node> $nodes Name-resolved statements or expressions to inspect, including their descendants.
-     * @return Node|null Node that may wrap an object, or null.
+     * @return list<Node> Nodes that may wrap an object, in source order.
      */
-    public function firstWrap(array $nodes): ?Node
+    public function findWraps(array $nodes): array
     {
         $arrays = $this->arrayProperties($nodes);
 
-        return (new NodeFinder())->findFirst($nodes, fn (Node $node): bool => $this->wraps($node, $arrays));
+        return array_values((new NodeFinder())->find($nodes, fn (Node $node): bool => $this->wraps($node, $arrays)));
     }
 
     /**
@@ -57,17 +63,17 @@ class ArrayWrapperScanner
      */
     private function wraps(Node $node, array $arrays): bool
     {
-        return match (true) {
+        return $this->callsComputedMethod($node) || match (true) {
             $node instanceof Expr\New_ && $node->class instanceof Expr => $this->mayPassObjects($node->getArgs()),
             $node instanceof Expr\New_ => $this->isWrapper($node->class) && ($this->wrapsElements($node->class) || $this->mayPassObject($node, $arrays)),
             ($node instanceof Expr\MethodCall || $node instanceof Expr\NullsafeMethodCall) && !$node->name instanceof Node\Identifier => !$this->isThis($node->var)
                 && ($node->isFirstClassCallable() || $this->mayPassObjects($node->getArgs())),
             $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall => in_array($node->name->toLowerString(), self::REPLACING_METHODS, true)
                 && ($node->isFirstClassCallable() || $node->name->toLowerString() === '__unserialize' || $this->mayPassObject($node, $arrays)),
-            $node instanceof Expr\FuncCall => $this->callsComputedMethod($node),
+            $node instanceof Expr\FuncCall => InvocationReader::functionName($node) === 'class_alias' && ($node->isFirstClassCallable() || $this->hidesClass($node->getArgs())),
             $node instanceof Stmt\Class_ => $this->isWrapper($node->extends),
             $node instanceof Expr\ClassConstFetch => $this->isWrapper($node->class) && !($node->name instanceof Node\Identifier && $node->name->toLowerString() !== 'class'),
-            $node instanceof Node\Scalar\String_ => in_array(strtolower(ltrim($node->value, '\\')), [...self::WRAPPERS, ...self::REPLACING_METHODS], true),
+            $node instanceof Node\Scalar\String_ => in_array(strtolower(ltrim($node->value, '\\')), [...self::WRAPPERS, ...self::REPLACING_METHODS, 'class_alias'], true),
             default => false,
         };
     }
@@ -110,39 +116,67 @@ class ArrayWrapperScanner
     }
 
     /**
-     * Tells whether a function call calls a method whose name is computed, by an array callable, with a possible object.
+     * Tells whether a node makes PHP call a method whose name is computed with a possible object, or makes a closure of one.
      *
-     * @param Expr\FuncCall $call Function call.
-     * @return bool True for such a callable called itself or by call_user_func() and its relatives.
+     * @param Node $node Any node.
+     * @return bool False for methods of `$this`.
      */
-    private function callsComputedMethod(Expr\FuncCall $call): bool
+    private function callsComputedMethod(Node $node): bool
     {
-        if ($call->isFirstClassCallable()) {
-            return $this->isComputedMethod($call->name);
+        if ($node instanceof Expr\CallLike && ($node->isFirstClassCallable() || $node instanceof Expr\StaticCall)) {
+            return $this->isComputedMethod($node);
         }
 
-        $arguments = $call->getArgs();
-        if (!$call->name instanceof Node\Name) {
-            return $this->isComputedMethod($call->name) && $this->mayPassObjects($arguments);
-        }
-
-        $forwards = in_array(strtolower($call->name->getLast()), ['call_user_func', 'call_user_func_array', 'forward_static_call', 'forward_static_call_array'], true);
-
-        return $forwards && array_filter($arguments, fn (Node\Arg $argument): bool => $this->isComputedMethod($argument->value)) !== [];
+        return array_filter($this->invocations->read($node), fn (InvocationData $invocation): bool => $invocation->callable !== null && $this->isComputedMethod($invocation->callable) && $invocation->mayPassObject()) !== [];
     }
 
     /**
-     * Tells whether an expression is an array callable whose method name is computed.
+     * Tells whether class_alias() may give another name to a class that this scan or that of callables looks for by its own.
      *
-     * @param Node $callable Called expression.
-     * @return bool False for a literal method name, for methods of `$this` and for other expressions than arrays.
+     * @param array<Node\Arg> $arguments Arguments of class_alias().
+     * @return bool False where the first one names any other class.
      */
-    private function isComputedMethod(Node $callable): bool
+    private function hidesClass(array $arguments): bool
     {
-        $items = $callable instanceof Expr\Array_ ? array_filter($callable->items) : [];
-        $unpacks = array_filter($items, static fn (Node\ArrayItem $item): bool => $item->unpack) !== [];
+        $class = $arguments[0] ?? null;
+        $name = match (true) {
+            $class === null, $class->unpack, $class->name !== null => null,
+            $class->value instanceof Node\Scalar\String_ => strtolower(ltrim($class->value->value, '\\')),
+            $class->value instanceof Expr\ClassConstFetch && $class->value->class instanceof Node\Name && $class->value->name instanceof Node\Identifier && $class->value->name->toLowerString() === 'class' => $class->value->class->toLowerString(),
+            default => null,
+        };
 
-        return $unpacks || (count($items) === 2 && !$this->isThis($items[0]->value) && !$items[1]->value instanceof Node\Scalar\String_);
+        return $name === null || $name === 'closure' || in_array($name, self::WRAPPERS, true) || CallbackTable::ofClass($name) !== null;
+    }
+
+    /**
+     * Tells whether an expression used as a callable is a method whose name is computed.
+     *
+     * @param Expr $callable Called expression.
+     * @return bool False for a literal method name, for methods of `$this` and for other expressions.
+     */
+    private function isComputedMethod(Expr $callable): bool
+    {
+        $called = $callable instanceof Expr\FuncCall && $callable->isFirstClassCallable() ? $callable->name : $callable;
+
+        return CallableEnum::of($callable) === CallableEnum::ComputedMethod && !match (true) {
+            $called instanceof Expr\Array_ => $this->isOwnMethod($called),
+            $called instanceof Expr\MethodCall => $this->isThis($called->var),
+            default => false,
+        };
+    }
+
+    /**
+     * Tells whether an array callable is certainly a method of `$this`.
+     *
+     * @param Expr\Array_ $callable Array callable.
+     * @return bool True for `[$this, $method]`.
+     */
+    private function isOwnMethod(Expr\Array_ $callable): bool
+    {
+        [$object, $method] = [$callable->items[0] ?? null, $callable->items[1] ?? null];
+
+        return count($callable->items) === 2 && $object !== null && $method !== null && !$object->unpack && !$method->unpack && $object->key === null && $method->key === null && $this->isThis($object->value);
     }
 
     /**

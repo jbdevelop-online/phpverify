@@ -8,6 +8,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\Data\InvocationData;
 
 /**
  * Finds code that may write, unset or take or hand out a reference to an object property, so that a class's writers can
@@ -18,6 +19,11 @@ use PhpParser\NodeFinder;
  */
 class PropertyWriteScanner
 {
+    /**
+     * @param InvocationReader $invocations Reader of the callables a node makes PHP call.
+     */
+    public function __construct(private readonly InvocationReader $invocations = new InvocationReader()) {}
+
     /**
      * Tells whether a function body may change object properties.
      *
@@ -53,6 +59,22 @@ class PropertyWriteScanner
     }
 
     /**
+     * Tells whether a method may run the constructor of an existing object again.
+     *
+     * @param Stmt\ClassMethod $method Method declaration.
+     * @return bool True for a call or callable naming the constructor and for calls whose target is computed, by the method or by PHP.
+     */
+    public function reconstructs(Stmt\ClassMethod $method): bool
+    {
+        return (new NodeFinder())->findFirst($method->stmts ?? [], fn (Node $node): bool => match (true) {
+            $node instanceof Node\Expr\MethodCall, $node instanceof Node\Expr\NullsafeMethodCall => !$node->name instanceof Node\Identifier || $node->name->toLowerString() === '__construct',
+            $node instanceof Node\Expr\FuncCall && !$node->name instanceof Node\Name => true,
+            $node instanceof Node\Scalar\String_ => strtolower($node->value) === '__construct',
+            default => array_filter($this->invocations->read($node), static fn (InvocationData $invocation): bool => in_array($invocation->kind(), [CallableEnum::Computed, CallableEnum::ComputedMethod], true)) !== [],
+        }) !== null;
+    }
+
+    /**
      * Tells whether code may pass the properties of an object to a callback by reference or convert them in place, which
      * reaches private properties from any code, inside or outside the object's class.
      *
@@ -61,18 +83,18 @@ class PropertyWriteScanner
      */
     public function walksObjects(array $nodes): bool
     {
-        return $this->firstWalk($nodes) !== null;
+        return (new NodeFinder())->findFirst($nodes, $this->walks(...)) !== null;
     }
 
     /**
-     * Finds the first node for which walksObjects() holds.
+     * Finds every node for which walksObjects() holds.
      *
      * @param list<Node> $nodes Statements or expressions to inspect, including their descendants.
-     * @return Node|null Node that may change any object, or null.
+     * @return list<Node> Nodes that may change any object, in source order.
      */
-    public function firstWalk(array $nodes): ?Node
+    public function findWalks(array $nodes): array
     {
-        return (new NodeFinder())->findFirst($nodes, $this->walks(...));
+        return array_values((new NodeFinder())->find($nodes, $this->walks(...)));
     }
 
     /**
@@ -98,7 +120,7 @@ class PropertyWriteScanner
      * Override to recognise further writing constructs.
      *
      * @param Node $node Node of the body.
-     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may walk or convert an object, closures, eval, include and require.
+     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may walk or convert an object, clones given other values, closures, eval, include and require.
      */
     protected function isWrite(Node $node): bool
     {
@@ -107,13 +129,26 @@ class PropertyWriteScanner
             $node instanceof Expr\PreInc, $node instanceof Expr\PostInc, $node instanceof Expr\PreDec, $node instanceof Expr\PostDec => $this->targetsProperty($node->var),
             $node instanceof Stmt\Unset_ => array_filter($node->vars, $this->targetsProperty(...)) !== [],
             $node instanceof Stmt\Foreach_ => $this->targetsProperty($node->valueVar) || ($node->keyVar !== null && $this->targetsProperty($node->keyVar)) || $node->byRef || $this->bindsReference($node->valueVar),
-            $this->walks($node) => true,
+            $this->walks($node), $this->clonesWithProperties($node) => true,
             $node instanceof Expr\CallLike => !$node->isFirstClassCallable() && array_filter($node->getArgs(), fn (Node\Arg $argument): bool => $this->targetsProperty($argument->value)) !== [],
             $node instanceof Node\ArrayItem => $node->byRef && $this->targetsProperty($node->value),
             $node instanceof Expr\Closure, $node instanceof Expr\ArrowFunction, $node instanceof Expr\Eval_, $node instanceof Expr\Include_ => true,
             $node instanceof Node\FunctionLike => $node->returnsByRef() && $this->exposesProperty($node),
             default => false,
         };
+    }
+
+    /**
+     * Tells whether a node may give a copy of an object other values, as `clone($this, ['balance' => 0])` does since PHP 8.5.
+     *
+     * @param Node $node Any node.
+     * @return bool True for clone() with more than the object, for a closure of it and for a string naming it.
+     */
+    private function clonesWithProperties(Node $node): bool
+    {
+        return $node instanceof Node\Scalar\String_ ? strtolower(ltrim($node->value, '\\')) === 'clone'
+            : $node instanceof Expr\FuncCall && InvocationReader::functionName($node) === 'clone'
+                && ($node->isFirstClassCallable() || count($node->getArgs()) !== 1 || $node->getArgs()[0]->unpack);
     }
 
     /**
@@ -142,30 +177,18 @@ class PropertyWriteScanner
 
     /**
      * Tells whether a node may change the properties of an object from any code: it calls array_walk(),
-     * array_walk_recursive() or mb_convert_variables() or names it in a string, or calls a function whose name is computed with such arguments.
+     * array_walk_recursive() or mb_convert_variables(), names it in a string, or makes PHP call a computed callable with
+     * arguments that suffice, which are a first value that may be or hold an object, or two encodings and such a value.
      *
      * @param Node $node Any node.
      * @return bool True when the walked value may be an object.
      */
     private function walks(Node $node): bool
     {
-        if ($node instanceof Node\Scalar\String_) {
-            return $this->namesWalk($node->value);
-        }
-
-        $function = $node instanceof Expr\FuncCall && $node->name instanceof Node\Name ? $node->name->getLast() : '';
-        if (!$node instanceof Expr\FuncCall || $node->isFirstClassCallable() || $this->namesWalk($function)) {
-            return $this->namesWalk($function);
-        }
-
-        $arguments = array_values($node->getArgs());
-        $uncertain = array_filter($arguments, static fn (Node\Arg $argument): bool => $argument->unpack || $argument->name !== null) !== [];
-
-        return match (strtolower($function)) {
-            '' => $this->mayDenoteWalk($node->name) && ($uncertain || $this->passesObject($arguments)),
-            'call_user_func', 'forward_static_call' => $uncertain || ($this->mayDenoteWalk($arguments[0]->value ?? null) && $this->passesObject(array_slice($arguments, 1))),
-            'call_user_func_array', 'forward_static_call_array' => $uncertain || $this->mayDenoteWalk($arguments[0]->value ?? null),
-            default => false,
+        return match (true) {
+            $node instanceof Node\Scalar\String_ => $this->namesWalk($node->value),
+            $node instanceof Expr\FuncCall && $this->namesWalk(InvocationReader::functionName($node) ?? '') => true,
+            default => array_filter($this->invocations->read($node), static fn (InvocationData $invocation): bool => $invocation->kind() === CallableEnum::Computed && $invocation->mayPassObject([1])) !== [],
         };
     }
 
@@ -178,31 +201,6 @@ class PropertyWriteScanner
     private function namesWalk(string $name): bool
     {
         return in_array(strtolower(ltrim($name, '\\')), ['array_walk', 'array_walk_recursive', 'mb_convert_variables'], true);
-    }
-
-    /**
-     * Tells whether a callable may denote a function walking objects. A literal string naming one is found on its own.
-     *
-     * @param Node|null $callable Called expression, or null when none is passed.
-     * @return bool False for literal strings, closures and methods.
-     */
-    private function mayDenoteWalk(?Node $callable): bool
-    {
-        return !($callable === null || $callable instanceof Node\Scalar\String_ || $callable instanceof Expr\Closure || $callable instanceof Expr\ArrowFunction || $callable instanceof Expr\Array_);
-    }
-
-    /**
-     * Tells whether positional arguments suffice to change an object: a first value that may be or hold one, or two
-     * encodings and such a value.
-     *
-     * @param list<Node\Arg> $arguments Arguments of the call.
-     * @return bool False without arguments and where the first and those after the second are literals.
-     */
-    private function passesObject(array $arguments): bool
-    {
-        unset($arguments[1]);
-
-        return array_filter($arguments, static fn (Node\Arg $argument): bool => !LiteralValue::matches($argument->value)) !== [];
     }
 
     /**

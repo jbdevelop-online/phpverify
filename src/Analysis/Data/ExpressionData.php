@@ -7,6 +7,7 @@ namespace PHPVerify\Analysis\Data;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\TypeInterface;
 
 /**
@@ -20,27 +21,32 @@ final readonly class ExpressionData
      * @param TypeInterface $sort Type of the term's value.
      * @param string $term SMT term denoting the value.
      * @param string|null $safe SMT condition for safe evaluation; null means always safe.
+     * @param bool $present Whether a value of a nullable type is known not to be null wherever it is evaluated.
      */
     public function __construct(
         public TypeInterface $sort,
         public string $term,
         ?string $safe = null,
+        public bool $present = false,
     ) {
         $this->safe = $safe ?? SmtBuilder::true();
     }
 
     /**
-     * Asserts the expression has the given type.
+     * Asserts the expression has the given type, which a nullable value known not to be null also has when it is the inner one.
      *
      * @param TypeInterface $sort Required type.
-     * @return self This expression.
+     * @return self Expression of the type.
      * @throws UnsupportedException When the type differs.
      */
     public function requireSort(TypeInterface $sort): self
     {
-        return $this->sort->equals($sort)
-            ? $this
-            : throw new UnsupportedException("Expected {$sort->name()}, got {$this->sort->name()}.");
+        return match (true) {
+            $this->sort->equals($sort) => $this,
+            $this->present && $this->sort instanceof NullableType && $this->sort->inner->equals($sort) => $this->sort->withoutNull($this),
+            $this->sort instanceof NullableType && $this->sort->inner->equals($sort) => throw new UnsupportedException("Expected {$sort->name()}, got {$this->sort->name()}: no test before this excludes null."),
+            default => throw new UnsupportedException("Expected {$sort->name()}, got {$this->sort->name()}."),
+        };
     }
 
     /**
@@ -100,7 +106,7 @@ final readonly class ExpressionData
      */
     public function withoutSafety(): self
     {
-        return new self($this->sort, $this->term);
+        return new self($this->sort, $this->term, present: $this->present);
     }
 
     /**
@@ -111,6 +117,36 @@ final readonly class ExpressionData
      */
     public function withSafety(string $condition): self
     {
-        return new self($this->sort, $this->term, SmtBuilder::and($this->safe, $condition));
+        return new self($this->sort, $this->term, SmtBuilder::and($this->safe, $condition), $this->present);
+    }
+
+    /**
+     * Tells whether the value is known not to be null, by its type, its term or the tests before it.
+     *
+     * @return bool False when it may be null.
+     */
+    public function isPresent(): bool
+    {
+        return $this->present || $this->sort->nullness($this->term) === SmtBuilder::false();
+    }
+
+    /**
+     * Returns the value as one of its inner type, for use only where it is not null.
+     *
+     * @return self Inner value of a value of a nullable type, or the same value of any other type.
+     */
+    public function withoutNull(): self
+    {
+        return $this->sort instanceof NullableType ? $this->sort->withoutNull($this) : $this;
+    }
+
+    /**
+     * Returns the same value known not to be null.
+     *
+     * @return self Value usable as one of the inner type.
+     */
+    public function present(): self
+    {
+        return new self($this->sort, $this->term, $this->safe, true);
     }
 }

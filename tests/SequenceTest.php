@@ -87,7 +87,7 @@ final class SequenceTest extends GeneratedTestsTestCase
                 'Shop\Order::pay' => [
                     '$amount = 3, $this = new \Shop\Order()' => 'throws \DomainException',
                     '$amount = 3, $this = new \Shop\Order()->add(new \Shop\Item(3))->confirm()' => 'returns 0',
-                    '$amount = 1, $this = new \Shop\Order()->add(new \Shop\Item(3))->confirm()' => 'throws \RangeException',
+                    '$amount = 0, $this = new \Shop\Order()->add(new \Shop\Item(3))->confirm()' => 'throws \RangeException',
                     '$amount = 3, $this = new \Shop\Order()->add(new \Shop\Item(3))->confirm()->pay(3)' => 'throws \DomainException',
                 ],
                 'Shop\Order::cancel' => [
@@ -167,7 +167,7 @@ final class SequenceTest extends GeneratedTestsTestCase
     {
         $file = $this->render(['up' => $this->plansOf(self::COUNTER)['Counter::n']])['CounterContractTest.php'];
 
-        self::assertStringContainsString('static function (): \Counter { $object = new \Counter(); $object->up(); $object->up(); return $object; }', $file);
+        self::assertStringContainsString("            static function (): \Counter {\n                \$object = new \Counter();\n                \$object->up();\n                \$object->up();\n                return \$object;\n            },\n            2,\n        ];", $file);
         self::assertStringContainsString("        \$subject = \$subject();\n        self::assertSame(", $file);
         self::assertStringNotContainsString('Reflection', $file);
     }
@@ -223,7 +223,7 @@ final class SequenceTest extends GeneratedTestsTestCase
     {
         $plan = $this->plansOf('final class Lamp { private bool $on; #[Ensures(\'$this->on === false\')] public function __construct() { $this->on = false; } #[Modifies(\'$this\')] #[Ensures(\'$this->on === !\PHPVerify\old($this->on)\')] public function toggle(): void { $this->on = !$this->on; } #[Ensures(\'$result === $this->on\')] public function on(): bool { return $this->on; } }')['Lamp::on'];
 
-        self::assertSame(['$this = new \Lamp()' => 'returns false', '$this = new \Lamp()->toggle()' => 'returns true'], self::outcomes($plan));
+        self::assertSame(['$this = new \Lamp()->toggle()' => 'returns true', '$this = new \Lamp()' => 'returns false'], self::outcomes($plan));
         self::assertSame([], $plan->notes);
     }
 
@@ -246,7 +246,7 @@ final class SequenceTest extends GeneratedTestsTestCase
     {
         yield 'no calls' => [new GenerationLimitsPolicy(calls: 0), ['returns 0'], null];
         yield 'one call' => [new GenerationLimitsPolicy(calls: 1), ['returns 0', 'returns 1'], 'States of Counter that need more than 1 method calls were not explored.'];
-        yield 'default' => [new GenerationLimitsPolicy(), ['returns 0', 'returns 1', 'returns 2', 'returns 3'], 'States of Counter that need more than 3 method calls were not explored.'];
+        yield 'default' => [new GenerationLimitsPolicy(), ['returns 0', 'returns 3', 'returns 2', 'returns 1'], 'States of Counter that need more than 3 method calls were not explored.'];
         yield 'one state' => [new GenerationLimitsPolicy(states: 1), ['returns 0', 'returns 1'], 'Further states of Counter were not explored: at most 1 are, a share of them for each length of a sequence.'];
         yield 'no queries' => [new GenerationLimitsPolicy(setupSolverCalls: 0), ['returns 0'], 'Further states of Counter were not explored. The limit of 0 solver queries was reached.'];
     }

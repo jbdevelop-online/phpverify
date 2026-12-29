@@ -13,7 +13,6 @@ use PHPVerify\Analysis\Call\ObjectCallResolverInterface;
 use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
-use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Data\CallInstanceData;
 use PHPVerify\Analysis\Data\CompletionData;
@@ -21,7 +20,6 @@ use PHPVerify\Analysis\Data\DecisionData;
 use PHPVerify\Analysis\Data\EvaluationData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\OutcomeData;
-use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
@@ -33,7 +31,6 @@ use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullType;
-use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\OffsetWritableInterface;
 use PHPVerify\Analysis\Type\ThrowableType;
 
@@ -50,6 +47,8 @@ use PHPVerify\Analysis\Type\ThrowableType;
  */
 final class SideEffectEvaluator
 {
+    private readonly PropertyWriter $properties;
+
     /**
      * @param ExpressionCompiler $compiler Program compiler: scans and compiles expressions, its rules declare evaluation order and its policies bound targets.
      * @param ExplorationBudget $budget Step budget each applied update, call and conditional branch spends.
@@ -63,7 +62,9 @@ final class SideEffectEvaluator
         private readonly CompletionStack $completions,
         private readonly ?CallResolverInterface $calls = null,
         private readonly SymbolicSizeBudget $size = new SymbolicSizeBudget(),
-    ) {}
+    ) {
+        $this->properties = new PropertyWriter($compiler, $size);
+    }
 
     /**
      * Compiles an expression that must not change variables, recording a read of an undefined variable.
@@ -244,6 +245,9 @@ final class SideEffectEvaluator
     private function update(Expr $node, UpdateScanData $scan, SymbolicStateData $state, array &$results, ProofObligationCollector $obligations): array
     {
         $assigns = $node instanceof Expr\Assign || $node instanceof Expr\AssignOp;
+        if ($node instanceof Expr\AssignOp\Coalesce && $scan->needsWalk($node->expr)) {
+            throw new UnsupportedException('Unsupported null-coalescing assignment: PHP evaluates its right operand, which has effects, only where the target is null.');
+        }
         $offsets = $assigns && $scan->needsWalk($node->expr) ? self::offsetsOf($node->var) : [];
         if (!$this->holdAll($offsets, $state, $results, $obligations)) {
             return [];
@@ -582,118 +586,121 @@ final class SideEffectEvaluator
     }
 
     /**
-     * Assigns the update's new value to its variable or element and binds the update's result.
+     * Gives the update's target its new value and binds the update's result.
      *
      * @param Expr $update Update node whose operands have been evaluated.
      * @param SymbolicStateData $state State, advanced past the update.
      * @param list<string> $results Names of bound update results.
      * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
      * @return bool False when the path reads an undefined variable.
-     * @throws UnsupportedException For a reference or null-coalescing assignment, an unsupported target, or when the step limit is exceeded.
+     * @throws UnsupportedException For a reference assignment, an unsupported target, or when the step limit is exceeded.
      */
     private function apply(Expr $update, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
     {
         $this->budget->spend();
-        if ($update->var instanceof Expr\PropertyFetch) {
-            return $this->writeProperty($update, $update->var, $state, $results, $obligations);
-        }
-
-        $target = $this->target($update);
-        $assigned = match (true) {
-            $update instanceof Expr\Assign => $update->expr,
-            $update instanceof Expr\AssignOp => self::binary($update),
-            $update instanceof Expr\PreInc, $update instanceof Expr\PostInc => new BinaryOp\Plus($update->var, new Scalar\Int_(1)),
-            $update instanceof Expr\PreDec, $update instanceof Expr\PostDec => new BinaryOp\Minus($update->var, new Scalar\Int_(1)),
-            default => throw new UnsupportedException('Unsupported update expression: ' . $update->getType()),
-        };
-        $postfix = $update instanceof Expr\PostInc || $update instanceof Expr\PostDec;
-        [$scope, $shared] = self::aliased($update->var, $target, $state);
-        $previous = $postfix ? $this->compileScanned($update->var, $scope, $obligations) : null;
-        $value = $this->compileScanned($assigned, $scope, $obligations);
-        $stored = $value === null ? null : $this->stored($update->var, $value->withoutSafety(), $scope, $obligations);
-        if ($value === null || $stored === null || ($postfix && $previous === null)) {
+        $written = $update->var instanceof Expr\PropertyFetch
+            ? $this->writeProperty($update, $update->var, $state, $obligations)
+            : $this->writeVariable($update, $state, $obligations);
+        if ($written === null) {
             return false;
         }
 
-        [$previous, $value, $stored] = array_map($shared, [$previous, $value, $stored]);
+        [$state, $result] = $written;
+        $results[] = UpdateValueRule::resultName($update);
+        $state = $state->withVariable(UpdateValueRule::resultName($update), $result->withoutSafety());
+
+        return true;
+    }
+
+    /**
+     * Computes the new value of an update's target, after its old value where that is the result of the update.
+     *
+     * @param Expr $update Update node.
+     * @param SymbolicStateData $state State before the update.
+     * @param ProofObligationCollector $obligations Collector receiving initialization obligations.
+     * @return array{ExpressionData, ExpressionData|null}|null New value, and the old one for `$x++` and `$x--`; null when the path reads an undefined variable.
+     * @throws UnsupportedException For a reference assignment or an unsupported operator.
+     */
+    private function updated(Expr $update, SymbolicStateData $state, ProofObligationCollector $obligations): ?array
+    {
+        $postfix = $update instanceof Expr\PostInc || $update instanceof Expr\PostDec;
+        $previous = $postfix ? $this->compileScanned($update->var, $state, $obligations) : null;
+        $value = $this->compileScanned(self::assigned($update), $state, $obligations);
+
+        return $value === null || ($postfix && $previous === null) ? null : [$value, $previous];
+    }
+
+    /**
+     * Stores the new value of an update in its variable or element.
+     *
+     * @param Expr $update Update node.
+     * @param SymbolicStateData $state State before the write.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return array{SymbolicStateData, ExpressionData}|null State after the write and the result of the update; null when the path reads an undefined variable.
+     * @throws UnsupportedException For an unsupported target.
+     */
+    private function writeVariable(Expr $update, SymbolicStateData $state, ProofObligationCollector $obligations): ?array
+    {
+        $target = $this->target($update);
+        [$scope, $shared] = self::aliased($update->var, $target, $state);
+        $updated = $this->updated($update, $scope, $obligations);
+        $stored = $updated === null ? null : $this->stored($update->var, $updated[0]->withoutSafety(), $scope, $obligations);
+        if ($stored === null) {
+            return null;
+        }
+
+        [$value, $previous, $stored] = array_map($shared, [...$updated, $stored]);
         $this->size->reserve($value->term, $stored->term);
 
-        $results[] = UpdateValueRule::resultName($update);
-        $state = $state
-            ->withPath($obligations->assumeSafe($obligations->assumeSafe($state->path, $value), $stored))
-            ->withVariable($target, $stored->withoutSafety())
-            ->withVariable(UpdateValueRule::resultName($update), $previous?->withoutSafety() ?? $value->withoutSafety());
-
-        return true;
+        return [
+            $state
+                ->withPath($obligations->assumeSafe($obligations->assumeSafe($state->path, $value), $stored))
+                ->withVariable($target, $stored->withoutSafety()),
+            $previous ?? $value,
+        ];
     }
 
     /**
-     * Stores a value into a property of an object, as a whole-property assignment.
+     * Stores the new value of an update in a property of an object.
      *
-     * The property's set visibility must admit the analysed code, whether or not the object is new. The write is safe
-     * where the receiver is not null and a readonly property is still uninitialized. The object
-     * must be new or declared by the function's modification targets, and a guarded property keeps its refinement,
-     * so that objects of trusted classes stay well-formed at every step.
-     *
-     * @param Expr $update Assignment whose assigned expression has been evaluated.
+     * @param Expr $update Update node.
      * @param Expr\PropertyFetch $target Assigned property.
-     * @param SymbolicStateData $state State, advanced past the write.
-     * @param list<string> $results Names of bound update results.
+     * @param SymbolicStateData $state State before the write.
      * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
-     * @return bool False when the path reads an undefined variable.
-     * @throws UnsupportedException For compound updates, element writes, inaccessible or restricted properties, or values of another type.
+     * @return array{SymbolicStateData, ExpressionData}|null State after the write and the result of the update; null when the path reads an undefined variable.
+     * @throws UnsupportedException For inaccessible or restricted properties, or values of another type.
      */
-    private function writeProperty(Expr $update, Expr\PropertyFetch $target, SymbolicStateData &$state, array &$results, ProofObligationCollector $obligations): bool
+    private function writeProperty(Expr $update, Expr\PropertyFetch $target, SymbolicStateData $state, ProofObligationCollector $obligations): ?array
     {
-        if (!$update instanceof Expr\Assign || !$target->name instanceof Node\Identifier) {
-            throw new UnsupportedException('Only plain assignments to named properties are supported.');
-        }
-
         $receiver = $this->compileScanned($target->var, $state, $obligations);
-        $value = $this->compileScanned($update->expr, $state, $obligations);
-        if ($receiver === null || $value === null) {
-            return false;
+        $updated = $receiver === null ? null : $this->updated($update, $state, $obligations);
+        if ($updated === null) {
+            return null;
         }
 
-        $heap = $state->heap ?? throw new UnsupportedException('Unsupported property write: object state is not available.');
-        $property = PropertyFetchRule::writableProperty($receiver, $target->name->toString(), $this->compiler);
-        $this->assertInvariantWritable($receiver, $property, $target);
-        $reference = PropertyFetchRule::reference($receiver);
-        $stored = $value->convertTo($property->type);
-        $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $reference->safe, SmtBuilder::not($this->compiler->heaps()->allows($reference->term, $property))));
-        if (!$property->externallyMutable) {
-            $obligations->add(ObligationEnum::PropertyRefinement, SmtBuilder::and($state->path, SmtBuilder::not($property->refinement($stored->term))));
-        }
+        [$written, $stored] = $this->properties->write($target, $receiver, $updated[0], $state, $obligations);
 
-        $writable = $property->readonly ? SmtBuilder::not($heap->isInitialized($property, $reference->term)) : SmtBuilder::true();
-        $write = $stored->withSafety(SmtBuilder::and($reference->safe, $writable));
-        $this->size->reserve($heap->values($property), $heap->initialization($property), $reference->term, $stored->term);
-        $results[] = UpdateValueRule::resultName($update);
-        $state = $state
-            ->withPath($obligations->assumeSafe($state->path, $write))
-            ->withHeap($heap->withStored($property, $reference->term, $stored->term))
-            ->withVariable(UpdateValueRule::resultName($update), $stored->withoutSafety());
-
-        return true;
+        return [$written, $updated[1] ?? $stored];
     }
 
     /**
-     * Requires a property an invariant or transition reads to be written through `$this`, so that only a method running on an object
-     * can break them: that method re-establishes the invariant before returning or calling out, and is itself held to
-     * the transitions.
+     * Writes the new value an update gives its target as an expression, in which a compound update reads the target's old value.
      *
-     * @param ExpressionData $receiver Receiver of the write.
-     * @param PropertyModelData $property Written property.
-     * @param Expr\PropertyFetch $target Written property access.
-     * @throws UnsupportedException When the property is constrained and the receiver is not `$this`.
+     * PHP reads the old value after evaluating the operand of the update.
+     *
+     * @param Expr $update Update node.
+     * @return Expr Expression of the new value.
+     * @throws UnsupportedException For a reference assignment or an unsupported operator.
      */
-    private function assertInvariantWritable(ExpressionData $receiver, PropertyModelData $property, Expr\PropertyFetch $target): void
+    private static function assigned(Expr $update): Expr
     {
-        $class = ObjectType::of($receiver->sort)?->model();
-        $self = $target->var instanceof Expr\Variable && $target->var->name === 'this';
-        if ($class !== null && $class->constrains($property->name) && !$self) {
-            throw new UnsupportedException("Unsupported write to {$property->slot()}: a property an invariant or transition reads can only be written through \$this.");
-        }
+        return match (true) {
+            $update instanceof Expr\Assign => $update->expr,
+            $update instanceof Expr\AssignOp => self::binary($update),
+            $update instanceof Expr\PreInc, $update instanceof Expr\PostInc => new BinaryOp\Plus($update->var, new Scalar\Int_(1), $update->getAttributes()),
+            $update instanceof Expr\PreDec, $update instanceof Expr\PostDec => new BinaryOp\Minus($update->var, new Scalar\Int_(1), $update->getAttributes()),
+            default => throw new UnsupportedException('Unsupported update expression: ' . $update->getType()),
+        };
     }
 
     /**
@@ -830,14 +837,14 @@ final class SideEffectEvaluator
      *
      * @param Expr\AssignOp $update Compound assignment.
      * @return BinaryOp Operation with the same operator over the variable and the assigned expression.
-     * @throws UnsupportedException For ??=, which evaluates its operand conditionally.
+     * @throws UnsupportedException For an unknown operator.
      */
     private static function binary(Expr\AssignOp $update): BinaryOp
     {
         $class = BinaryOp::class . substr($update::class, strlen(Expr\AssignOp::class));
 
-        return !$update instanceof Expr\AssignOp\Coalesce && is_a($class, BinaryOp::class, true)
-            ? new $class($update->var, $update->expr)
+        return is_a($class, BinaryOp::class, true)
+            ? new $class($update->var, $update->expr, $update->getAttributes())
             : throw new UnsupportedException('Unsupported update expression: ' . $update->getType());
     }
 }

@@ -36,6 +36,9 @@ final readonly class TestClassRenderer
         They are examples, not a proof, and cover neither every input nor every execution path.
         TEXT;
 
+    /** Columns up to which a data set is written on one line. */
+    private const int WIDTH = 120;
+
     private const string RETURNS = 'Returns';
     private const string THROWS = 'Throws';
 
@@ -207,7 +210,7 @@ final readonly class TestClassRenderer
     }
 
     /**
-     * Renders one data set.
+     * Renders one data set, on several lines when it is long.
      *
      * @param TestCaseData $case Case.
      * @param array<string, string> $prepared Type by name of each parameter given as a closure that makes it.
@@ -232,7 +235,19 @@ final readonly class TestClassRenderer
         }
         $name = $case->input->values === [] ? 'no arguments' : $case->input->describe();
 
-        return '        yield ' . var_export($name, true) . ' => [' . implode(', ', $values) . "];\n";
+        $key = '        yield ' . var_export($name, true) . ' => [';
+        $line = $key . implode(', ', $values) . "];\n";
+        if (strlen($line) <= self::WIDTH) {
+            return $line;
+        }
+        foreach (array_keys($case->input->values) as $position => $name) {
+            $value = $case->input->values[$name];
+            if (isset($prepared[$name]) && $value instanceof ObjectValue && $value->calls !== []) {
+                $values[$position] = "static function (): {$prepared[$name]} {\n                " . implode("\n                ", $value->statements()) . "\n            }";
+            }
+        }
+
+        return "{$key}\n" . implode('', array_map(static fn (string $value): string => "            {$value},\n", $values)) . "        ];\n";
     }
 
     /**

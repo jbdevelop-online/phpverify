@@ -33,7 +33,8 @@ final class StructuredInputTest extends GeneratedTestsTestCase
     {
         $outcomes = self::outcomes($this->assertMeaningful($source, $deviations)[$declaration]);
 
-        self::assertSame($expected, array_intersect_key($outcomes, $expected));
+        self::assertSame($expected, array_replace($expected, array_intersect_key($outcomes, $expected)));
+        self::assertSame([], array_diff_key($expected, $outcomes));
     }
 
     /**

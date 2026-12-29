@@ -115,7 +115,7 @@ class SignatureReader
         $returnDeclaration = match (true) {
             self::isConstructor($function) => new DeclaredTypeData(new NullType()),
             self::returnsNothing($function) => new DeclaredTypeData(new VoidType()),
-            default => $types->declared($function->returnType, $this->documentation->returnType($doc)),
+            default => $this->declared($types, $function->returnType, $this->documentation->returnType($doc), 'the return value'),
         };
         $returnSort = $returnDeclaration->type;
         $parameters = [];
@@ -126,7 +126,7 @@ class SignatureReader
 
         foreach ($function->params as $parameter) {
             $name = $this->parameterName($parameter, $parameters);
-            $declarations[$name] = $types->declared($parameter->type, $documented[$name] ?? null);
+            $declarations[$name] = $this->declared($types, $parameter->type, $documented[$name] ?? null, "parameter \${$name}");
             $sort = $declarations[$name]->type;
             $symbol = $this->naming->symbolFor($name);
             $parameters[$name] = new ExpressionData($sort, $symbol);
@@ -138,6 +138,25 @@ class SignatureReader
         }
 
         return new SignatureData($parameters, $symbols, $domain, $returnSort, $declarations, $returnDeclaration, $defaults);
+    }
+
+    /**
+     * Maps a declared type, telling a missing one from one that is not supported.
+     *
+     * @param TypeMapper $types Mapper of the declaration's types.
+     * @param Node|null $native Native type; null when none is declared.
+     * @param string|null $documented PHPDoc type; null without a tag.
+     * @param string $subject What the type belongs to, for the message.
+     * @return DeclaredTypeData Declared type.
+     * @throws UnsupportedException When the type is missing or not supported.
+     */
+    private function declared(TypeMapper $types, ?Node $native, ?string $documented, string $subject): DeclaredTypeData
+    {
+        try {
+            return $types->declared($native, $documented);
+        } catch (UnsupportedException $exception) {
+            throw $native === null ? new UnsupportedException("Unsupported signature: {$subject} has no native type, and PHP does not enforce PHPDoc.") : $exception;
+        }
     }
 
     /**

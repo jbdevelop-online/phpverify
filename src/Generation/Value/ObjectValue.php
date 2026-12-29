@@ -7,7 +7,6 @@ namespace PHPVerify\Generation\Value;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Generation\Data\ObjectStateData;
 use PHPVerify\Generation\Data\SetupCallData;
@@ -90,7 +89,7 @@ final readonly class ObjectValue implements ValueInterface
      */
     public static function reference(ExpressionData $value): string
     {
-        return $value->sort instanceof NullableType ? SmtBuilder::nonNull($value->term) : $value->term;
+        return $value->withoutNull()->term;
     }
 
     /**
@@ -101,7 +100,7 @@ final readonly class ObjectValue implements ValueInterface
      */
     public static function isPresent(ExpressionData $value): string
     {
-        return $value->sort instanceof NullableType ? SmtBuilder::not($value->sort->nullness($value->term)) : SmtBuilder::true();
+        return SmtBuilder::not($value->sort->nullness($value->term));
     }
 
     /**
@@ -149,11 +148,23 @@ final readonly class ObjectValue implements ValueInterface
      */
     public function factory(string $type): string
     {
-        $calls = array_map(static fn (SetupCallData $call): string => "\$object->{$call->method}(" . implode(', ', array_map(self::write(...), $call->arguments)) . '); ', $this->calls);
-
-        return $calls === []
+        return $this->calls === []
             ? "static fn (): {$type} => {$this->code()}"
-            : "static function (): {$type} { \$object = {$this->created(self::write(...))}; " . implode('', $calls) . 'return $object; }';
+            : "static function (): {$type} { " . implode(' ', $this->statements()) . ' }';
+    }
+
+    /**
+     * Writes the statements that create the object, call the methods and return it.
+     *
+     * @return non-empty-list<string> PHP statements.
+     */
+    public function statements(): array
+    {
+        return [
+            "\$object = {$this->created(self::write(...))};",
+            ...array_map(static fn (SetupCallData $call): string => "\$object->{$call->method}(" . implode(', ', array_map(self::write(...), $call->arguments)) . ');', $this->calls),
+            'return $object;',
+        ];
     }
 
     /**

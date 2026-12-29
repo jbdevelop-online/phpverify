@@ -66,6 +66,23 @@ final readonly class InputData
      */
     public function describe(): string
     {
-        return implode(', ', array_map(static fn (string $name, ValueInterface $value): string => "\${$name} = " . ($value instanceof ObjectValue ? $value->describe() : $value->code()), array_keys($this->values), $this->values));
+        $values = $this->expressions();
+
+        return implode(', ', array_map(static fn (string $variable, string $value): string => "{$variable} = {$value}", array_keys($values), $values));
+    }
+
+    /**
+     * Writes the values as PHP expressions.
+     *
+     * @return array<string, string> Expression by variable, such as `$x`.
+     */
+    public function expressions(): array
+    {
+        $expressions = [];
+        foreach ($this->values as $name => $value) {
+            $expressions["\${$name}"] = $value instanceof ObjectValue ? $value->describe() : $value->code();
+        }
+
+        return $expressions;
     }
 }

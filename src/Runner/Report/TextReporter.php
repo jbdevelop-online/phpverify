@@ -6,6 +6,7 @@ namespace PHPVerify\Runner\Report;
 
 use PHPVerify\Runner\Data\ReportData;
 use PHPVerify\Runner\Output\ReportOutputInterface;
+use PHPVerify\CounterexampleKind;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
@@ -45,7 +46,7 @@ final readonly class TextReporter implements ReporterInterface
     }
 
     /**
-     * Formats one result, naming the line of an unsupported construct inside the declaration.
+     * Formats one result, naming the line inside the declaration that it is about.
      *
      * @param string $path File declaring it.
      * @param VerificationResult $result Result to format.
@@ -54,7 +55,13 @@ final readonly class TextReporter implements ReporterInterface
     private function line(string $path, VerificationResult $result): string
     {
         $cause = $result->causeLine === null || $result->causeLine === $result->line ? '' : " (line {$result->causeLine})";
-        $counterexample = $result->counterexample === null ? '' : "  {$result->counterexample}\n";
+        $inputs = implode(', ', array_map(static fn (string $name, string $value): string => "{$name} = {$value}", array_keys($result->inputs), $result->inputs));
+        $counterexample = match (true) {
+            $result->counterexample === null => '',
+            $inputs === '' => "  {$result->counterexample}\n",
+            $result->kind === CounterexampleKind::Reachable => "  Counterexample: {$inputs}\n",
+            default => "  Not excluded by the proof, and possibly never reached: {$inputs}\n",
+        };
 
         return "{$path}:{$result->line} {$result->declaration()} [{$result->status->value}] {$result->message}{$cause}\n{$counterexample}";
     }

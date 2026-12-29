@@ -17,6 +17,7 @@ final readonly class TestPlanData
      * @param list<SkippedInputData> $skipped Inputs without a reliable expectation.
      * @param list<string> $notes Why inputs or the whole declaration were not considered.
      * @param bool $decided Whether a missing test means that there is none; false when the declaration or an object it needs was not verified, the solver was undecided or a limit was reached.
+     * @param list<OutcomeCoverageData> $outcomes Ways in which the declaration ends, and whether a case covers them; empty when no input was sought.
      */
     public function __construct(
         public VerifiedDeclarationData $declaration,
@@ -24,5 +25,6 @@ final readonly class TestPlanData
         public array $skipped = [],
         public array $notes = [],
         public bool $decided = true,
+        public array $outcomes = [],
     ) {}
 }

@@ -138,7 +138,7 @@ final class GenerationRunnerTest extends TestCase
         $this->files(['src/Stock.php' => "<?php\nnamespace Shop;\nuse PHPVerify\\{Ensures, Modifies};\nfinal class Counter {\n    private int \$n;\n    #[Ensures('\$this->n === 0')]\n    public function __construct() { \$this->n = 0; }\n    #[Modifies('\$this')] #[Ensures('\$this->n === 1')]\n    public function set(): void { \$this->n = 1; }\n    #[Ensures('\$result === \$this->n')]\n    public function n(): int { return \$this->n; }\n}\nfinal class Stock {\n    #[Modifies('\$counter')] #[Ensures('\$counter->n === 1 && \$result === 5')]\n    public static function fill(Counter \$counter): int { \$counter->set(); return 5; }\n}\n"]);
         $this->generate();
         $written = $this->read(self::STOCK_TEST);
-        self::assertStringContainsString("5, ['\$counter->n()' => 1]", $written);
+        self::assertStringContainsString("            5,\n            ['\$counter->n()' => 1],\n        ];", $written);
 
         self::assertSame('undecided', $this->states($this->generate(undecided: 'g!observed'))[self::STOCK_TEST], 'The remaining tests would compare less.');
         self::assertSame($written, $this->read(self::STOCK_TEST));

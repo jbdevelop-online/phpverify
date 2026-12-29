@@ -38,6 +38,17 @@ final readonly class NullableType implements TypeInterface
         return SmtBuilder::nullableSort($this->inner->smtSort());
     }
 
+    /**
+     * Returns the type of a type's values other than null.
+     *
+     * @param TypeInterface $type Any type.
+     * @return TypeInterface Inner type of a nullable type, or the same type.
+     */
+    public static function innerOf(TypeInterface $type): TypeInterface
+    {
+        return $type instanceof self ? $type->inner : $type;
+    }
+
     /** @inheritDoc */
     public function equals(TypeInterface $other): bool
     {

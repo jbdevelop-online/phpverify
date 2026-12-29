@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
@@ -17,10 +16,12 @@ use PHPVerify\SourceVerifier;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
+require_once __DIR__ . '/ProjectTestCase.php';
+
 /**
  * Null values, nullable declared types and their identity comparisons.
  */
-final class NullabilityTest extends TestCase
+final class NullabilityTest extends ProjectTestCase
 {
     public function testNullableTypeNamesAndEquality(): void
     {
@@ -114,11 +115,12 @@ final class NullabilityTest extends TestCase
         yield 'nullable values of two types in one query' => [self::fn('?int $x, ?bool $b', 'bool', 'return $x === null && $b === null;', '$result === ($x === null && $b === null)'), $verified];
         yield 'nullable values of two types may both be null' => [self::fn('?int $x, ?bool $b', 'bool', 'return $x === null && $b === null;', '$result === false'), $disproved];
         yield 'nullable Boolean parameter' => [self::fn('?bool $b', '?bool', 'return $b;', '$result === $b'), $verified];
-        yield 'arithmetic on a nullable value is unknown' => [self::fn('?int $x', 'int', 'return $x + 1;', 'true'), $unknown, 'Expected Int, got ?Int.'];
+        yield 'arithmetic on a nullable value is unknown' => [self::fn('?int $x', 'int', 'return $x + 1;', 'true'), $unknown, 'Expected Int, got ?Int: no test before this excludes null.'];
         yield 'returning null from an int function is unknown' => [self::fn('int $x', 'int', 'return null;', 'true'), $unknown, 'Expected Int, got null.'];
-        yield 'returning a nullable value from an int function is unknown' => [self::fn('?int $x', 'int', 'return $x;', 'true'), $unknown, 'Expected Int, got ?Int.'];
+        yield 'returning a nullable value from an int function is unknown' => [self::fn('?int $x', 'int', 'return $x;', 'true'), $unknown, 'Expected Int, got ?Int: no test before this excludes null.'];
         yield 'comparing incompatible types is unknown' => [self::fn('int $x', 'bool', 'return $x === true;', 'true'), $unknown, 'Expected Int, got Bool.'];
-        yield 'comparing null with an int is unknown' => [self::fn('int $x', 'bool', 'return $x === null;', 'true'), $unknown, 'Expected Int, got null.'];
+        yield 'an int is never identical to null' => [self::fn('int $x', 'bool', 'return $x === null;', '$result === false'), $verified];
+        yield 'an int identical to null is disproved' => [self::fn('int $x', 'bool', 'return $x === null;', '$result'), VerificationStatus::Disproved];
         yield 'union with other types is unknown' => [self::fn('int|bool $x', 'int', 'return 1;', 'true'), $unknown, 'Only int, bool, string, array, enum and final class types, optionally nullable, are supported.'];
         yield 'nullable variable in a loop keeps its type' => [self::fn('?int $x', '?int', <<<'PHP'
             $i = 0; $y = $x;
@@ -194,5 +196,71 @@ final class NullabilityTest extends TestCase
         self::assertCount(1, $results);
 
         return $results[0];
+    }
+
+    #[DataProvider('guardedReads')]
+    public function testAValueIsUsableWhereATestExcludesNull(string $type, string $returns, string $body, array $inputs): void
+    {
+        $this->assertBehavesLikePhp('PHPVerify\Tests\Guarded', '', $type, $returns, $body, $inputs);
+    }
+
+    /** @return iterable<string, array{string, string, string, list<mixed>}> */
+    public static function guardedReads(): iterable
+    {
+        $integers = [null, -1, 0, 5];
+
+        yield 'early return' => ['?int', 'int', 'if ($x === null) { return 7; } return $x + 1;', $integers];
+        yield 'reversed operands' => ['?int', 'int', 'if (null === $x) { return 7; } return $x + 1;', $integers];
+        yield 'else branch' => ['?int', 'int', 'if ($x === null) { return 7; } else { return $x; }', $integers];
+        yield 'positive test' => ['?int', 'int', 'if ($x !== null) { return $x; } return 7;', $integers];
+        yield 'isset' => ['?int', 'int', 'if (!isset($x)) { return 7; } return $x;', $integers];
+        yield 'one of several reasons to return' => ['?int', 'int', 'if ($x === null || $x < 0) { return 7; } return $x * 2;', $integers];
+        yield 'conjunction' => ['?int', 'int', 'if ($x !== null && $x > 0) { return $x; } return 7;', $integers];
+        yield 'operand after the test' => ['?int', 'bool', 'return $x !== null && $x > 0;', $integers];
+        yield 'conditional expression' => ['?int', 'int', 'return $x === null ? 7 : $x;', $integers];
+        yield 'match' => ['?int', 'int', 'return match (true) { $x === null => 7, $x > 0 => $x, default => -$x };', $integers];
+        yield 'repeated test' => ['?int', 'int', 'if ($x === null) { return 7; } if ($x === null) { return 8; } return $x !== null ? $x : 9;', $integers];
+        yield 'copied before the test' => ['?int', 'int', '$y = $x; if ($x === null) { return 7; } return $y;', $integers];
+        yield 'throwing guard' => ['?int', 'int', 'if ($x === null) { throw new \DomainException(); } return $x;', $integers];
+        yield 'loop after the guard' => ['?int', 'int', "if (\$x === null) { return 7; } \$last = \$x; /** @invariant \$i >= 0 && \$i <= 1 && (\$i === 0 ? \$last === \$x : \$last === null) @variant 1 - \$i */ for (\$i = 0; \$i < 1; \$i++) { \$last = null; } return \$last === null ? 1 : 2;", $integers];
+        yield 'string' => ['?string', 'int', 'if ($x === null) { return 7; } return \strlen($x);', [null, '', 'ab']];
+        yield 'Boolean' => ['?bool', 'int', 'if ($x === null) { return 7; } if ($x) { return 1; } return 0;', [null, true, false]];
+        yield 'type without null' => ['int', 'int', 'if ($x === null) { return 7; } return $x;', [-1, 0]];
+    }
+
+    #[DataProvider('unguardedReads')]
+    public function testAValueThatMayBeNullIsNotUsable(string $body): void
+    {
+        $result = $this->resultsOf(['a' => "<?php #[\\PHPVerify\\Ensures('true')] function f(?int \$x, ?int \$y): int { {$body} }"])['f'];
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('no test before this excludes null', $result->message);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function unguardedReads(): iterable
+    {
+        yield 'no test' => ['return $x;'];
+        yield 'wrong branch' => ['if ($x !== null) { return 0; } return $x;'];
+        yield 'another variable' => ['if ($y === null) { return 0; } return $x;'];
+        yield 'both must be null to return' => ['if ($x === null && $y === null) { return 0; } return $x;'];
+        yield 'replaced after the test' => ['if ($x === null) { return 0; } $x = $y; return $x;'];
+        yield 'before the test' => ['$z = $x + 1; if ($x === null) { return 0; } return $z;'];
+        yield 'other branch of a conditional expression' => ['return $x === null ? $x : 1;'];
+    }
+
+    public function testAPropertyIsUsableOnlyUntilItMayChange(): void
+    {
+        $class = "<?php final class Box { #[\\PHPVerify\\Ensures('\$this->x === \$x')] public function __construct(private ?int \$x) {} "
+            . "#[\\PHPVerify\\Ensures('\$result === (\$this->x === null ? 0 : \$this->x)')] public function get(): int { if (\$this->x === null) { return 0; } return \$this->x; } "
+            . "#[\\PHPVerify\\Modifies('\$this->x')] #[\\PHPVerify\\Ensures('\$this->x === null')] public function clear(): void { \$this->x = null; } "
+            . "#[\\PHPVerify\\Modifies('\$this->x')] #[\\PHPVerify\\Ensures('true')] public function cleared(): int { if (\$this->x === null) { return 0; } \$this->clear(); return \$this->x; } }";
+        $results = $this->resultsOf(['a' => $class]);
+
+        self::assertStringContainsString('no test before this excludes null', $results['Box::cleared']->message);
+        self::assertSame(VerificationStatus::Unknown, $results['Box::cleared']->status);
+
+        $results = $this->resultsOf(['a' => preg_replace('/#\[[^#]*#\[[^#]*function cleared.*$/', '}', $class)]);
+        self::assertSame(VerificationStatus::Verified, $results['Box::get']->status, $results['Box::get']->message);
     }
 }

@@ -93,7 +93,11 @@ enum SortEnum: string implements TypeInterface
     /** @inheritDoc */
     public function identical(string $left, string $right): string
     {
-        return SmtBuilder::apply('=', $left, $right);
+        return match (true) {
+            $this === self::Bool && in_array($left, [SmtBuilder::true(), SmtBuilder::false()], true) => $left === SmtBuilder::true() ? $right : SmtBuilder::not($right),
+            $this === self::Bool && in_array($right, [SmtBuilder::true(), SmtBuilder::false()], true) => $right === SmtBuilder::true() ? $left : SmtBuilder::not($left),
+            default => SmtBuilder::apply('=', $left, $right),
+        };
     }
 
     /** @inheritDoc */

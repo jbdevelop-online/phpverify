@@ -20,6 +20,7 @@ use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Exception\UnestablishedException;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Generation\Value\ObjectValue;
+use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\SourceVerifier;
 use PHPVerify\VerificationStatus;
@@ -58,14 +59,15 @@ final readonly class SequenceExplorer
      * @param LiteralsData $literals Literals of the function the objects are for.
      * @param VerifiedProjectData $project Verified project.
      * @param \Closure(list<TypeInterface>, LiteralsData): MaterialData $arguments Provides the objects methods are given.
+     * @param VerifiedDeclarationData|null $exact Method that is not verified but whose paths are exact, so that the states after it are certain too; null for none.
      * @return StateSelectionData Objects in distinct states, those of shorter sequences first.
      */
-    public function explore(ObjectType $type, array $constructed, LiteralsData $literals, VerifiedProjectData $project, \Closure $arguments): StateSelectionData
+    public function explore(ObjectType $type, array $constructed, LiteralsData $literals, VerifiedProjectData $project, \Closure $arguments, ?VerifiedDeclarationData $exact = null): StateSelectionData
     {
         $found = $notes = [];
         $complete = true;
         try {
-            [$methods, $notes, $complete] = $this->methods($type, $literals, $project, $arguments);
+            [$methods, $notes, $complete] = $this->methods($type, $literals, $project, $arguments, $exact);
             $known = array_fill_keys(array_map(static fn (ObjectValue $object): string => $object->state(), $constructed), true);
             $limited = false;
             $sources = $constructed;
@@ -109,9 +111,10 @@ final readonly class SequenceExplorer
      * @param LiteralsData $literals Literals of the function the objects are for.
      * @param VerifiedProjectData $project Verified project.
      * @param \Closure(list<TypeInterface>, LiteralsData): MaterialData $arguments Provides the objects methods are given.
+     * @param VerifiedDeclarationData|null $exact Method that is not verified but whose paths are exact, so that the states after it are certain too; null for none.
      * @return array{list<SetupMethodData>, list<string>, bool} Methods in declaration order, why others are not used, and whether that is final.
      */
-    private function methods(ObjectType $type, LiteralsData $literals, VerifiedProjectData $project, \Closure $arguments): array
+    private function methods(ObjectType $type, LiteralsData $literals, VerifiedProjectData $project, \Closure $arguments, ?VerifiedDeclarationData $exact): array
     {
         $methods = $notes = [];
         $complete = true;
@@ -121,17 +124,17 @@ final readonly class SequenceExplorer
                 continue;
             }
             $name = "{$type->name()}::{$method->name->toString()}()";
-            if ($declaration->result->status !== VerificationStatus::Verified) {
+            if ($declaration->result->status !== VerificationStatus::Verified && $declaration !== $exact) {
                 $notes[] = "States after {$name} were not explored: it is not verified.";
                 $complete = false;
                 continue;
             }
             try {
-                $exploration = $this->verifier->explore($declaration, $project);
+                $exploration = $declaration === $exact ? $this->verifier->exploreUnverified($declaration, $project)->modelled() : $this->verifier->explore($declaration, $project);
                 $parameters = array_diff_key($exploration->signature->parameters, ['this' => true]);
                 $material = $arguments(
                     array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $parameters)),
-                    $literals->with($this->literals->read($method, $project->scope->classes()->enums())),
+                    $literals->with($this->literals->read($method, $project->scope->classes())),
                 );
                 $complete = $complete && $material->complete;
                 $notes = [...$notes, ...array_map(static fn (string $obstacle): string => "States after {$name} may be missing. {$obstacle}", array_values($material->obstacles))];

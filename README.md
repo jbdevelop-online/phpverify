@@ -20,10 +20,10 @@ composer test
 
 ## Installation
 
-The package is not yet published on Packagist. Install a tagged release from its Git repository, in the directory of your `composer.json`:
+The package is not yet published on Packagist. Install a tagged release from its Git repository, in the directory of your `composer.json`. The package is named `jbumaniss/phpverify`; its repository belongs to the GitHub account `jbdevelop-online`, and the two names need not agree:
 
 ```sh
-composer config repositories.phpverify git https://github.com/jbumaniss/phpverify.git
+composer config repositories.phpverify git https://github.com/jbdevelop-online/phpverify.git
 composer require --dev jbumaniss/phpverify:^0.12
 ```
 
@@ -31,9 +31,24 @@ This needs the `git` executable but no GitHub account or token. With the reposit
 
 Before 1.0, `^0.12` accepts patch releases of 0.12 only; a new minor release must be required explicitly.
 
+### Installing Z3
+
+PHPVerify runs the `z3` executable found in `PATH`, or the one the environment variable `PHPVERIFY_Z3` names. It is needed wherever `verify` or `generate-tests` runs, not where only the generated tests run.
+
+- **Local development:** `brew install z3` on macOS, `sudo apt install z3` on Debian and Ubuntu, or a [release](https://github.com/Z3Prover/z3/releases) for other systems.
+- **Docker:** install it in the image or build stage used for development and tests, not in the production one. In a Debian-based image such as `php:8.4-cli`:
+
+  ```dockerfile
+  RUN apt-get update && apt-get install -y --no-install-recommends z3 && rm -rf /var/lib/apt/lists/*
+  ```
+
+- **Continuous integration:** run the checks in that image, or install the package before them, for example with `sudo apt-get update && sudo apt-get install -y z3` on an Ubuntu runner.
+
+Use the same Z3 version everywhere: another version can decide other queries within the time limit and so select other test inputs, which `generate-tests --check` reports. `z3 --version` shows it.
+
 ## Quick start
 
-1. Install the package as above, and Z3: `brew install z3`, `apt install z3` or a [release](https://github.com/Z3Prover/z3/releases).
+1. Install the package as above, and [Z3](#installing-z3).
 2. State what one small function does. Save this as `src/Pricing/discounted.php`:
 
    ```php
@@ -91,7 +106,7 @@ Before 1.0, `^0.12` accepts patch releases of 0.12 only; a new minor release mus
 | 1 | A contract is disproved, and nothing is unknown. | A file is edited, not generated, undecided or obsolete. | As before, or a file is missing, outdated or retained. |
 | 2 | Something is unknown, a problem occurred, or nothing annotated was found. | A problem made the run incomplete. | A problem made the run incomplete. |
 
-Invalid arguments, an invalid configuration and a Z3 that cannot be started or fails a trivial query always give 2. `generate-tests` does not fail for a declaration that is not verified; `verify` does. This includes a Z3 that answers the trivial query but fails on real ones: the declarations are unknown, `verify` exits with 2, and `generate-tests`, also with `--check`, can exit with 0 when there are no generated tests yet. Run `verify` too, as in the scripts below.
+Invalid arguments, an invalid configuration and a Z3 that cannot be started or fails a trivial query always give 2. So does a Z3 that fails on some query of the run, for example because it is killed or runs out of memory; the first failure is reported as a problem, and `generate-tests` then writes nothing. A query that Z3 answers with `unknown`, or not within the time limit, is no failure. `generate-tests` does not fail for a declaration that is not verified; `verify` does.
 
 ### Composer scripts
 
@@ -112,6 +127,18 @@ PHPVerify needs no continuous integration. To run everything with one command, a
 ### Adopting contracts step by step
 
 Start with one directory of small decisions, such as prices, limits and permissions, and add others as they gain contracts. Code without contracts is not reported. A run over chosen paths is faster, but contracts and classes it does not select are unknown to it, so use the configured paths for the final result. Methods of a class are verified on the assumption that only analysed code changes its private properties: review code outside the selection that uses `array_walk()`, `ArrayObject`, callables in variables or bound closures on such objects.
+
+When a method is unknown for a state its objects never reach, such as a negative total, state what holds of every object with `#[Invariant]`. The report marks such values as possibly never reached.
+
+### Existing applications
+
+Code need not be modern to contain contracts. Namespaces, Composer autoloading, `declare(strict_types=1)` and one class per file are not required: PHPVerify reads the files it is given and never runs or autoloads them. Global functions and classes, several in one file, and files with top-level code, templates or any extension are read alike. Write names in contracts and attributes as for global code, `#[\PHPVerify\Ensures(...)]`.
+
+- **Only declarations with contracts are verified**, so untyped and unsupported code beside them is neither reported nor in the way. A declaration with a contract needs native types for its parameters and result, since PHP does not enforce PHPDoc; its neighbours do not.
+- **Name single files** to verify single functions and classes: `phpverify verify includes/prices.inc`. Include the files of the classes and functions they use.
+- **A dispatcher such as `$handler($request)` costs trust in objects**, not in functions of numbers and strings: the message of a method that relied on it names the file and line. Exclude such files after checking that they do not change private state [from anywhere](#objects), or call what they dispatch by name.
+- **`unserialize()`, `eval`, hydration and reflection cost it too.** Pass `['allowed_classes' => false]` where only arrays and scalars are restored, and keep hydrators and containers out of the run.
+- **Code PHP no longer parses** is a problem that makes the exit status 2, and other files are verified nevertheless. Exclude it until it is replaced.
 
 ### Writing useful contracts
 
@@ -165,15 +192,22 @@ Named files are read whatever their extension; directories are searched for `.ph
 
 Paths given on the command line replace the configured ones; `--exclude` adds to the configured exclusions. Unknown keys are errors. The solver is chosen by the `PHPVERIFY_Z3` environment variable only.
 
-**Reports.** The text report writes one line per annotated declaration (`file:line name [status] message`), with the line of an unsupported statement where one is known, problems to the error output, and a last line with the numbers of each. `--format=json` writes one document, also when the run fails or, for the standalone command, the arguments are invalid:
+**Reports.** The text report writes one line per annotated declaration (`file:line name [status] message`), with the line of an unsupported statement or failed operation where one is known, problems to the error output, and a last line with the numbers of each. `--format=json` writes one document, also when the run fails or, for the standalone command, the arguments are invalid:
 
 | Field | Contents |
 | --- | --- |
 | `version` | `1`; raised when a field is removed or changes meaning. New fields may be added. |
 | `status`, `exitCode` | Outcome of the run: `verified` 0, `disproved` 1, `unknown` 2. |
 | `summary` | Number of `files`, `declarations`, `verified`, `disproved` and `unknown`. |
-| `results` | For each declaration: `file`, `line`, `declaration` (`Class::method` or function), `class`, `name`, `status`, `message`, `causeLine` and `counterexample`. |
+| `results` | For each declaration: `file`, `line`, `declaration` (`Class::method` or function), `class`, `name`, `status`, `message`, `causeLine`, `counterexample`, `counterexampleKind` and `inputs`. |
 | `problems` | `file` (or `null`) and `message` of whatever could not be read, parsed or configured. |
+
+**Counterexamples.** Where the solver finds values for which a proof fails, the report shows them as PHP values, and `inputs` holds them by variable or property. They have one of two meanings:
+
+- `reachable`, printed as `Counterexample:`: the declaration can be called with these values, and the failure then happens. An object is written as the calls that build it, as in `$this = new Page(3)->admit(3)`.
+- `symbolic`, printed as `Not excluded by the proof, and possibly never reached:`: the values satisfy everything the analysis knows, but a loop or call is only known by its contract, or an object may never get into this state. The declaration is **unknown**, and the values show what an invariant or a stronger postcondition has to exclude.
+
+For a declaration that fails only for the state of supplied objects, the commands search the objects that its class can really build, with the limits described under [Object states](#generated-tests) and smaller ones for the time. If its contract is violated for one of them, it is **disproved**. Finding none proves nothing.
 
 See [Exit statuses](#exit-statuses). An excluded, unreadable or unparsable file never counts as verified: declarations that need it become unknown.
 
@@ -205,7 +239,9 @@ vendor/bin/phpverify generate-tests [--check] [--overwrite=FILE]... [--config=FI
 
 **The tests sample verified contracts; they are not a proof.** A proof covers every input of the supported model, the tests call the real code with a few. They show that the running program agrees with its contracts, and fail when a later change breaks one of the sampled outcomes. Inputs are chosen from the paths of the symbolic analysis, which abstracts calls and loops, so they claim no coverage of runtime paths.
 
-**Inputs** are chosen in a fixed order: one for each symbolic path that returns or throws where one is found, then boundary values of one parameter at a time (0, 1, -1, the integer limits, empty strings and arrays, `null`, every enum case, and literals of the function and its contracts with their neighbours). Every input satisfies the preconditions. Objects are created only with a public constructor that is itself verified, certainly returns for the chosen arguments and determines the value of every property. A class without such a constructor is reported; no state is ever fabricated.
+**Inputs** are chosen in a fixed order. First comes one for each outcome where one is found: each symbolic path that throws, and each that returns, divided by the outcomes of `match`, ternaries and logical operators, by every case of a returned enum, by `true` and `false`, and by `null`. Then come values at the edges of the comparisons that decide between outcomes, also against the present state of an object, as in `$size > $this->capacity - $this->bytes`. Last are boundary values of one parameter at a time, starting from the inputs of all outcomes in turn (0, 1, -1, the integer limits, empty strings and arrays, `null`, every enum case, and literals of the function and its contracts with their neighbours). Every input satisfies the preconditions. Objects are created only with a public constructor that is itself verified, certainly returns for the chosen arguments and determines the value of every property. A class without such a constructor is reported; no state is ever fabricated.
+
+**Outcome coverage.** For each outcome the JSON report states under `outcomes` whether a test has it (`covered`), no input can have it (`unreachable`, which the solver has shown) or none was found (`unresolved`). The text report notes outcomes for which no input was found. Where the objects there are allow no input for an outcome, constructor arguments giving a suitable state are searched for; states that only method calls reach are not. Paths through loops and the results of calls are not divided further, so this is no coverage of executions.
 
 **Object states.** Further states are reached as an application reaches them: by calling verified public methods whose `#[Modifies]` permits a change of `$this`, such as `new Order()`, then `add($item)`, then `confirm()`. The test makes these calls on the real object before it calls the method under test; a call that fails there fails that test and never counts as the expected exception. Each call must satisfy its preconditions and invariants and is proven to return, and each state is established completely, including which properties hold the same object, before the next call. A sequence for which this fails is not used, and the reason is reported. States with equal values and the same aliasing are used once.
 
@@ -310,9 +346,15 @@ Local variables are supported through assignments (`$total = $a + $b;`), compoun
 
 Updates are applied in PHP's evaluation order, but PHP fetches a plain variable operand only when its operator runs, so `$x + $x++` and `($x + 0) + $x++` differ. An expression is therefore supported only when each variable it updates appears nowhere else in it except inside that update's own right-hand side (`$x += $x` is supported; `$x + $x++`, `$x = $x++` and `$y = ($x = 1) + $x` give **unknown**). A conditional expression completes the operands that decide before it evaluates an outcome, so `($y = $x) > 0 && $y < 5` is supported. An update inside a construct whose rule does not declare how that operand is evaluated gives **unknown**. Property reads, unlike plain variables, happen when their operand is evaluated: in `$a->balance + $a->reset()` and `f($a->balance, $a->reset())` the balance is read before the call, and the analysis keeps the value read then. The offsets of an assigned element are evaluated before the assigned expression, the object whose property is assigned after it, as in PHP.
 
+### Class constants
+
+`C::LIMIT`, `self::LIMIT` and constants of interfaces are supported in code, contracts and defaults when their value is certain: the class is declared once in the analysed source, and the constant is an expression of literals, supported operators and other such constants or enum cases. A constant takes its name from the class that declares it, a parent or an interface, and private and protected ones are only visible where PHP allows them. In contracts, class names must be fully qualified (`\App\Page::LIMIT`); `self` is not supported there.
+
+**Unknown**: `static::LIMIT`, `$object::LIMIT`, constants of classes outside the selected files, those that depend on themselves, use global constants, `new` or calls, or overflow.
+
 ### Null and nullable types
 
-A nullable parameter or return type (`?int`, `?bool`, `int|null`) admits `null` and the values of its inner type. `null` can be assigned, returned and compared: `$x === null`, `$x !== null`, and `$x === 5` for a nullable `$x`, are compared exactly, and a function declaring `?int` may return an `int` or `null`, as can a callee receiving them. A possibly null value used where `int` or `bool` is required, as in `$x + 1`, gives **unknown** (`Expected Int, got ?Int.`), since PHP would convert `null` instead of failing; comparisons with values of unrelated types (`$x === true` for an `int`, `$x === null` for an `int`) also give **unknown**. A variable's type must stay the same throughout a loop, so a variable holding `null` before a loop that assigns it an `int` gives **unknown**.
+A nullable parameter or return type (`?int`, `?bool`, `int|null`) admits `null` and the values of its inner type. `null` can be assigned, returned and compared: `$x === null`, `$x !== null`, and `$x === 5` for a nullable `$x`, are compared exactly, and a function declaring `?int` may return an `int` or `null`, as can a callee receiving them. A possibly null value used where `int` or `bool` is required, as in `$x + 1`, gives **unknown** (`Expected Int, got ?Int.`), since PHP would convert `null` instead of failing; a test that excludes `null` makes the value usable as non-null where it holds: after `if ($x === null) { return 0; }`, inside `if ($x !== null)`, and in the later operands of `$x !== null && $x > 3`, `$x === null || $x > 3`, a ternary or `match (true)`. Assigning the variable again ends this. Comparisons with values of unrelated types (`$x === true` for an `int`, `$x === null` for an `int`) also give **unknown**. A variable's type must stay the same throughout a loop, so a variable holding `null` before a loop that assigns it an `int` gives **unknown**.
 
 ### Conditional evaluation
 
@@ -355,6 +397,8 @@ A native `array` or `?array` parameter or return type needs a PHPDoc type giving
 
 The reserved contract function `\PHPVerify\nextKey($array)` gives the key `$array[] = ...` would use, computed by the same append semantics as the program: PHP's next free element, or 0 before any `int` key. It names this candidate key only and does not guarantee that an append succeeds: when the key is taken, as after `PHP_INT_MAX`, the append is unsafe. A list keeps no record of it, and `unset()` leaves it above the count, so a loop building a list with `$out[] = ...` states it to keep the list a list: `@invariant \array_is_list($out) && \PHPVerify\nextKey($out) === \count($out)`. Like `\PHPVerify\position()`, it exists only in contracts.
 
+An array that reaches analysed code must not hold PHP references, at any depth. PHP keeps them when it copies the array, so after `$row = [&$total]`, writing an element of a copy also changes `$total` and every other copy, which the model does not follow. Verified declarations cannot make such an array, since every construct creating a reference gives **unknown**; code outside them, such as an old function filling an array by reference, must not pass one on.
+
 ### Function calls
 
 A call is verified **modularly**, through the callee's contract, never by inlining its body. It is supported when it certainly invokes a declaration of the analysed files:
@@ -368,7 +412,7 @@ The callee must be annotated and **verified** in the same run; its contract is n
 1. the callee's preconditions, with the arguments substituted, must hold (otherwise `Cannot establish callee precondition.`);
 2. the result is a fresh value of the callee's return type about which only the callee's postconditions are known.
 
-**Default values.** An omitted argument takes the parameter's default, to which the callee's preconditions apply as to any argument. A default is an expression of literals and supported operators, such as `-5`, `60 * 60`, `'a' . 'b'` or `[1, 2]`, evaluated with the semantics of program code; property defaults follow the same rule. The declaration gives **unknown** when a default uses a constant, `new` or a call, may overflow or fail, or has another type, including `null` for a type not declared nullable. A default before a required parameter is never used, as in PHP. A declaration is verified for every value its precondition allows, not only for its defaults.
+**Default values.** An omitted argument takes the parameter's default, to which the callee's preconditions apply as to any argument. A default is an expression of literals and supported operators, such as `-5`, `60 * 60`, `'a' . 'b'` or `[1, 2]`, evaluated with the semantics of program code; property defaults follow the same rule. Class constants are supported as described below. The declaration gives **unknown** when a default uses a global constant, `new` or a call, may overflow or fail, or has another type, including `null` for a type not declared nullable. A default before a required parameter is never used, as in PHP. A declaration is verified for every value its precondition allows, not only for its defaults.
 
 Each call is a separate abstraction, so `f($x) === f($x)` holds only if `f`'s postconditions determine the result. Because the abstraction may admit results the callee never returns, a postcondition that does not follow from the callee contracts gives **unknown** (`Postconditions do not follow from the callee contracts.`), never disproved. Calls may appear wherever updates may, including nested calls (`f(g($x))`), assignments, conditions and as statements (`check($x);`). Each call spends one exploration step, and instantiated contracts are subject to the same expression limits as the caller.
 
@@ -376,7 +420,7 @@ Unsupported calls give **unknown**: unknown, unannotated, unverified or ambiguou
 
 Reading a variable that has no value on some reachable path produces **unknown** with a counterexample. Incrementing or compound-assigning such a variable reads it. A read on a path that the precondition and earlier conditions make unreachable is accepted. A read inside a short-circuited operand counts as reached.
 
-Not supported (always **unknown**): reference assignment (`=&`), the null-coalescing assignment `??=`, compound assignments whose operator is unsupported (`**=`, bitwise and shift assignments), `list()`/`[...]` destructuring, superglobals, order-dependent updates as described above, `global` and `static` variables.
+Not supported (always **unknown**): reference assignment (`=&`), compound assignments whose operator is unsupported (`**=`, bitwise and shift assignments), `list()`/`[...]` destructuring, superglobals, order-dependent updates as described above, `global` and `static` variables.
 
 Unsupported syntax, reachable overflow, uninitialized reads or fallthrough, contracts that may be undefined, inconsistent preconditions, exploration or expression-size limits and undecidable solver queries produce **unknown**, never verified. The message names the property that could not be established. A counterexample is expressed using solver variables prefixed with `v_`. Exit statuses are listed under [Running](#running).
 
@@ -464,7 +508,7 @@ Unit and backed enums declared in the source are types of their own with exactly
 
 In contracts and PHPDoc, write enum names fully qualified; `self` and `static` are rejected there. A counterexample shows a case as its position in the declaration, starting at 0.
 
-Always **unknown**: enums using traits, constants other than cases, `Status::class`, comparisons with `<` or loosely with Booleans, comparing an enum with a scalar or values of two different nullable enum types, `$status?->value`, `isset($status->value)`, `from()` in contracts, and arguments of `from()` and `tryFrom()` that are not of the backing type. As elsewhere, `if ($status === null)` does not make a nullable value usable as non-null in every construct; `??` does.
+Always **unknown**: enums using traits, `Status::class`, comparisons with `<` or loosely with Booleans, comparing an enum with a scalar or values of two different nullable enum types, `$status?->value`, `isset($status->value)`, `from()` in contracts, and arguments of `from()` and `tryFrom()` that are not of the backing type.
 
 ### Exceptions
 
@@ -539,9 +583,33 @@ final class Account
 
 Both methods verify. `deposit()` may read `$this->balance` in its precondition only because the constructor, and every method writing the property, is verified with a contract, which makes `Account` trusted (see the trust boundary below); without the constructor contract it gives **unknown**.
 
-**Model.** An object is identified by a reference into a symbolic heap, never copied as a value. Assigning, passing or returning an object copies the reference, so every variable naming the same object sees each change, and two object parameters may name the same object unless a precondition says otherwise. Each property has a value and, separately, an initialization state: reading an uninitialized typed property gives **unknown**. `new` allocates a reference distinct from every existing object, including parameters and objects reachable through their properties. Typed properties, nullable object references (`?Account`), promoted constructor properties, plain property assignments (compound assignments and increments of properties give **unknown**), `readonly`, visibility and `$this` are supported; property types follow the parameter types listed under [Supported subset](#supported-subset), plus final classes of the source.
+**Model.** An object is identified by a reference into a symbolic heap, never copied as a value. Assigning, passing or returning an object copies the reference, so every variable naming the same object sees each change, and two object parameters may name the same object unless a precondition says otherwise. Each property has a value and, separately, an initialization state: reading an uninitialized typed property gives **unknown**. `new` allocates a reference distinct from every existing object, including parameters and objects reachable through their properties. Typed properties, nullable object references (`?Account`), promoted constructor properties, property assignments, compound assignments (`+=`, `.=`, `??=` and others) and increments of properties, `readonly`, visibility and `$this` are supported; property types follow the parameter types listed under [Supported subset](#supported-subset), plus final classes of the source.
 
-**Trust boundary.** Objects are assumed to be created through their constructor and changed only through the analysed code: creation or modification by reflection, `Closure::bind()`, `bindTo()` or `call()`, unserialization or cloning lies outside the model, and code outside the analysed source must respect the preconditions of the constructors and methods it calls. Within that boundary, a function may assume that an object it receives is well formed — its private, protected and readonly properties are initialized and satisfy their declared refinements and invariants — only when its class is *trusted*: every method that may write its properties is verified with a contract, and so is its constructor — or it has none, its properties all have defaults without refinements, and it declares no invariants. A method may write properties when it assigns, increments, unsets or references one, returns or yields one by reference, passes one to a call, iterates by reference, may call `array_walk()`, `array_walk_recursive()` or `mb_convert_variables()`, or contains a closure, `eval`, `include` or `require`, whose code the analysis cannot see; such a method without a verified contract leaves the class untrusted. `array_walk()` and `mb_convert_variables()` write private properties from any code, so no class is trusted while any analysed code, inside or outside classes, may call one on an object: by name, by a string or callable naming it, or through a callable the analysis does not resolve, as in `$f($object)`, `\call_user_func($f, $object)` or `\Closure::fromCallable($f)($object)`, whose first argument, or one after the second, is not a literal. `ArrayObject`, `ArrayIterator` and `RecursiveArrayIterator` make the properties of an object they hold, private ones included, writable for any code, so no class is trusted either while analysed code extends one of them, names one in a string or with `::class`, or may give one an object: when it creates one, by `exchangeArray()`, or by calling its constructor or `__unserialize()` again. An unresolved callable may do so too, also through `__invoke()`, which therefore counts like `exchangeArray()`. A computed class name, as in `new $class($object)`, and a computed method name, as in `$o->$method($object)` or `[$o, $method]($object)`, may be one of these, so they count wherever an argument is not a literal, except for methods of `$this`. A literal is a scalar or an array of literals, since an array may hold objects. For a wrapper named in the code, only a literal array, an `(array)` cast and a property of `$this` declared as `array` are known not to be objects, so `new \ArrayIterator($this->items)` over such a property does not matter; a `RecursiveArrayIterator`, which also holds the objects among its elements, and `__unserialize()` always count. Use `foreach` and generators, or keep such code out of the run; code that is not analysed must do none of this either, nor supply the name of such a function, class or method to analysed code. A callable that analysed code only passes on to a function of PHP or to unseen code, as in `\array_map([$o, 'exchange' . 'Array'], $objects)`, is not found when its name is assembled. Results that rely on a class that turns out not to be trusted, or on a contract that is no longer verified, are revoked to **unknown** after all declarations are verified. A public mutable property can be unset or reassigned by unseen code, so reading it from an object the function did not create gives **unknown**; a violation that depends on the state of a supplied object is reported as **unknown**, not disproved, since that state may be unreachable.
+**Trust boundary.** Objects are assumed to be created through their constructor and changed only through the analysed code: whatever code outside the analysed source does except calling constructors and methods with their preconditions satisfied lies outside the model. That includes files it includes, objects restored from sessions and caches, which are taken to be as they were stored, and extensions that write memory, such as FFI. It must also not supply analysed code with the name of a function, class or method, a fetch mode or a reflection object listed below. Within that boundary, a function may assume that an object it receives is well formed — its private, protected and readonly properties are initialized and satisfy their declared refinements and invariants — only when its class is *trusted*: every method that may write its properties is verified with a contract, and so is its constructor — or it has none, its properties all have defaults without refinements, and it declares no invariants. A method may write properties when it assigns, increments, unsets or references one, returns or yields one by reference, passes one to a call, iterates by reference, contains a closure, `eval`, `include` or `require`, whose code the analysis cannot see, or contains code of the first two kinds below; such a method without a verified contract leaves the class untrusted. Results that rely on a class that turns out not to be trusted, or on a contract that is no longer verified, are revoked to **unknown** after all declarations are verified. A public mutable property can be unset or reassigned by unseen code, so reading it from an object the function did not create gives **unknown**; a violation that depends on the state of a supplied object is reported as **unknown**, not disproved, since that state may be unreachable.
+
+**Code that writes private state from anywhere.** Some facilities of PHP change private properties from any code or create objects without their constructor, so no class is trusted while the analysed code, inside or outside classes, may use one on an object. The message names every place. It counts as such a use to
+
+- call `array_walk()`, `array_walk_recursive()` or `mb_convert_variables()`, or name one in a string;
+- make PHP call a callable the source does not name, with a possible object: `$f($object)`, `$object |> $f`, `\call_user_func($f, $object)`, or a callback of `array_map()`, `array_filter()`, `array_reduce()`, `usort()`, `uasort()`, `array_udiff()`, `array_find()`, `iterator_apply()`, `CallbackFilterIterator`, `Fiber` and the others in `CallbackTable`. The callable may be one of the functions above, or a method such as `exchangeArray()`;
+- give an object to an `ArrayObject`, `ArrayIterator` or `RecursiveArrayIterator`, whose elements then are the properties of the object: by creating one, by `exchangeArray()`, or by calling its constructor or `__unserialize()` again. Extending one of these classes and naming one in a string or with `::class` count too, as do `__invoke()` and a computed class or method name with a possible object, `new $class($object)` or `$o->$method($object)`, except for methods of `$this`;
+- use reflection to write a property or create an object, or to call something with a possible object: `setValue()`, `setRawValue()`, `newInstanceWithoutConstructor()`, lazy objects, `invoke()`, `invokeArgs()`, `newInstance()` and `newInstanceArgs()`. Of these, names that other classes use too count only if the analysed code mentions reflection or contains `new $class`; then every computed call counts, even without an object;
+- restore objects with `unserialize()`, `igbinary_unserialize()`, `msgpack_unpack()`, `session_decode()` or the method `unserialize()` of another object, unless the option `allowed_classes`, written in place, is `false` or lists only classes outside the analysed code;
+- fetch database rows into a class that is analysed or not named: `fetchObject()`, `mysqli_fetch_object()`, `pg_fetch_object()` and the modes `PDO::FETCH_CLASS` and, with a callable that is not written in place, `PDO::FETCH_FUNC`. The same holds for the `classmap` of `SoapClient`. PHP sets the properties before the constructor runs, or without one;
+- run code with `eval`;
+- bind a closure with `Closure::bind()`, `bindTo()` or `call()`, if any closure of the analysed code may write a property;
+- give a class another name with `class_alias()`, if the source does not name the class or it is one of PHP's mentioned here.
+
+These do not count:
+
+- `clone $object`, since a copy satisfies whatever the original does. `clone($object, [...])` of PHP 8.5 writes properties: it counts as a write where it stands in a class or closure, and a class with an invariant or refinement and a `public(set) readonly` property is never trusted.
+- Reflection that only reads.
+- Callables the source names: literal strings, `strlen(...)`, `[$this, 'compare']`, `$this->compare(...)` and closures written in place, also in a local variable that is only assigned such values, compared and called.
+- Calls with literals only. Numbers, casts to `int`, `float` or `bool`, literal strings and arrays of these are literals; a string that is computed or cast is not, since it may name `call_user_func()`, which calls the next argument.
+- A call with exactly one positional argument of a by-value parameter declared `\Closure` that is only called and compared, as `$next($request)` in a middleware or `\array_map($callback, $this->items)`, unless analysed code makes a closure of a callable it does not name, as `$g(...)` or `\Closure::fromCallable($g)` do. The functions above need two arguments.
+- Callbacks that receive only keys or strings, as those of `uksort()` and `preg_replace_callback()`.
+- For a wrapper named in the code, a literal array, an `(array)` cast and a property of `$this` declared `array`, so `new \ArrayIterator($this->items)` over such a property does not matter. A `RecursiveArrayIterator`, which also holds the objects among its elements, and `__unserialize()` always count.
+
+Declare a callback as `\Closure` where one value is passed to it, use `foreach` and generators, or [keep such code out of the run](#existing-applications); then it is code outside the analysed source, which must leave these objects alone.
 
 **Property visibility.** Reading and writing a property are decided separately. A write needs the property's set visibility: the one declared with PHP 8.4's `private(set)`, `protected(set)` or `public(set)`, otherwise its ordinary visibility, which `readonly` narrows to `protected(set)`. A `readonly` property can therefore be initialized only from within its class, even on a new object, unless it is declared `public(set)`. A write PHP would reject gives **unknown**. A `readonly` or `private(set)` reference protects only the reference: the object it names can still change through its own accessible properties. Asymmetric visibility is parsed only when the parser targets PHP 8.4 or later, as the default one does when it runs there.
 
@@ -669,16 +737,16 @@ Class names end with their role (`…Rule`, `…Handler`, `…Data`, `…Enum`, 
 | `src/Runner/` | `VerificationRunner` and `GenerationRunner`, which every entry point uses: configuration, source discovery, generated files (`TestFileStore`), and the reports in `Report/`. `StandaloneApplication` is the `phpverify` executable with its help. |
 | `src/Generation/` | Test generation without PHPUnit: `TestPlanner`, inputs (`InputGenerator`, `ObjectBuilder`), object states (`StateEstablisher`, `SequenceExplorer`), what is observed after a call (`StateProber`), their `Value/`s and established outcomes (`Expectation/`). `PhpUnit/` renders the plans. |
 | `src/Bridge/` | Optional console commands shared by the Laravel service provider and the Symfony bundle. |
-| `src/Analysis/Heap/` | The symbolic heap (`HeapScope`), modification frames (`FrameResolver`), loop heap effects and class trust. |
-| `src/Analysis/Compiler/` | `ExpressionCompiler`, `ExpressionRuleInterface` and `EvaluationOrderInterface`; `Rule/` holds one rule per expression kind, `Builtin/` the built-in functions and their registry. |
+| `src/Analysis/Heap/` | The symbolic heap (`HeapScope`), modification frames (`FrameResolver`), loop heap effects, class trust and the scanners finding code that may change any object: `InvocationReader` tells which callables code makes PHP call, `CallbackTable` which functions of PHP call one. `ForeignWriteScanner` in `src/Verification/` combines them. |
+| `src/Analysis/Compiler/` | `ExpressionCompiler`, `ExpressionRuleInterface` and `EvaluationOrderInterface`; `EvaluationContext`, the conditions under which the compiled code runs; `Rule/` holds one rule per expression kind, `Builtin/` the built-in functions and their registry. |
 | `src/Analysis/Call/` | `CallResolverInterface`, through which the analysis obtains callee contracts, and `QueryResolverInterface`, through which contracts obtain the values of queries. |
 | `src/Analysis/Loop/` | `LoopContractResolverInterface`, through which the analysis obtains loop invariants and measures, and the optional `LoopObjectResolverInterface` for class invariants and transitions in loops. |
-| `src/Analysis/Execution/` | `ExecutionEngine`, `ControlFlowExecutor`, `ProofObligationCollector`, and the handler and context interfaces; `Handler/` holds one handler per statement kind, `Completion/` the constructs receiving returns, exceptions, breaks and continues, `Loop/` the iteration checks. |
+| `src/Analysis/Execution/` | `ExecutionEngine`, `ControlFlowExecutor`, `SideEffectEvaluator`, `PropertyWriter`, `ProofObligationCollector`, and the handler and context interfaces; `Handler/` holds one handler per statement kind, `Completion/` the constructs receiving returns, exceptions, breaks and continues, `Loop/` the iteration checks. |
 | `src/Analysis/Semantics/` | Integer semantics: bounded for program code, mathematical for contracts. |
 | `src/Analysis/Policy/` | Overridable defaults: integer range, analysis limits, which variables count as locals, which function or static method a call certainly invokes. |
-| `src/Analysis/{Data,Enum,Exception,Smt}/` | Immutable values, enums, analysis exceptions, and the SMT-LIB term builder. |
+| `src/Analysis/{Data,Enum,Exception,Smt}/` | Immutable values, enums, analysis exceptions, and building (`SmtBuilder`) and reading (`SmtTerm`) SMT-LIB terms. |
 | `src/Contract/` | Reading signatures and contract attributes, with `Data/`, `Enum/` and `Policy/` subfolders. |
-| `src/Verification/` | Checking the collected proof obligations with the solver; the declarations of a source, verified results and the contract-based call resolver. |
+| `src/Verification/` | The parts `FunctionVerifier` combines: contract clauses, object state (`AnalysisHeaps`), constructors, what holds at every exit (`ExitObligations`), checking the collected proof obligations, results and counterexamples (`ResultWriter`); the declarations of a source, verified results, class trust and the contract-based call resolver. |
 | `src/Solver/` | The solver interface and the Z3 integration. |
 
 ### Extending
@@ -704,7 +772,7 @@ Defaults are methods, not constants, and every collaborator is passed into its c
 - **`self`:** `SourceVerifier` replaces `self` in classes by the class name with `SelfTypeResolver`, a visitor to traverse with after php-parser's `NameResolver`. Code that passes its own syntax tree to `FunctionVerifier` must do so too, or `self` in classes gives **unknown**.
 - **Objects:** `ClassRegistry` decides which classes are supported (`unsupportedDeclaration()`, `supportedMagicMethods()`, `assertInvariantSupported()`, `assertTransitionSupported()`); override `FunctionVerifier::classes()` to supply another. `FunctionVerifier::frameResolver()` returns the `FrameResolver` that turns `#[Modifies]` targets into heap entries (`entry()`); `classTrust()` the `ClassTrustInterface` deciding which classes' objects may be assumed well formed (default `ScopeClassTrust`); `invariants()` the `InvariantChecker` building invariant and transition conditions; `compatibility()` the `ContractCompatibility` relating implementations to interface contracts. `HeapScope` takes a `LoopHeapEffects`, whose `changes()`, `allocates()` and `mayCallUserCode()` decide whether a loop changes object state, using `PropertyWriteScanner::isWrite()`. A `LoopHeapEffects` that wrongly reports a loop as leaving object state unchanged is caught at the loop's back edges and gives **unknown**. Replacing the frame, trust, invariant or compatibility services moves the trust boundary itself, which the analysis cannot check.
 - **Entry points and reports:** call `VerificationRunner::run()` with a `RunRequestData` and a `ReportOutputInterface`, or `verify()` for the `ReportData` alone, which a `ReporterInterface` presents.
-- **Enums:** `ClassRegistry::enums()` returns the `EnumRegistry` deciding which enums are supported. `EnumType` is their type, `EnumScope` (`enums:` of `ExpressionCompiler`) gives the rules the enums of the analysed source.
+- **Enums:** `ClassRegistry::enums()` returns the `EnumRegistry` deciding which enums are supported. `EnumType` is their type, `NameScope` (`names:` of `ExpressionCompiler`) tells the rules which enum or class constant a name of the analysed source denotes.
 - **Test generation:** `SourceVerifier::explore()` returns the `ExplorationData` of a verified declaration: its paths, preconditions and symbols. `SourceVerifier::probe()` explores code calling it, in which calls stand for their contracts. `TestPlanner::create()` takes a `GenerationLimitsPolicy` (solver calls, inputs, objects, nesting, compared elements, repetitions, for object states: calls, states, argument lists and solver calls; for the state after a call: observations and solver calls; and seconds) and a `CandidateValuePolicy`, whose `representative()` and `boundary()` choose the values to try; a new kind of value implements `ValueInterface`, or `TermValueInterface` when one term denotes it. A `TestPlanData` does not depend on PHPUnit, so another writer can replace `TestClassRenderer`.
 - **Wiring:** pass replacements into `FunctionVerifier` and `SourceVerifier`; omitted arguments use the defaults.
 - **Ordering:** handlers and rules are tried in list order and the first whose `supports()` accepts the node is used. Prepend an entry to override a built-in, append it to cover nodes the built-ins leave unclaimed, or pass a complete list to replace the defaults. A node no entry supports gives `unknown`.
@@ -781,6 +849,7 @@ Provisional milestones, not release commitments. Actual versions follow the chan
 | 0.10.0 | Enums and automated test generation |
 | 0.11.0 | Application state and UI model verification |
 | 0.12.0 | Onboarding, command help and diagnostics (current) |
+| Unreleased | Findings of the first pilot: outcome coverage, class constants, property updates, counterexamples |
 | 1.0.0 | Stable, independently validated public API |
 
 ## License

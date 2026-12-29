@@ -7,7 +7,7 @@ namespace PHPVerify\Analysis\Compiler\Rule;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
-use PHPVerify\Analysis\Compiler\EnumScope;
+use PHPVerify\Analysis\Compiler\NameScope;
 use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
@@ -25,10 +25,10 @@ use PHPVerify\Analysis\Type\EnumType;
 class EnumStaticCallRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
     /**
-     * @param EnumScope $enums Enums of the current analysis.
+     * @param NameScope $names Names of the current analysis.
      * @param FunctionCallPolicy $functions Policy deciding whether arguments bind by position.
      */
-    public function __construct(private readonly EnumScope $enums, private readonly FunctionCallPolicy $functions = new FunctionCallPolicy()) {}
+    public function __construct(private readonly NameScope $names, private readonly FunctionCallPolicy $functions = new FunctionCallPolicy()) {}
 
     /**
      * Accepts `cases()` of an enum and `tryFrom()` of a backed enum of the source.
@@ -81,6 +81,6 @@ class EnumStaticCallRule implements ExpressionRuleInterface, EvaluationOrderInte
      */
     private function enum(Expr $node): ?EnumType
     {
-        return $node instanceof Expr\StaticCall && $node->class instanceof Name ? $this->enums->named($node->class) : null;
+        return $node instanceof Expr\StaticCall && $node->class instanceof Name ? $this->names->enum($node->class) : null;
     }
 }

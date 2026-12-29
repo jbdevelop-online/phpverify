@@ -135,7 +135,7 @@ final class DefaultParameterTest extends TestCase
         yield 'null by expression' => ['int $x = null ?? null', 'Expected Int'];
         yield 'wrong type' => ["int \$x = '1'", 'Expected Int'];
         yield 'constant' => ['int $x = PHP_INT_SIZE', 'Expr_ConstFetch'];
-        yield 'class constant' => ['int $x = Foo::BAR', 'Expr_ClassConstFetch'];
+        yield 'constant of an undeclared class' => ['int $x = Foo::BAR', 'not declared in the analysed source'];
         yield 'float' => ['int $x = 1.0', 'Scalar_Float'];
         yield 'call' => ['int $x = \abs(1)', 'call in a constant expression'];
         yield 'object' => ['int $x = 1, ?Foo $y = new Foo()', ''];

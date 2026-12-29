@@ -20,6 +20,11 @@ final class ProofObligationCollector
     /** @var array<string, array<string, list<string>>> */
     private array $subjects = [];
 
+    /** @var array<string, array<int, list<string>>> */
+    private array $lines = [];
+
+    private ?int $line = null;
+
     /**
      * @param SymbolicSizeBudget $size Budget charged for every recorded condition.
      */
@@ -35,7 +40,7 @@ final class ProofObligationCollector
     public function add(ObligationEnum $obligation, string $path, ?string $subject = null): void
     {
         $this->size->reserve($path);
-        $this->conditions[$obligation->name][] = $path;
+        $this->record($obligation, $path);
         if ($subject !== null) {
             $this->subjects[$obligation->name][$subject][] = $path;
         }
@@ -96,7 +101,34 @@ final class ProofObligationCollector
     public function addViolation(ObligationEnum $obligation, string $path, string $condition): void
     {
         $this->size->reserve($path, $condition);
-        $this->conditions[$obligation->name][] = SmtBuilder::and($path, SmtBuilder::not($condition));
+        $this->record($obligation, SmtBuilder::and($path, SmtBuilder::not($condition)));
+    }
+
+    /**
+     * Names the line of the statement that the following conditions belong to.
+     *
+     * @param int|null $line Line, or null outside statements.
+     * @return int|null Line named before.
+     */
+    public function at(?int $line): ?int
+    {
+        [$outer, $this->line] = [$this->line, $line];
+
+        return $outer;
+    }
+
+    /**
+     * Stores a violating path condition with the current line.
+     *
+     * @param ObligationEnum $obligation Violated property.
+     * @param string $condition SMT path condition.
+     */
+    private function record(ObligationEnum $obligation, string $condition): void
+    {
+        $this->conditions[$obligation->name][] = $condition;
+        if ($this->line !== null) {
+            $this->lines[$obligation->name][$this->line][] = $condition;
+        }
     }
 
     /**
@@ -137,5 +169,16 @@ final class ProofObligationCollector
     public function subjects(ObligationEnum $obligation): array
     {
         return $this->subjects[$obligation->name] ?? [];
+    }
+
+    /**
+     * Groups the violating path conditions of a property by the line of the statement they belong to.
+     *
+     * @param ObligationEnum $obligation Property to look up.
+     * @return array<int, list<string>> SMT path conditions by line; conditions about the function as a whole are left out.
+     */
+    public function lines(ObligationEnum $obligation): array
+    {
+        return $this->lines[$obligation->name] ?? [];
     }
 }

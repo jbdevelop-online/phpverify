@@ -7,9 +7,12 @@ namespace PHPVerify\Generation;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Generation\Data\InputData;
 use PHPVerify\Generation\Data\InputSelectionData;
 use PHPVerify\Generation\Data\MaterialData;
+use PHPVerify\Generation\Data\OutcomeCoverageData;
+use PHPVerify\Generation\Enum\CoverageEnum;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
@@ -20,9 +23,9 @@ use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Verification\Data\ExplorationData;
 
 /**
- * Selects inputs of a function: one for each symbolic path found feasible, then the boundary values of every parameter.
+ * Selects inputs of a function: one for each outcome found feasible, then those at which an outcome is about to change, then the boundary values of every parameter.
  *
- * The paths are symbolic, so inputs for all of them do not cover every execution of the function.
+ * The outcomes are symbolic, so inputs for all of them do not cover every execution of the function.
  */
 class InputGenerator
 {
@@ -31,12 +34,14 @@ class InputGenerator
      * @param GenerationLimitsPolicy $limits Most inputs.
      * @param CandidateValuePolicy $candidates Values to try.
      * @param WitnessFinder $witnesses Finds the arguments that reach a goal.
+     * @param OutcomeReader $outcomes Distinguishes the outcomes to reach.
      */
     public function __construct(
         private readonly GenerationSolver $solver,
         private readonly GenerationLimitsPolicy $limits,
         private readonly CandidateValuePolicy $candidates,
         private readonly WitnessFinder $witnesses,
+        private readonly OutcomeReader $outcomes = new OutcomeReader(),
     ) {}
 
     /**
@@ -54,26 +59,35 @@ class InputGenerator
     {
         $fixed = $receiver === null ? [] : ['this' => $receiver];
         $limit ??= $this->limits->maxInputs();
-        $inputs = $notes = [];
+        $inputs = $notes = $coverage = $missed = [];
+        $outcomes = $receiver === null ? $this->outcomes->outcomes($exploration) : $this->outcomes->returnPaths($exploration);
         try {
-            foreach ($this->goals($exploration, $receiver === null) as $purpose => $path) {
+            foreach ($outcomes as $purpose => $condition) {
                 if (count($inputs) >= $limit) {
-                    $notes[] = "Further paths were not tried: the limit of {$limit} inputs was reached.";
+                    $notes[] = "Further outcomes were not tried: the limit of {$limit} inputs was reached.";
                     break;
                 }
-                $values = $this->witnesses->find($exploration, $path, $material, $fixed);
+                $values = $this->witnesses->find($exploration, $condition, $material, $fixed);
                 if ($values !== null) {
-                    self::add($inputs, new InputData($values, $purpose));
-                } elseif ($this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $path))->status !== SolverStatus::Unsatisfiable) {
+                    $input = self::add($inputs, new InputData($values, $purpose));
+                    $coverage[$purpose] = $this->isCertain($exploration, $input, $condition) ? new OutcomeCoverageData($purpose, CoverageEnum::Covered, $input) : new OutcomeCoverageData($purpose, CoverageEnum::Unresolved);
+                } elseif ($this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition))->status !== SolverStatus::Unsatisfiable) {
                     $notes[] = "No input found for the {$purpose}.";
+                    $missed[] = $condition;
+                } else {
+                    $coverage[$purpose] = new OutcomeCoverageData($purpose, CoverageEnum::Unreachable);
                 }
             }
-            foreach ($inputs === [] ? [] : $this->boundaries($exploration, $material, $inputs[array_key_first($inputs)], $fixed) as [$name, $value]) {
+            $bases = array_values($inputs);
+            if ($receiver === null) {
+                $this->addEdges($inputs, $notes, $exploration, $material, $outcomes, $coverage, $limit);
+            }
+            foreach ($bases === [] ? [] : $this->boundaries($exploration, $material, $bases[0], $fixed) as $turn => [$name, $value]) {
                 if (count($inputs) >= $limit) {
                     $notes[] = "Further boundary values were not tried: the limit of {$limit} inputs was reached.";
                     break;
                 }
-                $values = $this->atBoundary($exploration, $material, $inputs[array_key_first($inputs)], [...$fixed, $name => $value]);
+                $values = $this->atBoundary($exploration, $material, $bases[$turn % count($bases)], [...$fixed, $name => $value]);
                 if ($values !== null) {
                     self::add($inputs, new InputData($values, "boundary value {$value->code()} of \${$name}"));
                 }
@@ -85,27 +99,117 @@ class InputGenerator
             $notes[] = 'Further inputs were not tried. ' . $exception->getMessage();
         }
 
-        return new InputSelectionData(array_values($inputs), $notes);
+        return new InputSelectionData(
+            array_values($inputs),
+            $notes,
+            array_map(static fn (string $purpose): OutcomeCoverageData => $coverage[$purpose] ?? new OutcomeCoverageData($purpose, CoverageEnum::Unresolved), array_keys($outcomes)),
+            $missed,
+        );
     }
 
     /**
-     * Lists the path conditions to reach.
+     * Adds inputs at which an outcome is about to change: one for each such condition, then more for those about the receiver's state.
+     *
+     * The latter are met again in every state of the receiver, starting with the states the most method calls reach,
+     * since only these tell a state that was built up from one that was replaced. They take at most half of what the
+     * limit leaves, so that the boundary values of the parameters keep their share.
+     *
+     * @param array<string, InputData> $inputs Inputs by description, which are added to.
+     * @param list<string> $notes Notes, which are added to.
+     * @param ExplorationData $exploration Explored function.
+     * @param MaterialData $material Literals and objects to use.
+     * @param array<string, string> $outcomes Boolean SMT condition by description.
+     * @param array<string, OutcomeCoverageData> $coverage What is known about them.
+     * @param int $limit Most inputs.
+     * @throws UnsupportedException When a parameter's type has no supported values.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function addEdges(array &$inputs, array &$notes, ExplorationData $exploration, MaterialData $material, array $outcomes, array $coverage, int $limit): void
+    {
+        foreach ($this->edges($exploration, $outcomes, $coverage) as $purpose => $edge) {
+            if (count($inputs) >= $limit) {
+                $notes[] = "Further boundaries of outcomes were not tried: the limit of {$limit} inputs was reached.";
+
+                return;
+            }
+            $values = $this->isMet($exploration, $inputs, $edge) ? null : $this->witnesses->find($exploration, $edge, $material);
+            if ($values !== null) {
+                self::add($inputs, new InputData($values, $purpose));
+            }
+        }
+        $subject = $exploration->signature->parameters['this'] ?? null;
+        $states = $subject === null ? [] : $material->objects[ObjectType::of($subject->sort)?->key] ?? [];
+        usort($states, static fn (ObjectValue $left, ObjectValue $right): int => count($right->calls) <=> count($left->calls));
+        $share = intdiv(count($inputs) + $limit, 2);
+        foreach ($states as $state) {
+            foreach ($this->edges($exploration, $outcomes, $coverage, $subject->term) as $purpose => $edge) {
+                if (count($inputs) >= $share) {
+                    return;
+                }
+                $values = $this->witnesses->find($exploration, $edge, $material, ['this' => $state]);
+                if ($values !== null) {
+                    self::add($inputs, new InputData($values, $purpose));
+                }
+            }
+        }
+    }
+
+    /**
+     * Lists the conditions under which the covered outcomes and the preconditions are about to change, one of each in turn.
      *
      * @param ExplorationData $exploration Explored function.
-     * @param bool $throwing Whether to include the paths that throw.
-     * @return array<string, string> Boolean SMT condition by description.
+     * @param array<string, string> $outcomes Boolean SMT condition by description.
+     * @param array<string, OutcomeCoverageData> $coverage What is known about them.
+     * @param string $about Term the changing comparison must contain; the empty string for all.
+     * @return iterable<string, string> Boolean SMT condition by description, which may repeat.
      */
-    private function goals(ExplorationData $exploration, bool $throwing): array
+    private function edges(ExplorationData $exploration, array $outcomes, array $coverage, string $about = ''): iterable
     {
-        $goals = [];
-        foreach ($exploration->returns as $index => $return) {
-            $goals['return path ' . ($index + 1)] = $return->point->path;
+        $edges = [];
+        foreach ($outcomes as $purpose => $condition) {
+            if (($coverage[$purpose] ?? null)?->coverage === CoverageEnum::Covered) {
+                $edges[$purpose] = $this->outcomes->edges($condition, $about);
+            }
         }
-        foreach ($throwing ? $exploration->throws : [] as $index => $throw) {
-            $goals['exceptional path ' . ($index + 1)] = $throw->point->path;
+        $edges['preconditions'] = $this->outcomes->edges($exploration->precondition, $about, true);
+        for ($index = 0; $index < max(array_map(count(...), $edges)); ++$index) {
+            foreach ($edges as $purpose => $conditions) {
+                if (isset($conditions[$index])) {
+                    yield "boundary of the {$purpose}" => $conditions[$index];
+                }
+            }
         }
+    }
 
-        return $goals;
+    /**
+     * Tells whether one of the inputs already meets a condition.
+     *
+     * @param ExplorationData $exploration Explored function.
+     * @param array<string, InputData> $inputs Inputs.
+     * @param string $condition Boolean SMT condition.
+     * @return bool Whether one may; the inputs need no further one then.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function isMet(ExplorationData $exploration, array $inputs, string $condition): bool
+    {
+        $any = SmtBuilder::or(...array_values(array_map(static fn (InputData $input): string => $input->matches($exploration), $inputs)));
+
+        return $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition, $any));
+    }
+
+    /**
+     * Tells whether a call certainly has an outcome, which it need not where the contracts of callees or loops allow several.
+     *
+     * @param ExplorationData $exploration Explored function.
+     * @param InputData $input Arguments that may have the outcome.
+     * @param string $condition Boolean SMT condition of the outcome.
+     * @return bool True when no other outcome is possible.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function isCertain(ExplorationData $exploration, InputData $input, string $condition): bool
+    {
+        return $exploration->abstractions === []
+            || $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $input->matches($exploration), SmtBuilder::not($condition)))->status === SolverStatus::Unsatisfiable;
     }
 
     /**
@@ -183,9 +287,10 @@ class InputGenerator
      *
      * @param array<string, InputData> $inputs Inputs by description.
      * @param InputData $input Input.
+     * @return InputData Input with these arguments among the inputs.
      */
-    private static function add(array &$inputs, InputData $input): void
+    private static function add(array &$inputs, InputData $input): InputData
     {
-        $inputs[$input->describe()] ??= $input;
+        return $inputs[$input->describe()] ??= $input;
     }
 }

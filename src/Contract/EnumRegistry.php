@@ -69,6 +69,16 @@ class EnumRegistry implements EnumModelsInterface
     }
 
     /**
+     * Lists the declared enums.
+     *
+     * @return array<string, Stmt\Enum_|null> Declarations by lower-case fully qualified name; null for a name declared more than once.
+     */
+    public function declarations(): array
+    {
+        return $this->declarations;
+    }
+
+    /**
      * Returns the declaration of the enum declaring a method.
      *
      * @param Stmt\ClassMethod $method Method declaration.

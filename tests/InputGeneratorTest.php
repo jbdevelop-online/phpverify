@@ -52,13 +52,13 @@ final class InputGeneratorTest extends TestCase
      */
     public static function selections(): iterable
     {
-        yield 'one input per path, then boundaries of each parameter in turn' => [
+        yield 'one input per outcome, then those about to change it, then boundaries of each parameter in turn' => [
             '#[\PHPVerify\Requires(\'$q >= 0 && $s >= 0\')] #[\PHPVerify\Ensures(\'$result === $s - $q\')] #[\PHPVerify\Throws(\DomainException::class)] function f(int $q, int $s): int { if ($q > $s) { throw new \DomainException(); } return $s - $q; }',
-            ['$q = 3, $s = 5', '$q = 3, $s = 0', '$q = 5, $s = 5', '$q = 3, $s = 3', '$q = 6, $s = 5', '$q = 3, $s = 4'],
+            ['$q = 3, $s = 5', '$q = 3, $s = 0', '$q = 3, $s = 3', '$q = 3, $s = 2', '$q = 5, $s = 5', '$q = 6, $s = 5'],
         ];
         yield 'literals and their neighbours' => [
             '#[\PHPVerify\Ensures(\'$result === ($x >= 18)\')] function f(int $x): bool { return $x >= 18; }',
-            ['$x = 3', '$x = 18', '$x = 19', '$x = 17', '$x = 0', '$x = 1', '$x = -1', '$x = \PHP_INT_MAX', '$x = \PHP_INT_MIN'],
+            ['$x = 18', '$x = 3', '$x = 17', '$x = 19', '$x = 0', '$x = 1', '$x = -1', '$x = \PHP_INT_MAX', '$x = \PHP_INT_MIN'],
         ];
         yield 'negative literals' => [
             '#[\PHPVerify\Ensures(\'true\')] function f(int $x): int { if ($x < -40) { return 1; } return 2; }',
@@ -82,16 +82,16 @@ final class InputGeneratorTest extends TestCase
         ];
         yield 'enum cases' => [
             'enum Suit { case Hearts; case Spades; case Clubs; } #[\PHPVerify\Ensures(\'true\')] function f(?Suit $s, bool $b): int { if ($b && $s === Suit::Clubs) { return 1; } return 2; }',
-            ['$s = \Suit::Clubs, $b = true', '$s = \Suit::Hearts, $b = false', '$s = null, $b = true', '$s = \Suit::Hearts, $b = true', '$s = \Suit::Clubs, $b = false', '$s = \Suit::Spades, $b = true'],
+            ['$s = \Suit::Clubs, $b = true', '$s = \Suit::Hearts, $b = false', '$s = null, $b = true', '$s = \Suit::Hearts, $b = true', '$s = \Suit::Spades, $b = true', '$s = \Suit::Clubs, $b = false'],
         ];
         yield 'strings of the source and strings of the lengths it names' => [
             '#[\PHPVerify\Ensures(\'true\')] function f(string $s): int { if ($s === "vip") { return 1; } if (\strlen($s) > 3) { return 2; } return 3; }',
-            ["\$s = 'vip'", "\$s = 'hello'", "\$s = 'abc'", "\$s = ''", "\$s = '0'", "\$s = ' '", "\$s = 'a'", "\$s = 'aa'", "\$s = 'aaa'", "\$s = 'aaaa'"],
+            ["\$s = 'vip'", "\$s = 'hello'", "\$s = 'abc'", "\$s = 'aaaa'", "\$s = ''", "\$s = '0'", "\$s = ' '", "\$s = 'a'", "\$s = 'aa'", "\$s = 'aaa'"],
         ];
         yield 'no parameters' => ['#[\PHPVerify\Ensures(\'$result === 1\')] function f(): int { return 1; }', ['']];
         yield 'exceptional paths of calls' => [
             'enum Rank: int { case Low = 1; case High = 40; } #[\PHPVerify\Ensures(\'true\')] #[\PHPVerify\Throws(\ValueError::class)] function f(int $x): Rank { return Rank::from($x); }',
-            ['$x = 1', '$x = 3', '$x = 0'],
+            ['$x = 1', '$x = 40', '$x = 3'],
         ];
     }
 
@@ -140,18 +140,18 @@ final class InputGeneratorTest extends TestCase
     public function testLimitsStopGenerationAndKeepTheInputsFound(): void
     {
         $source = '#[\PHPVerify\Ensures(\'true\')] function f(int $x, int $y): int { return $x > $y ? 1 : 2; }';
-        $calls = $this->select($source, new GenerationLimitsPolicy(solverCalls: 6));
+        $calls = $this->select($source, new GenerationLimitsPolicy(solverCalls: 12));
         $inputs = $this->select($source, new GenerationLimitsPolicy(inputs: 4));
 
         self::assertGreaterThan(0, count($calls->inputs));
         self::assertLessThan(count($this->select($source)->inputs), count($calls->inputs));
-        self::assertStringContainsString('limit of 6 solver queries', $calls->notes[0]);
+        self::assertStringContainsString('limit of 12 solver queries', $calls->notes[0]);
         self::assertCount(4, $inputs->inputs);
         self::assertStringContainsString('limit of 4 inputs', $inputs->notes[0]);
 
         $paths = $this->select('#[\PHPVerify\Ensures(\'true\')] function f(int $x): int { if ($x > 3) { return 1; } return 2; }', new GenerationLimitsPolicy(inputs: 1));
         self::assertCount(1, $paths->inputs);
-        self::assertStringContainsString('Further paths were not tried', $paths->notes[0]);
+        self::assertStringContainsString('Further outcomes were not tried', $paths->notes[0]);
     }
 
     public function testUndecidedQueriesAreNeverTakenForInputs(): void

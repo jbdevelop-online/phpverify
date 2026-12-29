@@ -17,7 +17,7 @@ use PHPVerify\Analysis\Compiler\Rule\CoalesceRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
 use PHPVerify\Analysis\Compiler\Rule\ConcatRule;
 use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
-use PHPVerify\Analysis\Compiler\Rule\EnumCaseRule;
+use PHPVerify\Analysis\Compiler\Rule\ClassConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\EnumStaticCallRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
@@ -48,6 +48,7 @@ use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Type\NullableType;
 
 /**
  * Compiles PHP expressions by dispatching each node to the first rule that supports it.
@@ -57,7 +58,7 @@ class ExpressionCompiler
     /** @var list<ExpressionRuleInterface> */
     private readonly array $rules;
 
-    private ?SymbolicStateData $scope = null;
+    private readonly EvaluationContext $evaluation;
 
     /**
      * @param IntegerSemanticsInterface $integers ArithmeticRule safety semantics.
@@ -67,7 +68,7 @@ class ExpressionCompiler
      * @param FunctionCallPolicy $functions Policy deciding which function or static method a call certainly invokes.
      * @param BuiltinFunctionRegistry $builtins Supported built-in global functions.
      * @param HeapScope $heaps Heap services of the current analysis; share it with the contract compiler.
-     * @param EnumScope $enums Enums the current analysis may name; share it with the contract compiler.
+     * @param NameScope $names Enums and class constants the current analysis may name; share it with the contract compiler.
      * @param QueryScope $queries Query methods contracts may call; only the rules of the contract compiler use it.
      */
     public function __construct(
@@ -78,9 +79,10 @@ class ExpressionCompiler
         private readonly FunctionCallPolicy $functions = new FunctionCallPolicy(),
         private readonly BuiltinFunctionRegistry $builtins = new BuiltinFunctionRegistry(),
         private readonly HeapScope $heaps = new HeapScope(),
-        private readonly EnumScope $enums = new EnumScope(),
+        private readonly NameScope $names = new NameScope(),
         private readonly QueryScope $queries = new QueryScope(),
     ) {
+        $this->evaluation = new EvaluationContext();
         $this->rules = $rules ?? $this->defaultRules();
     }
 
@@ -122,8 +124,10 @@ class ExpressionCompiler
     public function compile(Expr $node, array $variables): ExpressionData
     {
         $expression = $variables[self::evaluatedName($node)] ?? $this->ruleFor($node)->compile($node, $variables, $this);
+        $this->evaluation->record($node, $expression);
+        $narrows = $expression->sort instanceof NullableType && !$expression->present && $this->evaluation->excludes($expression->sort->nullness($expression->term));
 
-        return $this->bounded($expression);
+        return $this->bounded($narrows ? $expression->present() : $expression);
     }
 
     /**
@@ -160,13 +164,7 @@ class ExpressionCompiler
      */
     public function inScope(SymbolicStateData $state, \Closure $compilation): mixed
     {
-        $outer = $this->scope;
-        $this->scope = $state;
-        try {
-            return $this->heaps->within($state->heap, $compilation, $state->path);
-        } finally {
-            $this->scope = $outer;
-        }
+        return $this->evaluation->inState($state, fn (): mixed => $this->heaps->within($state->heap, $compilation, $state->path));
     }
 
     /**
@@ -183,7 +181,7 @@ class ExpressionCompiler
     {
         return isset($variables[$name])
             ? InitializationEnum::Initialized
-            : $this->scope?->initialization($name) ?? InitializationEnum::Potential;
+            : $this->evaluation->state()?->initialization($name) ?? InitializationEnum::Potential;
     }
 
     /**
@@ -237,6 +235,16 @@ class ExpressionCompiler
     }
 
     /**
+     * Returns the conditions under which the code being compiled is evaluated.
+     *
+     * @return EvaluationContext Conditions of the current analysis; rules compile conditional operands under its assuming().
+     */
+    public function evaluation(): EvaluationContext
+    {
+        return $this->evaluation;
+    }
+
+    /**
      * Returns the analysis limits shared with statement execution.
      *
      * @return AnalysisLimitsPolicy Expression-size and exploration limits.
@@ -287,13 +295,13 @@ class ExpressionCompiler
     }
 
     /**
-     * Returns the enums shared by program and contract compilation.
+     * Returns the names shared by program and contract compilation.
      *
-     * @return EnumScope Enums of the current analysis.
+     * @return NameScope Enums and class constants of the current analysis.
      */
-    public function enums(): EnumScope
+    public function names(): NameScope
     {
-        return $this->enums;
+        return $this->names;
     }
 
     /**
@@ -326,6 +334,16 @@ class ExpressionCompiler
     public function allowsWrite(PropertyModelData $property): bool
     {
         return $this->heaps->mayWrite($property);
+    }
+
+    /**
+     * Tells whether the visibility of class constants applies to compiled code.
+     *
+     * @return bool True for the code of the program.
+     */
+    public function restrictsConstants(): bool
+    {
+        return true;
     }
 
     /**
@@ -400,7 +418,7 @@ class ExpressionCompiler
             new ArrayLiteralRule(),
             new BooleanConstantRule(),
             new NullConstantRule(),
-            new EnumCaseRule(),
+            new ClassConstantRule(),
             new IssetRule($this->variables),
             new EmptyRule($this->variables),
             new CoalesceRule(),
@@ -417,7 +435,7 @@ class ExpressionCompiler
             new ConcatRule(),
             new IntegerDivisionRule(),
             new BuiltinFunctionRule($this->functions, $this->builtins),
-            new EnumStaticCallRule($this->enums, $this->functions),
+            new EnumStaticCallRule($this->names, $this->functions),
             new OffsetReadRule(),
             new PropertyFetchRule(),
             new ComparisonRule(),

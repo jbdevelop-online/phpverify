@@ -34,6 +34,8 @@ final readonly class GenerationRunner
 
     private TestPlanner $planner;
 
+    private SolverEnvironment $solver;
+
     /**
      * @param SourceVerifier|null $verifier Source verifier; null uses the Z3 executable named by `PHPVERIFY_Z3`, or `z3`.
      * @param TestPlanner|null $planner Plans tests with the same verifier; null uses the default limits and candidates.
@@ -50,7 +52,7 @@ final readonly class GenerationRunner
         private TestClassRenderer $renderer = new TestClassRenderer(),
         private TestFileStore $store = new TestFileStore(),
     ) {
-        $solver = new SolverEnvironment();
+        $solver = $this->solver = new SolverEnvironment();
         $used = $verifier ?? new SourceVerifier($solver->solver());
         $this->verification = new VerificationRunner($used, $configurations, $sources, $verifier === null ? $solver : null);
         $this->planner = $planner ?? TestPlanner::create($used, $solver->solver(self::SOLVER_TIMEOUT));
@@ -103,6 +105,7 @@ final readonly class GenerationRunner
         } catch (Throwable $exception) {
             return new GenerationReportData([], [], [...$run->problems, new ProblemData("Generation failed: {$exception->getMessage()}")]);
         }
+        $failure = $this->solver->failure('the tests are incomplete');
         [$files, $collisions] = $this->render($declarations, $location, $paths);
         try {
             $others = $this->others($files, $declarations, $run->project, $location, $paths);
@@ -111,7 +114,7 @@ final readonly class GenerationRunner
         }
         $approved = array_map($paths->absolute(...), $request->overwrite);
         $unused = array_map(static fn (string $path): ProblemData => new ProblemData('No tests are generated for this file, so it is not overwritten.', $path), array_values(array_diff($approved, array_keys($files))));
-        $problems = [...$run->problems, ...$collisions, ...$unused];
+        $problems = [...$run->problems, ...($failure === null ? [] : [$failure]), ...$collisions, ...$unused];
         $write = !$request->check && $problems === [];
         $reports = [];
         foreach ($files as $path => $file) {
