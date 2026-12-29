@@ -58,4 +58,17 @@ enum ObligationEnum
             self::ContractDefinedness => 'contract well-definedness',
         };
     }
+
+    /**
+     * Tells whether the property is stated about the outcome of an execution, which PHP performs as modelled even where it fails.
+     *
+     * @return bool False when PHP does something else than modelled where the property fails, or the model does not follow the execution.
+     */
+    public function statesResult(): bool
+    {
+        return match ($this) {
+            self::FrameCondition, self::ClassInvariant, self::ClassTransition, self::ContractCompatibility, self::PropertyInitialization, self::PropertyRefinement => true,
+            self::VariableInitialization, self::IntegerSafety, self::CalleePrecondition, self::LoopInvariantInitialization, self::LoopInvariantPreservation, self::LoopTermination, self::ReturnCoverage, self::ExceptionCoverage, self::ContractDefinedness => false,
+        };
+    }
 }

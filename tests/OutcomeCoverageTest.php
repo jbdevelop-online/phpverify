@@ -1,0 +1,173 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Tests;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPVerify\Analysis\Smt\SmtTerm;
+use PHPVerify\Generation\Data\OutcomeCoverageData;
+use PHPVerify\Generation\Data\TestPlanData;
+use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
+
+require_once __DIR__ . '/GeneratedTestsTestCase.php';
+
+/**
+ * Outcomes of expressions without effects, and the inputs at which they and the outcomes of methods change.
+ */
+final class OutcomeCoverageTest extends GeneratedTestsTestCase
+{
+    private const string AVAILABILITY = <<<'PHP'
+        enum Availability { case Ready; case Conflict; case TooLarge; }
+        #[Ensures('($result === \Availability::Conflict) === ($current === null || $current !== $requested)')]
+        #[Ensures('($result === \Availability::Ready) === ($current === $requested && $size <= $limit)')]
+        function availability(?string $current, string $requested, int $size, int $limit): Availability
+        {
+            return match (true) { $current !== $requested => Availability::Conflict, $size > $limit => Availability::TooLarge, default => Availability::Ready };
+        }
+        PHP;
+
+    private const string PAGE = <<<'PHP'
+        #[\PHPVerify\Invariant('$this->capacity >= 0 && $this->bytes >= 0 && ($this->bytes === 0 || !$this->empty)')]
+        final class Page
+        {
+            private int $bytes = 0;
+            private bool $empty = true;
+            #[Requires('$capacity >= 0')]
+            #[Ensures('$this->capacity === $capacity && $this->bytes === 0 && $this->empty')]
+            public function __construct(private readonly int $capacity) {}
+            #[Requires('$size >= 0')]
+            #[Modifies('$this->bytes')]
+            #[Modifies('$this->empty')]
+            #[Ensures('$result === (\PHPVerify\old($this->empty) || $size <= $this->capacity - \PHPVerify\old($this->bytes))')]
+            #[Ensures('$this->bytes === \PHPVerify\old($this->bytes) + ($result ? $size : 0) && $this->empty === (\PHPVerify\old($this->empty) && !$result)')]
+            public function admit(int $size): bool
+            {
+                if (!$this->empty && $size > $this->capacity - $this->bytes) { return false; }
+                $this->bytes += $size;
+                $this->empty = false;
+                return true;
+            }
+        }
+        PHP;
+
+    /**
+     * @param array<string, string> $expected Coverage by outcome.
+     */
+    #[DataProvider('expressions')]
+    public function testOutcomesOfExpressionsAreToldApart(string $source, array $expected): void
+    {
+        self::assertSame($expected, self::coverage($this->plansOf($source)['f']));
+    }
+
+    /** @return iterable<string, array{string, array<string, string>}> */
+    public static function expressions(): iterable
+    {
+        $f = static fn (string $signature, string $value, string $requires = 'true'): string => "enum Suit { case Hearts; case Spades; } #[Requires('{$requires}')] #[Ensures('\$result === (" . str_replace('Suit', '\Suit', $value) . ")')] function f{$signature} { return {$value}; }";
+
+        yield 'one result' => [$f('(int $x): int', '$x'), ['return path 1' => 'covered']];
+        yield 'ternary' => [$f('(int $x): int', '$x > 5 ? 1 : $x'), ['return path 1, branch 1' => 'covered', 'return path 1, branch 2' => 'covered']];
+        yield 'match over an enum' => ["enum Suit { case Hearts; case Spades; } #[Ensures('\$result === (\$s === \\Suit::Hearts ? 1 : 2)')] function f(Suit \$s): int { return match (\$s) { Suit::Hearts => 1, Suit::Spades => 2 }; }", ['return path 1' => 'covered', 'return path 2' => 'covered', 'exceptional path 1' => 'unreachable']];
+        yield 'enum value' => [$f('(Suit $s): Suit', '$s'), ['return path 1, Hearts' => 'covered', 'return path 1, Spades' => 'covered']];
+        yield 'nullable value' => [$f('(?int $x): ?int', '$x'), ['return path 1, null' => 'covered', 'return path 1, not null' => 'covered']];
+        yield 'nullable enum' => [$f('(?Suit $s): ?Suit', '$s'), ['return path 1, null' => 'covered', 'return path 1, Hearts' => 'covered', 'return path 1, Spades' => 'covered']];
+        yield 'operands of a disjunction' => [$f('(int $x, int $y): bool', '$x > 5 || $y > 5'), ['return path 1, true' => 'covered', 'return path 1, true (2)' => 'covered', 'return path 1, false' => 'covered']];
+        yield 'operands of a conjunction' => [$f('(int $x, bool $y): bool', '$x > 5 && $y'), ['return path 1, true' => 'covered', 'return path 1, false' => 'covered', 'return path 1, false (2)' => 'covered']];
+        yield 'result no input has' => [$f('(int $x): bool', '$x > 5 || $x < 7'), ['return path 1, true' => 'covered', 'return path 1, true (2)' => 'covered', 'return path 1, false' => 'unreachable']];
+        yield 'branch the precondition excludes' => [$f('(int $x): int', '$x > 5 ? 1 : 2', '$x > 9'), ['return path 1, branch 1' => 'covered', 'return path 1, branch 2' => 'unreachable']];
+        yield 'result no candidate has' => [$f('(string $s): bool', '$s . "!" === "zebra!"'), ['return path 1, true' => 'unresolved', 'return path 1, false' => 'covered']];
+    }
+
+    public function testEveryOutcomeOfAMatchIsTested(): void
+    {
+        $plan = $this->assertMeaningful(self::AVAILABILITY, [
+            '$size > $limit' => '$size >= $limit',
+            'default => Availability::Ready' => 'default => Availability::TooLarge',
+            '=> Availability::TooLarge,' => '=> Availability::Conflict,',
+        ])['availability'];
+
+        self::assertSame(['return path 1, Conflict' => 'covered', 'return path 1, TooLarge' => 'covered', 'return path 1, Ready' => 'covered'], self::coverage($plan));
+    }
+
+    public function testStateBuiltUpByCallsIsToldFromReplacedState(): void
+    {
+        $this->assertMeaningful(self::PAGE, ['$this->bytes += $size' => '$this->bytes = $size', '$size > $this->capacity' => '$size >= $this->capacity']);
+    }
+
+    /**
+     * @param array<string, string> $expected Coverage by outcome.
+     */
+    #[DataProvider('states')]
+    public function testObjectsAreConstructedForOutcomesThatNeedThem(string $result, array $expected): void
+    {
+        $plans = $this->plansOf(self::range("#[Ensures('\$result === ({$result})')] public function f(): bool { return {$result}; }"));
+
+        self::assertSame($expected, self::coverage($plans['Range::f']));
+    }
+
+    /** @return iterable<string, array{string, array<string, string>}> */
+    public static function states(): iterable
+    {
+        yield 'state every constructor argument matters for' => ['$this->start > 0 || $this->end < $this->total', ['return path 1, true' => 'covered', 'return path 1, true (2)' => 'covered', 'return path 1, false' => 'covered']];
+        yield 'state only the solver finds' => ['$this->start === 41 && $this->end === $this->start + 1', ['return path 1, true' => 'covered', 'return path 1, false' => 'covered', 'return path 1, false (2)' => 'covered']];
+        yield 'state the invariant excludes' => ['$this->end < $this->start', ['return path 1, true' => 'unreachable', 'return path 1, false' => 'covered']];
+        yield 'state no constructor creates' => ['$this->start < 0', ['return path 1, true' => 'unresolved', 'return path 1, false' => 'covered']];
+    }
+
+    public function testObjectsAreConstructedForFunctionsThatNeedThem(): void
+    {
+        $plans = $this->plansOf(self::range('') . " #[Ensures('\$result === (\$range->start === 41 && \$n === 7)')] function f(Range \$range, int \$n): bool { return \$range->start === 41 && \$n === 7; }");
+
+        self::assertSame(['return path 1, true' => 'covered', 'return path 1, false' => 'covered', 'return path 1, false (2)' => 'covered'], self::coverage($plans['f']));
+    }
+
+    private static function range(string $method): string
+    {
+        return <<<PHP
+            #[\PHPVerify\Invariant('\$this->start <= \$this->end')]
+            final class Range
+            {
+                #[Requires('0 <= \$start && \$start <= \$end && \$end <= \$total')]
+                #[Ensures('\$this->start === \$start && \$this->end === \$end && \$this->total === \$total')]
+                public function __construct(public readonly int \$start, public readonly int \$end, public readonly int \$total) {}
+                {$method}
+            }
+            PHP;
+    }
+
+    public function testAnOutcomeWithoutATestIsNotCovered(): void
+    {
+        $limited = $this->plansOf(self::AVAILABILITY, new GenerationLimitsPolicy(inputs: 1))['availability'];
+        $silent = $this->plansOf("final class Box { #[Ensures('\$this->n === \$n')] public function __construct(private int \$n) {} }")['Box::__construct'];
+        $callee = "#[Ensures('\$result >= 0 && \$result <= 1')] function any(int \$x): int { return \$x > 0 ? 1 : 0; } #[Ensures('true')] function f(int \$x): bool { return any(\$x) === 1; }";
+
+        self::assertSame(['return path 1, Conflict' => 'covered', 'return path 1, TooLarge' => 'unresolved', 'return path 1, Ready' => 'unresolved'], self::coverage($limited));
+        self::assertSame(['return path 1' => 'unresolved'], self::coverage($silent));
+        self::assertSame(['return path 1, true' => 'unresolved', 'return path 1, false' => 'unresolved'], self::coverage($this->plansOf($callee)['f']));
+    }
+
+    public function testOutcomesDoNotMultiply(): void
+    {
+        $operands = implode(' && ', array_map(static fn (int $n): string => "\$x !== {$n}", range(1, 30)));
+        $plan = $this->plansOf("#[Ensures('\$result === ({$operands})')] function f(int \$x): bool { return {$operands}; }")['f'];
+
+        self::assertCount(31, $plan->outcomes);
+        self::assertLessThanOrEqual(20, count($plan->cases));
+    }
+
+    public function testTermsAreReadByTheirStructure(): void
+    {
+        self::assertSame(['and', '(= a ") ("")(")', 'b', '(f (g x) y)'], SmtTerm::parts('(and (= a ") ("")(") b (f (g x) y))'));
+        self::assertSame(['a'], SmtTerm::parts('a'));
+        self::assertSame([['a', false], ['b', true], ['c', false]], SmtTerm::literals('(and (not (or a (not b))) (not c))'));
+        self::assertTrue(SmtTerm::excludes('(and p (not (= x n)))', '(= x n)'));
+        self::assertFalse(SmtTerm::excludes('(or p (not (= x n)))', '(= x n)'));
+        self::assertFalse(SmtTerm::excludes('(and p (= x n))', '(= x n)'));
+    }
+
+    /** @return array<string, string> Coverage by outcome. */
+    private static function coverage(TestPlanData $plan): array
+    {
+        return array_column(array_map(static fn (OutcomeCoverageData $outcome): array => [$outcome->outcome, $outcome->coverage->value], $plan->outcomes), 1, 0);
+    }
+}

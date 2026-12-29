@@ -16,7 +16,6 @@ use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\Analysis\Loop\LoopContractResolverInterface;
 use PHPVerify\Analysis\Loop\LoopObjectResolverInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\Data\LoopContractsData;
@@ -107,7 +106,7 @@ final class ContractLoopResolver implements LoopContractResolverInterface, LoopO
             if (!$this->objects->guarantees($value)) {
                 continue;
             }
-            $reference = $value->sort instanceof NullableType ? SmtBuilder::nonNull($value->term) : $value->term;
+            $reference = $value->withoutNull()->term;
             $excepted = $broken !== null && ObjectType::of($value->sort)?->equals($broken->sort) === true
                 ? SmtBuilder::apply('=', $reference, $broken->term)
                 : SmtBuilder::false();

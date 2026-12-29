@@ -13,7 +13,7 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 
 /**
- * Compiles enum cases such as `Suit::Hearts`; other class constants, `Suit::class` included, are not supported.
+ * Compiles enum cases such as `Suit::Hearts` and class constants whose value is certain; `Suit::class` is not supported.
  */
 class EnumCaseRule implements ExpressionRuleInterface
 {
@@ -29,22 +29,26 @@ class EnumCaseRule implements ExpressionRuleInterface
     }
 
     /**
-     * Returns the named case.
+     * Returns the named case or the value of the constant.
      *
      * @param Expr $node Class constant node.
      * @param array<string, ExpressionData> $variables Unused variable scope.
-     * @param ExpressionCompiler $compiler Compiler knowing the enums of the source.
-     * @return ExpressionData Case value.
-     * @throws UnsupportedException When the name does not certainly denote a case of an enum of the source.
+     * @param ExpressionCompiler $compiler Compiler knowing the enums and constants of the source.
+     * @return ExpressionData Value.
+     * @throws UnsupportedException When the name does not certainly denote an enum case or a constant of the source with a certain value.
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
         assert($node instanceof Expr\ClassConstFetch && $node->class instanceof Name && $node->name instanceof Identifier);
         $case = $compiler->enums()->named($node->class)?->case($node->name->toString());
+        if ($case !== null) {
+            return $case;
+        }
+        $value = $compiler->enums()->constant($node, $compiler->restrictsConstants());
 
-        return $case ?? throw new UnsupportedException(
-            "Unsupported expression: Expr_ClassConstFetch. {$node->class->toString()}::{$node->name->toString()} is not a case of an enum declared in the analysed source"
-            . ($node->class instanceof Name\FullyQualified ? '.' : '; contracts must write the fully qualified enum name, such as \App\Suit::Hearts.'),
+        return $value !== null ? $compiler->compile($value, []) : throw new UnsupportedException(
+            "Unsupported expression: Expr_ClassConstFetch. {$node->class->toString()}::{$node->name->toString()} is not certainly a case or constant declared in the analysed source"
+            . ($node->class instanceof Name\FullyQualified ? '.' : '; contracts must write the fully qualified name, such as \App\Suit::Hearts.'),
         );
     }
 }

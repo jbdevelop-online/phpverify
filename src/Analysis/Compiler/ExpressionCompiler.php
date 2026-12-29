@@ -48,6 +48,7 @@ use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
+use PHPVerify\Analysis\Type\NullableType;
 
 /**
  * Compiles PHP expressions by dispatching each node to the first rule that supports it.
@@ -57,7 +58,7 @@ class ExpressionCompiler
     /** @var list<ExpressionRuleInterface> */
     private readonly array $rules;
 
-    private ?SymbolicStateData $scope = null;
+    private readonly EvaluationContext $evaluation;
 
     /**
      * @param IntegerSemanticsInterface $integers ArithmeticRule safety semantics.
@@ -81,6 +82,7 @@ class ExpressionCompiler
         private readonly EnumScope $enums = new EnumScope(),
         private readonly QueryScope $queries = new QueryScope(),
     ) {
+        $this->evaluation = new EvaluationContext();
         $this->rules = $rules ?? $this->defaultRules();
     }
 
@@ -122,8 +124,10 @@ class ExpressionCompiler
     public function compile(Expr $node, array $variables): ExpressionData
     {
         $expression = $variables[self::evaluatedName($node)] ?? $this->ruleFor($node)->compile($node, $variables, $this);
+        $this->evaluation->record($node, $expression);
+        $narrows = $expression->sort instanceof NullableType && !$expression->present && $this->evaluation->excludes($expression->sort->nullness($expression->term));
 
-        return $this->bounded($expression);
+        return $this->bounded($narrows ? $expression->present() : $expression);
     }
 
     /**
@@ -160,13 +164,7 @@ class ExpressionCompiler
      */
     public function inScope(SymbolicStateData $state, \Closure $compilation): mixed
     {
-        $outer = $this->scope;
-        $this->scope = $state;
-        try {
-            return $this->heaps->within($state->heap, $compilation, $state->path);
-        } finally {
-            $this->scope = $outer;
-        }
+        return $this->evaluation->inState($state, fn (): mixed => $this->heaps->within($state->heap, $compilation, $state->path));
     }
 
     /**
@@ -183,7 +181,7 @@ class ExpressionCompiler
     {
         return isset($variables[$name])
             ? InitializationEnum::Initialized
-            : $this->scope?->initialization($name) ?? InitializationEnum::Potential;
+            : $this->evaluation->state()?->initialization($name) ?? InitializationEnum::Potential;
     }
 
     /**
@@ -234,6 +232,16 @@ class ExpressionCompiler
     public function integers(): IntegerSemanticsInterface
     {
         return $this->integers;
+    }
+
+    /**
+     * Returns the conditions under which the code being compiled is evaluated.
+     *
+     * @return EvaluationContext Conditions of the current analysis; rules compile conditional operands under its assuming().
+     */
+    public function evaluation(): EvaluationContext
+    {
+        return $this->evaluation;
     }
 
     /**
@@ -326,6 +334,16 @@ class ExpressionCompiler
     public function allowsWrite(PropertyModelData $property): bool
     {
         return $this->heaps->mayWrite($property);
+    }
+
+    /**
+     * Tells whether the visibility of class constants applies to compiled code.
+     *
+     * @return bool True for the code of the program.
+     */
+    public function restrictsConstants(): bool
+    {
+        return true;
     }
 
     /**

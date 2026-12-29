@@ -606,13 +606,21 @@ final class SourceVerifierTest extends TestCase
             VerificationStatus::Verified,
         ];
 
-        yield 'unsupported null-coalescing assignment' => [
+        yield 'null-coalescing assignment keeps a value' => [
+            <<<'PHP'
+            #[\PHPVerify\Ensures('$result === $x')]
+            function coalesce(int $x): int { $y = $x; $y ??= 1; return $y; }
+            PHP,
+            VerificationStatus::Verified,
+        ];
+
+        yield 'null-coalescing assignment with an effect' => [
             <<<'PHP'
             #[\PHPVerify\Ensures('$result === 1')]
-            function coalesce(int $x): int { $x ??= 1; return 1; }
+            function coalesce(?int $x, int $y): int { $x ??= $y++; return 1; }
             PHP,
             VerificationStatus::Unknown,
-            'Expr_AssignOp_Coalesce',
+            'null-coalescing assignment',
         ];
 
         yield 'unsupported compound exponentiation' => [
@@ -925,5 +933,35 @@ final class SourceVerifierTest extends TestCase
 
         self::assertSame(SolverStatus::Satisfiable, $result->status);
         self::assertNull($result->model);
+    }
+
+    #[DataProvider('solverAnswers')]
+    public function testAFailingSolverIsToldFromAnUndecidedQuery(string $script, SolverStatus $status, bool $failed): void
+    {
+        $binary = (string) tempnam(sys_get_temp_dir(), 'z3');
+        file_put_contents($binary, "#!/bin/sh\n{$script}\n");
+        chmod($binary, 0o700);
+        try {
+            $result = (new Z3Solver($binary))->check(['v_x' => 'Int'], 'true');
+        } finally {
+            unlink($binary);
+        }
+
+        self::assertSame([$status, $failed], [$result->status, $result->failed]);
+        self::assertNull($result->model);
+    }
+
+    /** @return iterable<string, array{string, SolverStatus, bool}> */
+    public static function solverAnswers(): iterable
+    {
+        yield 'undecided' => ['echo unknown', SolverStatus::Unknown, false];
+        yield 'out of time' => ['echo timeout', SolverStatus::Unknown, false];
+        yield 'no answer' => ['exit 0', SolverStatus::Unknown, true];
+        yield 'unreadable answer' => ['echo maybe', SolverStatus::Unknown, true];
+        yield 'answer before a crash' => ['echo unsat; exit 139', SolverStatus::Unknown, true];
+        yield 'answer with a warning' => ['echo unsat; echo broken >&2', SolverStatus::Unknown, true];
+        yield 'model out of time' => ['if grep -q get-value; then echo unknown; echo "(error \"model is not available\")"; exit 1; fi; echo sat', SolverStatus::Satisfiable, false];
+        yield 'crash while writing the model' => ['if grep -q get-value; then exit 139; fi; echo sat', SolverStatus::Unknown, true];
+        yield 'unreadable model' => ['if grep -q get-value; then echo sat; echo "(("; exit 0; fi; echo sat', SolverStatus::Satisfiable, true];
     }
 }

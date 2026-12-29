@@ -16,10 +16,12 @@ final readonly class ReturnPathData
      * @param ReturnPointData $point Path condition, returned value and object state.
      * @param ExpressionData $ensured Postconditions and return refinements for the returned value.
      * @param string|null $admitted Boolean SMT condition that the contract admits the free result constant of the exploration on this path; null unless requested.
+     * @param array<string, string> $clauses Boolean SMT term by postcondition, as written.
      */
     public function __construct(
         public ReturnPointData $point,
         public ExpressionData $ensured,
         public ?string $admitted = null,
+        public array $clauses = [],
     ) {}
 }

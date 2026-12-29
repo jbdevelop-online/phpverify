@@ -116,6 +116,21 @@ readonly class SourceVerifier
     }
 
     /**
+     * Explores the symbolic paths of a declaration that is not verified.
+     *
+     * Only a violation may be concluded from them, and only for objects that verified constructors and methods build.
+     *
+     * @param VerifiedDeclarationData $declaration Declaration of $project.
+     * @param VerifiedProjectData $project Verified project.
+     * @return ExplorationData Paths of the declaration.
+     * @throws UnsupportedException When the declaration cannot be explored.
+     */
+    public function exploreUnverified(VerifiedDeclarationData $declaration, VerifiedProjectData $project): ExplorationData
+    {
+        return $this->functions->exploreForBuiltObjects($declaration->function, $project->scope);
+    }
+
+    /**
      * Explores code that calls a verified declaration and others of the project as code outside all classes does.
      *
      * @param VerifiedDeclarationData $declaration Declaration of $project, whose parameters and preconditions the code has.

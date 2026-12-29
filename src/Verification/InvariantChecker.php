@@ -11,7 +11,6 @@ use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 
 /**
@@ -95,7 +94,7 @@ class InvariantChecker
             return SmtBuilder::true();
         }
 
-        $object = $value->sort instanceof NullableType ? new ExpressionData($type, SmtBuilder::nonNull($value->term)) : new ExpressionData($type, $value->term);
+        $object = $value->withoutNull()->withoutSafety();
         $terms = array_map(fn ($invariant): string => $this->compiler->heaps()->within($heap, function () use ($invariant, $object): string {
             $compiled = $this->compiler->compile($invariant, ['this' => $object]);
 
@@ -103,7 +102,7 @@ class InvariantChecker
         }, $path), $invariants);
         $holds = SmtBuilder::and(...$terms);
 
-        return $value->sort instanceof NullableType ? SmtBuilder::or($value->sort->nullness($value->term), $holds) : $holds;
+        return SmtBuilder::or($value->sort->nullness($value->term), $holds);
     }
 
     /**

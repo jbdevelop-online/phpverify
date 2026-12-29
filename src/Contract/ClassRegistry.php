@@ -48,6 +48,8 @@ class ClassRegistry implements ClassModelsInterface
 
     private readonly EnumRegistry $enums;
 
+    private readonly ClassConstantRegistry $constants;
+
     /**
      * @param list<Node> $nodes Name-resolved top-level nodes of the source.
      * @param TypeMapper $types Maps declared property types; object types resolve against this registry.
@@ -62,6 +64,8 @@ class ClassRegistry implements ClassModelsInterface
         foreach ($nodes as $node) {
             $this->index($node);
         }
+        $ambiguous = array_fill_keys(array_keys(array_intersect_key($this->declarations, $this->interfaces) + array_intersect_key($this->declarations + $this->interfaces, $this->enums->declarations())), null);
+        $this->constants = new ClassConstantRegistry($ambiguous + $this->declarations + $this->interfaces + $this->enums->declarations());
     }
 
     /**
@@ -82,6 +86,16 @@ class ClassRegistry implements ClassModelsInterface
     public function enums(): EnumRegistry
     {
         return $this->enums;
+    }
+
+    /**
+     * Returns the class constants of the source.
+     *
+     * @return ClassConstantRegistry Constants of classes, interfaces and enums.
+     */
+    public function constants(): ClassConstantRegistry
+    {
+        return $this->constants;
     }
 
     /**

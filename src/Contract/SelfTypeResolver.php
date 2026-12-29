@@ -9,10 +9,11 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeVisitorAbstract;
+use PHPVerify\Analysis\Compiler\EnumScope;
 
 /**
- * Replaces `self` by the name of the class whose declaration contains it, in parameter, return and property types and in
- * `new self(...)`, so that everything reading these sees an ordinary class name. Traverse with it after a name resolver.
+ * Replaces `self` by the name of the class whose declaration contains it, in parameter, return and property types, in
+ * `new self(...)` and in `self::CONSTANT`, so that everything reading these sees an ordinary class name. Traverse with it after a name resolver.
  *
  * PHP binds `self` lexically: inside an anonymous class it is that class, in a trait the class using it, and in an
  * interface the interface. None of these has a name to write here, or one that is supported, so `self` remains and is
@@ -38,6 +39,9 @@ final class SelfTypeResolver extends NodeVisitorAbstract
             $node->returnType = $this->resolved($node->returnType);
         } elseif ($node instanceof Expr\New_) {
             $node->class = $this->resolved($node->class);
+        } elseif ($node instanceof Expr\ClassConstFetch) {
+            $node->class = $this->resolved($node->class);
+            $node->setAttribute(EnumScope::ENCLOSING_CLASS, ($this->classes[array_key_last($this->classes) ?? 0] ?? null)?->toLowerString());
         }
 
         return null;

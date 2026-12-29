@@ -93,10 +93,10 @@ final class EnumTest extends ProjectTestCase
         yield 'backed cases' => [$ensures('$result === ($r === \App\Rank::High || $s === \App\Status::Done)'), '(Rank $r, Status $s): bool', 'return $r === Rank::High || $s === Status::Done;', $verified];
         yield 'arrays of cases' => [$ensures('$result === \App\Suit::Clubs'), '(): Suit', '$a = [Suit::Hearts, Suit::Clubs]; return $a[1];', $verified];
 
-        yield 'case names are case-sensitive' => [$ensures('true'), '(): Suit', 'return Suit::hearts;', $unknown, 'not a case'];
+        yield 'case names are case-sensitive' => [$ensures('true'), '(): Suit', 'return Suit::hearts;', $unknown, 'does not declare it'];
         yield 'enum names are not' => [$ensures('$result === \app\suit::Hearts'), '(): SUIT', 'return suit::Hearts;', $verified];
-        yield 'undeclared case' => [$ensures('true'), '(): Suit', 'return Suit::Stars;', $unknown, 'not a case'];
-        yield 'undeclared enum' => [$ensures('true'), '(): int', 'return Other::Stars === Suit::Hearts ? 1 : 2;', $unknown, 'not a case'];
+        yield 'undeclared case' => [$ensures('true'), '(): Suit', 'return Suit::Stars;', $unknown, 'does not declare it'];
+        yield 'undeclared enum' => [$ensures('true'), '(): int', 'return Other::Stars === Suit::Hearts ? 1 : 2;', $unknown, 'not declared in the analysed source'];
         yield 'class name constant' => [$ensures('true'), '(): string', 'return Suit::class;', $unknown, 'Expr_ClassConstFetch'];
         yield 'contracts need the fully qualified name' => [$ensures('$result === Suit::Hearts'), '(): Suit', 'return Suit::Hearts;', $unknown, 'fully qualified'];
         yield 'contracts reject relative names' => [$ensures('$result === self::Hearts'), '(): Suit', 'return Suit::Hearts;', $unknown, 'relative class name self'];
@@ -121,7 +121,8 @@ final class EnumTest extends ProjectTestCase
 
         yield 'constant expressions' => ['enum E: int { case A = 1 << 3; case B = 2 * 3 - 1; }', VerificationStatus::Verified];
         yield 'constants and methods beside the cases' => ['enum E { const D = self::A; case A; public function f(): int { return 1; } }', VerificationStatus::Verified];
-        yield 'constant alias is not a case' => ['enum E { case B; const A = self::B; }', $unknown, 'not a case'];
+        yield 'constant naming a case' => ['enum E { case B; const A = self::B; }', VerificationStatus::Verified];
+        yield 'constant naming no case' => ['enum E { case B; const A = self::C; }', $unknown, 'does not declare it'];
         yield 'repeated value' => ['enum E: int { case A = 1; case B = 1; }', $unknown, 'repeats'];
         yield 'value of another type' => ['enum E: int { case A = "1"; }', $unknown, 'does not match'];
         yield 'overflowing value' => ['enum E: int { case A = PHP_INT_MAX; }', $unknown, 'constant expression'];
@@ -145,11 +146,11 @@ final class EnumTest extends ProjectTestCase
         self::assertStringContainsString('fully qualified', $results['App\subject']->message);
     }
 
-    public function testRelativeNamesInDefaultsAreNotResolved(): void
+    public function testSelfInADefaultNamesTheClassOfTheMethod(): void
     {
         $results = $this->resultsOf(['a' => '<?php enum Suit { case Hearts; } final class Card { const X = 1; #[\PHPVerify\Ensures(\'$result === $n\')] public static function f(int $n = self::X): int { return $n; } }']);
 
-        self::assertStringContainsString('relative class name self', $results['Card::f']->message);
+        self::assertSame(VerificationStatus::Verified, $results['Card::f']->status, $results['Card::f']->message);
     }
 
     public function testContractCompilersOfTheirOwnKnowTheEnums(): void

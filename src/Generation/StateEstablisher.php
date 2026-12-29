@@ -265,7 +265,7 @@ final readonly class StateEstablisher
         if (!$value instanceof ArrayValue) {
             return $value;
         }
-        $array = $term->sort instanceof NullableType ? $term->sort->withoutNull($term) : $term;
+        $array = $term->withoutNull();
         $type = $array->sort instanceof ArrayType ? $array->sort : throw new \LogicException('Not an array.');
         $next = $this->values->establish($symbols, $condition, new ExpressionData(SortEnum::Int, PhpArraySmt::next($array->term)));
         $elements = [];

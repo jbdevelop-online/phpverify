@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Findings of the first use in a real Laravel application. More code is supported, more results are certain and generated tests cover the outcomes of a function. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.
+
+### Added
+
+- Generated tests have an input for each outcome of `match`, ternaries and logical operators, for each case of a returned enum, for `true`, `false` and `null`, and for the edges of the comparisons between them, also against the state of an object. Objects are constructed for outcomes that need a particular state. The JSON report lists under `outcomes` which are covered, unreachable or unresolved. See [Generated tests](README.md#generated-tests).
+- Class constants whose value is certain, in code, contracts and defaults. See [Class constants](README.md#class-constants).
+- A test that excludes `null` makes a nullable value usable as non-null, also after a guard clause that returns or throws.
+- Compound assignments, increments and `??=` of properties.
+- Results name the operation that may fail, its line and what may happen, the postcondition that is violated where there are several, and the values of the counterexample in PHP. The JSON report has the new fields `inputs` and `counterexampleKind`, which tells values that certainly fail from those that may never occur.
+- A declaration that violates its contract for an object its class can really build is disproved by the commands, with the calls that build it. It was unknown before. `SourceVerifier` alone still gives unknown; `ReachableViolationFinder` does the search.
+- How to install Z3 locally, in Docker and in continuous integration.
+
+### Changed
+
+- `verify` can exit with 1 where it exited with 2, since declarations can now be disproved that were unknown. Migration: none where any status but 0 fails.
+- Generated tests have other inputs and long data sets span several lines, so `generate-tests --check` reports existing files as outdated. Migration: run `generate-tests` once and commit the result.
+- All places and methods for which objects are not assumed well-formed are named, not only the first. Messages of failed operations are longer. Migration: read `status`, `causeLine` and `inputs` of the JSON report instead of matching messages.
+- A call `$next($object)` of a by-value `\Closure` parameter that is only called, as in a middleware, no longer makes the classes of all objects untrusted, nor does an unresolved call whose first argument is cast to a scalar.
+- For extensions: `PropertyWriteScanner::firstWalk()`, `ArrayWrapperScanner::firstWrap()` and `VerificationScope::walkLocation()` are replaced by `findWalks()`, `findWraps()` and `walkLocations()`, which return all. `SolverEnvironment::solver()` returns a `Solver` that records failures. Migration: use the new methods; a subclass of `VerificationScope` or a scanner that overrides an old one must override the new one.
+- For extensions: `VerificationScope` takes the list of these locations third instead of a Boolean, and `ExplorationData::$abstractions` holds `AbstractionEnum` cases instead of texts. `LiteralReader::read()` takes the `ClassRegistry` instead of the enums. Migration: pass `ForeignWriteScanner::locate()`, call `description()` for the text and pass `VerificationScope::classes()`.
+
+### Fixed
+
+- A Z3 that answers the trivial query and fails on a later one is reported as a problem, with exit status 2, by `verify`, `generate-tests` and `generate-tests --check`. The last two could exit with 0 before.
+
+- An array callable with explicit keys, such as `[1 => $method, 0 => $class]`, counts as one whose method is computed. Such a method could be taken for a literal one before.
+
+### Known limitations
+
+- Whether an input exists for an outcome is not always decided: such outcomes are reported as unresolved. The state of an object must be one a constructor creates or few calls reach.
+- Loops and the results of calls are not divided into outcomes.
+- The value of an enum case cannot use constants.
+- An unresolved callable that is given an object, other than the closures described under [Objects](README.md#objects), still leaves every class untrusted.
+- The limitations of 0.12.0 still apply, except those about a Z3 that fails on real queries and about naming only the first place.
+
 ## [0.12.0] - 2026-12-29
 
 Twelfth experimental release: first use and diagnostics. The command has help and a version, mistyped arguments and a Z3 that is missing or fails a trivial query are reported clearly, and unknown results name more of their causes. Which constructs are supported and which results they give is unchanged. Exit statuses change only where Z3 is missing or fails that query, and JSON reports there and for invalid arguments; the entries under Changed state the migration. The verification engine is not yet independently validated and must not be relied on as the only evidence of correctness in production.

@@ -13,21 +13,23 @@ use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Value\ScalarValue;
 use PHPVerify\Generation\Value\ValueInterface;
+use PHPVerify\Solver\SolverStatus;
 use PHPVerify\Verification\Data\ExplorationData;
 
 /**
  * Finds arguments that satisfy the preconditions and a goal, such as the condition of one path.
  *
  * Every argument is the first candidate for which the rest can still be completed, so the choice depends only on
- * the candidates and on satisfiability, never on the model a solver returns.
+ * the candidates and on satisfiability, never on which of several models a solver returns.
  */
 class WitnessFinder
 {
     /**
      * @param GenerationSolver $solver Decides which candidates are possible.
      * @param CandidateValuePolicy $candidates Values to try in order.
+     * @param ModelReader $models Reads values the solver proposes, which are only taken when no other is possible.
      */
-    public function __construct(private readonly GenerationSolver $solver, private readonly CandidateValuePolicy $candidates) {}
+    public function __construct(private readonly GenerationSolver $solver, private readonly CandidateValuePolicy $candidates, private readonly ModelReader $models = new ModelReader()) {}
 
     /**
      * Finds arguments.
@@ -139,6 +141,10 @@ class WitnessFinder
         if (!$parameter->sort->equals(SortEnum::Int)) {
             return null;
         }
+        $only = $this->onlyPossible($exploration, $formula, $parameter);
+        if ($only !== null) {
+            return $only;
+        }
         $within = fn (int $bound): bool => $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and(
             $formula,
             SmtBuilder::apply('<=', SmtBuilder::integer(-$bound), $parameter->term),
@@ -160,6 +166,25 @@ class WitnessFinder
         return $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($formula, SmtBuilder::apply('=', $parameter->term, SmtBuilder::integer($low))))
             ? new ScalarValue($low)
             : new ScalarValue(-$low);
+    }
+
+    /**
+     * Finds the integer a condition determines, as `$x === $this->capacity - $this->used` does, which saves the search for the least.
+     *
+     * @param ExplorationData $exploration Explored function.
+     * @param string $formula Condition to satisfy.
+     * @param ExpressionData $parameter Symbolic parameter.
+     * @return ScalarValue|null Integer, or null when several are possible or the solver names none.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function onlyPossible(ExplorationData $exploration, string $formula, ExpressionData $parameter): ?ScalarValue
+    {
+        $value = $this->models->read((string) $this->solver->check($exploration->symbols, $formula)->model, $parameter->term, $parameter->sort);
+
+        return $value instanceof ScalarValue
+            && $this->solver->check($exploration->symbols, SmtBuilder::and($formula, SmtBuilder::not($value->equals($parameter))))->status === SolverStatus::Unsatisfiable
+                ? $value
+                : null;
     }
 
     /**

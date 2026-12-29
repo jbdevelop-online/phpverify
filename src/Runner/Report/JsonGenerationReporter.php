@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Runner\Report;
 
+use PHPVerify\Generation\Data\OutcomeCoverageData;
 use PHPVerify\Generation\Data\SkippedInputData;
 use PHPVerify\Runner\Data\DeclarationPlanData;
 use PHPVerify\Runner\Data\GenerationReportData;
@@ -33,6 +34,7 @@ final readonly class JsonGenerationReporter implements GenerationReporterInterfa
                 'status' => $declaration->plan->declaration->result->status->value,
                 'tests' => count($declaration->plan->cases),
                 'skipped' => array_map(static fn (SkippedInputData $input): array => ['input' => $input->input->describe(), 'reason' => $input->reason], $declaration->plan->skipped),
+                'outcomes' => array_map(static fn (OutcomeCoverageData $outcome): array => ['outcome' => $outcome->outcome, 'coverage' => $outcome->coverage->value, 'input' => $outcome->input?->describe()], $declaration->plan->outcomes),
                 'notes' => $declaration->plan->notes,
                 'decided' => $declaration->plan->decided,
             ], $report->declarations),

@@ -13,7 +13,6 @@ use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
 
 /**
@@ -428,10 +427,10 @@ final class HeapScope
             return SmtBuilder::true();
         }
 
-        $reference = $value->sort instanceof NullableType ? SmtBuilder::nonNull($value->term) : $value->term;
+        $reference = $value->withoutNull()->term;
         $facts = SmtBuilder::and($heap->isAllocated($type, $reference), $this->wellFormed($type, $heap, $reference));
 
-        return $value->sort instanceof NullableType ? SmtBuilder::or($value->sort->nullness($value->term), $facts) : $facts;
+        return SmtBuilder::or($value->sort->nullness($value->term), $facts);
     }
 
     /**
@@ -521,9 +520,9 @@ final class HeapScope
         $values = $entry->values($property);
         $holder = SmtBuilder::unusedName('o!', [$values, $entry->next]);
         $value = new ExpressionData($property->type, SmtBuilder::apply('select', $values, $holder));
-        $reference = $property->type instanceof NullableType ? SmtBuilder::nonNull($value->term) : $value->term;
+        $reference = $value->withoutNull()->term;
         $existing = SmtBuilder::and(SmtBuilder::apply('>=', $reference, SmtBuilder::integer(1)), SmtBuilder::apply('<', $reference, $entry->next));
-        $allocated = $property->type instanceof NullableType ? SmtBuilder::or($property->type->nullness($value->term), $existing) : $existing;
+        $allocated = SmtBuilder::or($property->type->nullness($value->term), $existing);
         $guard = SmtBuilder::and(
             SmtBuilder::apply('>=', $holder, SmtBuilder::integer(1)),
             SmtBuilder::apply('<', $holder, $entry->next),

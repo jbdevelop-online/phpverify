@@ -74,8 +74,12 @@ final class ConditionalFolder
         $test = $compiler->compile($decision->test, $variables);
         $safe = SmtBuilder::and($safe, $test->safe);
         $truth = $test->truth();
-        $whenTrue = $truth === SmtBuilder::false() ? null : self::branch($decision->whenTrue, $variables, $compiler);
-        $whenFalse = $truth === SmtBuilder::true() ? null : self::branch($decision->whenFalse, $variables, $compiler);
+        $whenTrue = $truth === SmtBuilder::false() ? null : $compiler->evaluation()->assuming($truth, static function () use ($decision, &$variables, $compiler): ?ExpressionData {
+            return self::branch($decision->whenTrue, $variables, $compiler);
+        });
+        $whenFalse = $truth === SmtBuilder::true() ? null : $compiler->evaluation()->assuming(SmtBuilder::not($truth), static function () use ($decision, &$variables, $compiler): ?ExpressionData {
+            return self::branch($decision->whenFalse, $variables, $compiler);
+        });
         foreach ($held as $name) {
             unset($variables[$name]);
         }

@@ -53,4 +53,14 @@ class ContractExpressionCompiler extends ExpressionCompiler
     {
         return true;
     }
+
+    /**
+     * Allows contracts to read class constants of any visibility.
+     *
+     * @inheritDoc
+     */
+    public function restrictsConstants(): bool
+    {
+        return false;
+    }
 }

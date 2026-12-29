@@ -111,7 +111,7 @@ final class EnumOperationTest extends ProjectTestCase
         yield 'value of a nullable case' => [$function('true', '(?Rank $r): int', 'return $r->value;'), 'f', $unknown];
         yield 'value of a nullable case that is not null' => ['#[\PHPVerify\Requires(\'$r !== null\')]' . $function('$result === $r->value', '(?Rank $r): int', 'return $r->value;'), 'f', $verified];
         yield 'write to a case' => [$function('true', '(Suit $s): int', '$s->name = "x"; return 1;'), 'f', $unknown];
-        yield 'constant that is not a case' => [$function('true', '(): Suit', 'return Suit::Lowest;'), 'f', $unknown, 'not a case'];
+        yield 'constant naming a case' => [$function('$result === \Suit::Lowest', '(): Suit', 'return Suit::Lowest;'), 'f', $verified];
         yield 'documented lists need the fully qualified name' => ['/** @param list<Suit> $l */' . $function('true', '(array $l): int', 'return 1;'), 'f', $unknown, 'PHPDoc type'];
         yield 'elements of a list are cases' => ['/** @param non-empty-list<\Suit> $l */' . $function('$result > 0', '(array $l): int', 'return match ($l[0]) { Suit::Hearts => 1, Suit::Spades => 2, Suit::Clubs => 3 };'), 'f', $verified];
         yield 'elements of a list of nullable cases' => ['/** @param non-empty-list<?\Suit> $l */' . $function('$result > 0', '(array $l): int', 'return match ($l[0]) { Suit::Hearts => 1, Suit::Spades => 2, Suit::Clubs => 3 };'), 'f', $unknown];

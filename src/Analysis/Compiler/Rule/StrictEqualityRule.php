@@ -14,6 +14,7 @@ use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\IdentityComparableInterface;
+use PHPVerify\Analysis\Type\NullType;
 
 /**
  * Compiles === and !== between operands of one type, of types one of which accepts the other's values, or of types one of which compares itself with the other.
@@ -57,13 +58,29 @@ class StrictEqualityRule implements ExpressionRuleInterface, EvaluationOrderInte
     {
         $left = $compiler->compile($node->left, $variables);
         $right = $compiler->compile($node->right, $variables);
-        $equal = self::crossTypeIdentity($left, $right) ?? self::commonTypeIdentity($left, $right);
+        $equal = self::nullIdentity($left, $right) ?? self::crossTypeIdentity($left, $right) ?? self::commonTypeIdentity($left, $right);
 
         return new ExpressionData(
             SortEnum::Bool,
             $node instanceof BinaryOp\NotIdentical ? SmtBuilder::not($equal) : $equal,
             SmtBuilder::and($left->safe, $right->safe),
         );
+    }
+
+    /**
+     * Compares a value with null, which it is identical to only where it is null.
+     *
+     * @param ExpressionData $left Left operand.
+     * @param ExpressionData $right Right operand.
+     * @return string|null Boolean SMT term, or null when neither operand is the null type's value.
+     */
+    private static function nullIdentity(ExpressionData $left, ExpressionData $right): ?string
+    {
+        return match (true) {
+            $right->sort instanceof NullType => $left->sort->nullness($left->term),
+            $left->sort instanceof NullType => $right->sort->nullness($right->term),
+            default => null,
+        };
     }
 
     /**

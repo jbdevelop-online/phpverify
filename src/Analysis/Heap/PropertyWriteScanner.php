@@ -53,6 +53,22 @@ class PropertyWriteScanner
     }
 
     /**
+     * Tells whether a method may run the constructor of an existing object again.
+     *
+     * @param Stmt\ClassMethod $method Method declaration.
+     * @return bool True for a call or callable naming the constructor and for calls whose target is computed.
+     */
+    public function reconstructs(Stmt\ClassMethod $method): bool
+    {
+        return (new NodeFinder())->findFirst($method->stmts ?? [], static fn (Node $node): bool => match (true) {
+            $node instanceof Node\Expr\MethodCall, $node instanceof Node\Expr\NullsafeMethodCall => !$node->name instanceof Node\Identifier || $node->name->toLowerString() === '__construct',
+            $node instanceof Node\Expr\FuncCall => !$node->name instanceof Node\Name,
+            $node instanceof Node\Scalar\String_ => strtolower($node->value) === '__construct',
+            default => false,
+        }) !== null;
+    }
+
+    /**
      * Tells whether code may pass the properties of an object to a callback by reference or convert them in place, which
      * reaches private properties from any code, inside or outside the object's class.
      *
@@ -61,18 +77,18 @@ class PropertyWriteScanner
      */
     public function walksObjects(array $nodes): bool
     {
-        return $this->firstWalk($nodes) !== null;
+        return (new NodeFinder())->findFirst($nodes, $this->walks(...)) !== null;
     }
 
     /**
-     * Finds the first node for which walksObjects() holds.
+     * Finds every node for which walksObjects() holds.
      *
      * @param list<Node> $nodes Statements or expressions to inspect, including their descendants.
-     * @return Node|null Node that may change any object, or null.
+     * @return list<Node> Nodes that may change any object, in source order.
      */
-    public function firstWalk(array $nodes): ?Node
+    public function findWalks(array $nodes): array
     {
-        return (new NodeFinder())->findFirst($nodes, $this->walks(...));
+        return array_values((new NodeFinder())->find($nodes, $this->walks(...)));
     }
 
     /**
@@ -188,7 +204,7 @@ class PropertyWriteScanner
      */
     private function mayDenoteWalk(?Node $callable): bool
     {
-        return !($callable === null || $callable instanceof Node\Scalar\String_ || $callable instanceof Expr\Closure || $callable instanceof Expr\ArrowFunction || $callable instanceof Expr\Array_);
+        return $callable !== null && CallableEnum::of($callable) === CallableEnum::Computed;
     }
 
     /**

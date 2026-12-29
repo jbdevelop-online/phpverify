@@ -1,0 +1,226 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PHPVerify\Generation;
+
+use PhpParser\ParserFactory;
+use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Enum\ObligationEnum;
+use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Contract\ContractReader;
+use PHPVerify\CounterexampleKind;
+use PHPVerify\Generation\Data\InputData;
+use PHPVerify\Generation\Data\MaterialData;
+use PHPVerify\Generation\Exception\GenerationLimitException;
+use PHPVerify\Generation\Exception\UnestablishedException;
+use PHPVerify\Generation\Policy\CandidateValuePolicy;
+use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
+use PHPVerify\Generation\Value\ValueInterface;
+use PHPVerify\Project\Data\VerifiedDeclarationData;
+use PHPVerify\Project\Data\VerifiedFileData;
+use PHPVerify\Project\Data\VerifiedProjectData;
+use PHPVerify\Solver\Solver;
+use PHPVerify\SourceVerifier;
+use PHPVerify\Verification\AbstractionEnum;
+use PHPVerify\Verification\Data\ExplorationData;
+use PHPVerify\Verification\ResultWriter;
+use PHPVerify\VerificationResult;
+use PHPVerify\VerificationStatus;
+
+/**
+ * Searches the states objects certainly reach for one in which a declaration violates its contract.
+ *
+ * The verifier reports a violation that depends on a supplied object as unknown, since no execution need bring an
+ * object into the state its counterexample shows. An object built by verified constructors and methods, or by
+ * the declaration itself where its paths are exact, does exist, so a violation starting from it is a fact. Finding none says nothing.
+ */
+final readonly class ReachableViolationFinder
+{
+    /**
+     * @param SourceVerifier $verifier Explores the declarations.
+     * @param GenerationSolver $solver Solver whose limits apply once to the objects and once to the violations of each declaration.
+     * @param LiteralReader $literals Reads the literals of declarations.
+     * @param ObjectBuilder $objects Builds the objects.
+     * @param WitnessFinder $witnesses Finds arguments leading to a violation.
+     */
+    public function __construct(
+        private SourceVerifier $verifier,
+        private GenerationSolver $solver,
+        private LiteralReader $literals,
+        private ObjectBuilder $objects,
+        private WitnessFinder $witnesses,
+    ) {}
+
+    /**
+     * Creates a finder of the default services.
+     *
+     * @param SourceVerifier $verifier Explores the declarations.
+     * @param Solver $solver Decides the queries of the search.
+     * @param GenerationLimitsPolicy $limits Limits per declaration.
+     * @return self Finder.
+     */
+    public static function create(
+        SourceVerifier $verifier,
+        Solver $solver,
+        GenerationLimitsPolicy $limits = new GenerationLimitsPolicy(solverCalls: 150, calls: 2, states: 8, setups: 2, setupSolverCalls: 200, seconds: 10),
+    ): self {
+        $bounded = new GenerationSolver($solver, $limits);
+        $candidates = new CandidateValuePolicy();
+        $contracts = new ContractReader((new ParserFactory())->createForHostVersion());
+        $literals = new LiteralReader($contracts, $limits);
+        $witnesses = new WitnessFinder($bounded, $candidates);
+        $inputs = new InputGenerator($bounded, $limits, $candidates, $witnesses);
+
+        return new self($verifier, $bounded, $literals, ObjectBuilder::create($verifier, $bounded, $limits, $contracts, $literals, $inputs), $witnesses);
+    }
+
+    /**
+     * Replaces the results of the declarations that certainly fail.
+     *
+     * @param VerifiedProjectData $project Verified project.
+     * @return VerifiedProjectData Same project, in which these are disproved, or unknown with inputs reaching the failure where only PHP's behaviour there is not modelled.
+     */
+    public function refine(VerifiedProjectData $project): VerifiedProjectData
+    {
+        return new VerifiedProjectData(array_map(fn (VerifiedFileData $file): VerifiedFileData => new VerifiedFileData(
+            $file->path,
+            array_map(fn (VerifiedDeclarationData $declaration): VerifiedDeclarationData => new VerifiedDeclarationData(
+                $declaration->function,
+                $declaration->class,
+                $declaration->result->status === VerificationStatus::Unknown && $declaration->result->kind === CounterexampleKind::Symbolic ? $this->result($declaration, $project) : $declaration->result,
+                $declaration->nested,
+            ), $file->declarations),
+            $file->error,
+        ), $project->files), $project->scope);
+    }
+
+    /**
+     * Searches a violation of one declaration.
+     *
+     * @param VerifiedDeclarationData $declaration Declaration of $project whose counterexample is symbolic.
+     * @param VerifiedProjectData $project Verified project.
+     * @return VerificationResult New result, or the present one when nothing was found.
+     */
+    private function result(VerifiedDeclarationData $declaration, VerifiedProjectData $project): VerificationResult
+    {
+        $result = $declaration->result;
+        $this->solver->begin();
+        try {
+            $exploration = $this->verifier->exploreUnverified($declaration, $project);
+            if ($exploration->abstractions !== [AbstractionEnum::SuppliedObjects]) {
+                return $result;
+            }
+            $material = $this->objects->build(
+                array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
+                $this->literals->read($declaration->function, $project->scope->classes()),
+                $project,
+                $declaration,
+            );
+            $this->solver->proceed();
+            $modelled = $exploration->modelled();
+            foreach ($this->violations($exploration) as $violated => $condition) {
+                $inputs = $this->inputs($modelled, $condition, $material);
+                if ($inputs !== null) {
+                    return self::reached($result, VerificationStatus::Disproved, ucfirst($violated) . ' violated for an object that its constructor and methods build.', null, $inputs);
+                }
+            }
+            $unsafe = SmtBuilder::or(...$exploration->obligations->conditions(ObligationEnum::IntegerSafety));
+            $inputs = $this->inputs($exploration, $unsafe, $material);
+            if ($inputs !== null) {
+                return $this->unsafe($result, $exploration, new InputData($inputs, ObligationEnum::IntegerSafety->description()));
+            }
+        } catch (UnsupportedException|UnestablishedException|GenerationLimitException) {
+            return $result;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Finds arguments leading to a violation, trying each object to call a method on, since the other arguments depend on its state.
+     *
+     * @param ExplorationData $exploration Explored declaration.
+     * @param string $violation Boolean SMT condition of the violation.
+     * @param MaterialData $material Literals and objects to use.
+     * @return array<string, ValueInterface>|null Value of every parameter, or null when none was found.
+     * @throws UnsupportedException When a parameter's type has no candidates.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function inputs(ExplorationData $exploration, string $violation, MaterialData $material): ?array
+    {
+        if ($violation === SmtBuilder::false()) {
+            return null;
+        }
+        $receiver = $exploration->signature->parameters['this'] ?? null;
+        if ($receiver === null) {
+            return $this->witnesses->find($exploration, $violation, $material);
+        }
+        foreach ($material->objects[ObjectType::of($receiver->sort)?->key] ?? [] as $object) {
+            $inputs = $this->witnesses->find($exploration, $violation, $material, ['this' => $object]);
+            if ($inputs !== null) {
+                return $inputs;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Lists the parts of the contract an execution may violate.
+     *
+     * @param ExplorationData $exploration Explored declaration whose paths are exact for given objects.
+     * @return array<string, string> Boolean SMT condition by description.
+     */
+    private function violations(ExplorationData $exploration): array
+    {
+        $obligation = static fn (ObligationEnum $obligation): string => SmtBuilder::or(...$exploration->obligations->conditions($obligation));
+
+        return [
+            'postcondition' => $exploration->violation(),
+            ObligationEnum::ClassInvariant->description() => $obligation(ObligationEnum::ClassInvariant),
+            ObligationEnum::ClassTransition->description() => $obligation(ObligationEnum::ClassTransition),
+        ];
+    }
+
+    /**
+     * Names the operation whose outcome is not modelled for given arguments.
+     *
+     * @param VerificationResult $result Present result.
+     * @param ExplorationData $exploration Explored declaration.
+     * @param InputData $input Arguments leading to the operation.
+     * @return VerificationResult Unknown result with these arguments.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function unsafe(VerificationResult $result, ExplorationData $exploration, InputData $input): VerificationResult
+    {
+        foreach ($exploration->operations as $operation) {
+            if ($this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($exploration->precondition, $input->matches($exploration), $operation->violation()))) {
+                return self::reached($result, $result->status, ResultWriter::unestablished(ObligationEnum::IntegerSafety, operation: $operation), $operation->line(), $input->values);
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Describes a failure that certainly happens.
+     *
+     * @param VerificationResult $result Present result.
+     * @param VerificationStatus $status New status.
+     * @param string $message New explanation.
+     * @param int|null $line Line it is about, when one is known.
+     * @param array<string, ValueInterface> $inputs Arguments leading to it.
+     * @return VerificationResult Result with these arguments.
+     */
+    private static function reached(VerificationResult $result, VerificationStatus $status, string $message, ?int $line, array $inputs): VerificationResult
+    {
+        $input = new InputData($inputs, $message);
+
+        return (new VerificationResult($result->name, $result->line, $status, $message, class: $result->class, causeLine: $line))
+            ->withCounterexample($input->describe(), $input->expressions(), CounterexampleKind::Reachable);
+    }
+}

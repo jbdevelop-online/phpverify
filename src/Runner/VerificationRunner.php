@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Runner;
 
+use PHPVerify\Generation\ReachableViolationFinder;
 use PHPVerify\Project\Data\FileResultData;
 use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Runner\Data\ProblemData;
@@ -69,7 +70,13 @@ final readonly class VerificationRunner
     {
         $run = $this->project($request);
 
-        return new ReportData(array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $run->project->files ?? []), $run->problems);
+        if ($run->project === null || $this->solver === null) {
+            return new ReportData(array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $run->project->files ?? []), $run->problems);
+        }
+        $refined = ReachableViolationFinder::create($this->verifier, $this->solver->solver())->refine($run->project);
+        $failure = $this->solver->failure('the verification is incomplete');
+
+        return new ReportData(array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $refined->files), $failure === null ? $run->problems : [...$run->problems, $failure]);
     }
 
     /**

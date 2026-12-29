@@ -10,7 +10,9 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Generation\Data\InputData;
 use PHPVerify\Generation\Data\ObservedValueData;
+use PHPVerify\Generation\Data\OutcomeCoverageData;
 use PHPVerify\Generation\Data\SkippedInputData;
 use PHPVerify\Generation\Data\TestCaseData;
 use PHPVerify\Generation\Data\TestPlanData;
@@ -76,12 +78,9 @@ final readonly class TestPlanner
         $contracts ??= new ContractReader((new ParserFactory())->createForHostVersion());
         $literals = new LiteralReader($contracts, $limits);
         $inputs = new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates));
-        $values = new ValueEstablisher($bounded, $limits);
-        $states = new StateEstablisher($values);
         $repetitions = new RepetitionGuard($limits);
-        $sequences = new SequenceExplorer($verifier, $contracts, $literals, $inputs, $states, $repetitions, $limits);
 
-        return new self($verifier, $bounded, $literals, new ObjectBuilder($verifier, $literals, $inputs, $states, $sequences, $bounded, $limits), $inputs, new ExpectationOracle($values), $repetitions, new StateProber($verifier, $contracts, $repetitions, $limits), $limits);
+        return new self($verifier, $bounded, $literals, ObjectBuilder::create($verifier, $bounded, $limits, $contracts, $literals, $inputs), $inputs, new ExpectationOracle(new ValueEstablisher($bounded, $limits)), $repetitions, new StateProber($verifier, $contracts, $repetitions, $limits), $limits);
     }
 
     /**
@@ -104,25 +103,31 @@ final readonly class TestPlanner
             $exploration = $this->verifier->explore($declaration, $project);
             $material = $this->objects->build(
                 array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
-                $this->literals->read($declaration->function, $project->scope->classes()->enums()),
+                $this->literals->read($declaration->function, $project->scope->classes()),
                 $project,
             );
             $this->solver->proceed();
             $selection = $this->inputs->generate($exploration, $material);
+            $extended = $this->objects->extend($material, $exploration, $selection->missed, $project);
+            if ($extended !== $material) {
+                $material = $extended;
+                $this->solver->proceed();
+                $selection = $this->inputs->generate($exploration, $material);
+            }
         } catch (UnsupportedException $exception) {
             return new TestPlanData($declaration, notes: [$exception->getMessage()], decided: ($material === null || $material->complete) && $this->solver->hasDecided());
         }
         $this->solver->proceed();
-        $outcomes = [];
+        $ended = [];
         foreach ($selection->inputs as $input) {
             try {
                 $this->repetitions->admit($declaration->function, $input->values, $project);
-                $outcomes[] = new TestCaseData($input, $this->oracle->expect($exploration, $input));
+                $ended[] = new TestCaseData($input, $this->oracle->expect($exploration, $input));
             } catch (UnestablishedException|GenerationLimitException $exception) {
                 $skipped[] = new SkippedInputData($input, $exception->getMessage());
             }
         }
-        [$observed, $notes] = $this->observe($outcomes, $exploration, $declaration, $project);
+        [$observed, $notes] = $this->observe($ended, $exploration, $declaration, $project);
         foreach ($observed as $case) {
             if ($case->expectation instanceof ReturnExpectation && $case->expectation->value === null && $case->expectation->state() === []) {
                 $skipped[] = new SkippedInputData($case->input, $case->expectation->reason);
@@ -131,7 +136,10 @@ final readonly class TestPlanner
             }
         }
 
-        return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$material->notes, ...$selection->notes, ...$notes], $material->complete && $this->solver->hasDecided());
+        $tested = array_map(static fn (TestCaseData $case): InputData => $case->input, $cases);
+        $outcomes = array_map(static fn (OutcomeCoverageData $outcome): OutcomeCoverageData => $outcome->among($tested), $selection->outcomes);
+
+        return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$material->notes, ...$selection->notes, ...$notes], $material->complete && $this->solver->hasDecided(), $outcomes);
     }
 
     /**

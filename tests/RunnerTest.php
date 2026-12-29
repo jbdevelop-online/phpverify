@@ -191,7 +191,7 @@ final class RunnerTest extends TestCase
         self::assertSame(['files' => 4, 'declarations' => 3, 'verified' => 1, 'disproved' => 1, 'unknown' => 1], $report['summary']);
         self::assertSame([
             'file' => 'src/Money.php', 'line' => 5, 'declaration' => 'Shop\Money::__construct', 'class' => 'Shop\Money', 'name' => '__construct',
-            'status' => 'verified', 'message' => 'All postconditions hold within the supported model.', 'causeLine' => null, 'counterexample' => null,
+            'status' => 'verified', 'message' => 'All postconditions hold within the supported model.', 'causeLine' => null, 'counterexample' => null, 'counterexampleKind' => null, 'inputs' => [],
         ], $report['results'][0]);
         self::assertSame([6, 'unknown', null], [$report['results'][1]['causeLine'], $report['results'][1]['status'], $report['results'][1]['class']]);
         self::assertNotNull($report['results'][2]['counterexample']);
@@ -216,12 +216,12 @@ final class RunnerTest extends TestCase
     public function testLostClassTrustNamesItsCause(): void
     {
         $reader = "<?php\nnamespace Shop;\nuse PHPVerify\\Ensures;\nfinal class Purse {\n    private int \$n;\n    #[Ensures('\$this->n === 0')]\n    public function __construct() { \$this->n = 0; }\n    #[Ensures('\$result === \$this->n')]\n    public function n(): int { return \$this->n; }\n}\n";
-        $this->files(['src/Purse.php' => $reader, 'src/plain.php' => '<?php function plain(): void {}', 'src/zero/Dispatch.php' => "<?php\nnamespace Shop;\n\nfunction dispatch(callable \$f, object \$o): mixed\n{\n    return \$f(\$o);\n}\n"]);
+        $this->files(['src/Purse.php' => $reader, 'src/plain.php' => '<?php function plain(): void {}', 'src/zero/Dispatch.php' => "<?php\nnamespace Shop;\n\nfunction dispatch(callable \$f, object \$o): mixed\n{\n    return \$f(\$o);\n}\n\nfunction each(object \$o): void { \\array_walk(\$o, 'trim'); }\n", 'src/zero/Wrap.php' => "<?php\nreturn new \\ArrayObject(\$argv);\n"]);
 
         self::assertSame(0, $this->execute(['src/Purse.php', 'src/plain.php'])[0]);
         [$exit, $output] = $this->execute(['src']);
         self::assertSame(2, $exit);
-        self::assertMatchesRegularExpression('~Shop\\\\Purse::n \[unknown\] Cannot establish operation safety\. Objects of Shop\\\\Purse are not assumed well-formed: .+, first at src/zero/Dispatch\.php:6\.\n~', $output);
+        self::assertMatchesRegularExpression('~Shop\\\\Purse::n \[unknown\] Cannot establish operation safety\. `\$this->n`: the property may be uninitialized\. Objects of Shop\\\\Purse are not assumed well-formed: .+, at src/zero/Dispatch\.php:6, src/zero/Dispatch\.php:9, src/zero/Wrap\.php:2\. \(line 9\)\n  Not excluded by the proof, and possibly never reached: \$this->n = uninitialized\n~', $output);
     }
 
     #[DataProvider('untrustedClasses')]
@@ -229,7 +229,7 @@ final class RunnerTest extends TestCase
     {
         $this->files(['a.php' => "<?php\nuse PHPVerify\\{Ensures, Requires};\nfinal class Purse {\n    private int \$n;\n    {$constructor}\n    #[Ensures('\$result === \$this->n')]\n    public function n(): int { return \$this->n; }\n}\n"]);
 
-        self::assertStringContainsString("Purse::n [unknown] Cannot establish operation safety. Objects of Purse are not assumed well-formed: {$reason}.\n", $this->execute(['a.php'])[1]);
+        self::assertStringContainsString("Purse::n [unknown] Cannot establish operation safety. `\$this->n`: the property may be uninitialized. Objects of Purse are not assumed well-formed: {$reason}. (line 7)\n", $this->execute(['a.php'])[1]);
     }
 
     /** @return iterable<string, array{string, string}> */

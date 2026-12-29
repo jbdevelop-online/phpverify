@@ -16,7 +16,9 @@ final readonly class VerificationResult
      * @param string $message Human-readable explanation.
      * @param string|null $counterexample Solver model, when available.
      * @param string|null $class Qualified name of the class declaring a method; null for functions and anonymous classes.
-     * @param int|null $causeLine Line of the statement that is not supported, when one is known.
+     * @param int|null $causeLine Line of the statement or operation the outcome is about, when one is known.
+     * @param array<string, string> $inputs Inputs of the counterexample: PHP code of the value by expression, such as `$this->size`.
+     * @param CounterexampleKind|null $kind Whether running the code certainly reaches the counterexample; null without one.
      */
     public function __construct(
         public string $name,
@@ -26,7 +28,22 @@ final readonly class VerificationResult
         public ?string $counterexample = null,
         public ?string $class = null,
         public ?int $causeLine = null,
+        public array $inputs = [],
+        public ?CounterexampleKind $kind = null,
     ) {}
+
+    /**
+     * Returns the result with a counterexample.
+     *
+     * @param string|null $model Counterexample as the solver or the search for it states it.
+     * @param array<string, string> $inputs PHP code of the inputs by expression.
+     * @param CounterexampleKind $kind Whether the inputs certainly lead to the failure.
+     * @return self Same result with the counterexample.
+     */
+    public function withCounterexample(?string $model, array $inputs, CounterexampleKind $kind): self
+    {
+        return new self($this->name, $this->line, $this->status, $this->message, $model, $this->class, $this->causeLine, $inputs, $kind);
+    }
 
     /**
      * Returns the result naming the class that declares the method.
@@ -36,7 +53,7 @@ final readonly class VerificationResult
      */
     public function inClass(?string $class): self
     {
-        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $class, $this->causeLine);
+        return new self($this->name, $this->line, $this->status, $this->message, $this->counterexample, $class, $this->causeLine, $this->inputs, $this->kind);
     }
 
     /**

@@ -32,20 +32,20 @@ class ArrayWrapperScanner
      */
     public function wrapsObjects(array $nodes): bool
     {
-        return $this->firstWrap($nodes) !== null;
+        return $this->findWraps($nodes) !== [];
     }
 
     /**
-     * Finds the first node for which wrapsObjects() holds.
+     * Finds every node for which wrapsObjects() holds.
      *
      * @param list<Node> $nodes Name-resolved statements or expressions to inspect, including their descendants.
-     * @return Node|null Node that may wrap an object, or null.
+     * @return list<Node> Nodes that may wrap an object, in source order.
      */
-    public function firstWrap(array $nodes): ?Node
+    public function findWraps(array $nodes): array
     {
         $arrays = $this->arrayProperties($nodes);
 
-        return (new NodeFinder())->findFirst($nodes, fn (Node $node): bool => $this->wraps($node, $arrays));
+        return array_values((new NodeFinder())->find($nodes, fn (Node $node): bool => $this->wraps($node, $arrays)));
     }
 
     /**
@@ -139,10 +139,20 @@ class ArrayWrapperScanner
      */
     private function isComputedMethod(Node $callable): bool
     {
-        $items = $callable instanceof Expr\Array_ ? array_filter($callable->items) : [];
-        $unpacks = array_filter($items, static fn (Node\ArrayItem $item): bool => $item->unpack) !== [];
+        return CallableEnum::of($callable) === CallableEnum::ComputedMethod && !($callable instanceof Expr\Array_ && $this->isOwnMethod($callable));
+    }
 
-        return $unpacks || (count($items) === 2 && !$this->isThis($items[0]->value) && !$items[1]->value instanceof Node\Scalar\String_);
+    /**
+     * Tells whether an array callable is certainly a method of `$this`.
+     *
+     * @param Expr\Array_ $callable Array callable.
+     * @return bool True for `[$this, $method]`.
+     */
+    private function isOwnMethod(Expr\Array_ $callable): bool
+    {
+        [$object, $method] = [$callable->items[0] ?? null, $callable->items[1] ?? null];
+
+        return count($callable->items) === 2 && $object !== null && $method !== null && !$object->unpack && !$method->unpack && $object->key === null && $method->key === null && $this->isThis($object->value);
     }
 
     /**

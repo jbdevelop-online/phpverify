@@ -33,7 +33,7 @@ final readonly class EnumType implements TypeInterface, IdentityComparableInterf
      */
     public static function of(TypeInterface $type): ?self
     {
-        $inner = $type instanceof NullableType ? $type->inner : $type;
+        $inner = NullableType::innerOf($type);
 
         return $inner instanceof self ? $inner : null;
     }

@@ -109,7 +109,7 @@ class TypeMapper
             ? throw new UnsupportedException('An array type needs a PHPDoc element type, such as list<int> or array<string, int>.')
             : $this->documentation->parse($documented);
         $expected = $nullable === null ? ArrayType::class : NullableType::class;
-        $inner = $declared->type instanceof NullableType ? $declared->type->inner : $declared->type;
+        $inner = NullableType::innerOf($declared->type);
 
         return $declared->type instanceof $expected && $inner instanceof ArrayType
             ? $declared

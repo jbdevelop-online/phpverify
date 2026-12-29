@@ -160,7 +160,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
         [$after, $changed] = $this->observable($frame, $signature) ? $this->effects($frame, $before) : [$before, SmtBuilder::true()];
         $result = $this->result($signature);
         $ensures = $this->heaps->within($after, fn (): ExpressionData => $this->contract($callee, $contracts->ensures, $signature->withResult($bound, $this->signatures->naming()->resultVariable(), $result)), $state->path);
-        $present = $receiver === null || !$receiver->sort instanceof NullableType ? SmtBuilder::true() : SmtBuilder::not($receiver->sort->nullness($receiver->term));
+        $present = $receiver === null ? SmtBuilder::true() : SmtBuilder::not($receiver->sort->nullness($receiver->term));
         $passed = array_values($bound);
 
         return new CallInstanceData(
@@ -238,7 +238,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
     {
         $type = ObjectType::of($value->sort);
 
-        return $type === null ? SmtBuilder::true() : SmtBuilder::or($value->sort->nullness($value->term), $heap->isAllocated($type, $value->sort instanceof NullableType ? SmtBuilder::nonNull($value->term) : $value->term));
+        return $type === null ? SmtBuilder::true() : SmtBuilder::or($value->sort->nullness($value->term), $heap->isAllocated($type, $value->withoutNull()->term));
     }
 
     /**
@@ -253,7 +253,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
     {
         $name = $method->name->toString();
         $contracts = $this->contracts->read($method);
-        $type = $signature->returnSort instanceof NullableType ? $signature->returnSort->inner : $signature->returnSort;
+        $type = NullableType::innerOf($signature->returnSort);
         $reason = match (true) {
             $contracts->modifies !== [] => 'declares changes',
             $contracts->throws !== [] => 'may throw',
@@ -345,7 +345,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
      */
     protected function observable(FrameData $frame, SignatureData $signature): bool
     {
-        $returned = $signature->returnSort instanceof NullableType ? $signature->returnSort->inner : $signature->returnSort;
+        $returned = NullableType::innerOf($signature->returnSort);
 
         return $frame->entries !== [] || ObjectType::of($returned) !== null || $returned instanceof ArrayType;
     }

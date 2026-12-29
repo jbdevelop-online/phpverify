@@ -108,8 +108,6 @@ final readonly class ObjectType implements TypeInterface
     /** @inheritDoc */
     public function accept(ExpressionData $value): ExpressionData
     {
-        return $value->sort->equals($this)
-            ? $value
-            : throw new UnsupportedException("Expected {$this->name()}, got {$value->sort->name()}.");
+        return $value->requireSort($this);
     }
 }
