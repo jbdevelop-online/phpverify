@@ -104,27 +104,33 @@ final class RunnerTest extends TestCase
         yield 'executable file' => [['app/tool' => "#!/usr/bin/env php\n{$min}"], 'tool'];
     }
 
-    #[DataProvider('shortTagSettings')]
-    public function testFunctionInAFileWithShortOpeningTagsIsFoundWhateverTheSettingOfTheHost(string $setting): void
+    #[DataProvider('mixedFiles')]
+    public function testShortOpeningTagsAreReadBothWaysWhateverTheSettingOfTheHost(string $source, bool $declares): void
     {
         $this->files(['composer.json' => '{}', 'src/half.php' => self::SMALLER]);
 
-        foreach (['lib/a.php', 'src/a.php'] as $declaring) {
-            $this->files([$declaring => '<? namespace App; ?>text<? function min() {}']);
-            $process = proc_open([PHP_BINARY, '-d', "short_open_tag={$setting}", __DIR__ . '/../bin/phpverify', 'verify', 'src'], [1 => ['pipe', 'w']], $pipes, $this->directory);
-            $output = stream_get_contents($pipes[1]);
+        foreach (['lib/a.php', 'src/a.php'] as $path) {
+            $this->files([$path => $source]);
+            foreach (['0', '1'] as $setting) {
+                $process = proc_open([PHP_BINARY, '-d', "short_open_tag={$setting}", __DIR__ . '/../bin/phpverify', 'verify', 'src/half.php'], [1 => ['pipe', 'w']], $pipes, $this->directory);
+                $output = stream_get_contents($pipes[1]);
 
-            self::assertSame(2, proc_close($process), "{$declaring}: {$output}");
-            self::assertStringStartsWith('src/half.php:3 App\smaller [unknown] Unsupported call to min()', $output);
-            unlink("{$this->directory}/{$declaring}");
+                self::assertSame($declares ? 2 : 0, proc_close($process), "{$path}, short_open_tag={$setting}: {$output}");
+                self::assertSame($declares, str_contains($output, "{$path} may declare App\\min()"), $output);
+            }
+            unlink("{$this->directory}/{$path}");
         }
     }
 
-    /** @return iterable<string, array{string}> */
-    public static function shortTagSettings(): iterable
+    /** @return iterable<string, array{string, bool}> */
+    public static function mixedFiles(): iterable
     {
-        yield 'short tags enabled' => ['1'];
-        yield 'short tags disabled' => ['0'];
+        yield 'declared in short tags' => ['<? namespace App; ?>text<? function min() {}', true];
+        yield 'declared after a short tag that is text' => ["<?php namespace App; ?>\n<? /*\n<?php function min() { return -1; } /* */", true];
+        yield 'declared in short tags around a long one' => ["<?php namespace App; ?>\n<? // <?php /*\nfunction min() { return -1; } // */", true];
+        yield 'declared after a comment that a closing tag ends' => ["<?php namespace App; // <?>\n/* <?php function min() { return -1; } /* */", true];
+        yield 'called in short tags' => ['<? namespace App; function first($a) { return min($a, 1); } ?>text<?= min(1, 2) ?>', false];
+        yield 'short tag in a string' => ["<?php namespace App; function first(\$a) { return '<? function min() {} ?>' . min(\$a, 1); }", false];
     }
 
     public function testSearchedProjectThatDoesNotDeclareTheFunctionEstablishesTheGlobalOne(): void
