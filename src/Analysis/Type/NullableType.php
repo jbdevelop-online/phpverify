@@ -114,6 +114,7 @@ final readonly class NullableType implements TypeInterface
         return match (true) {
             $value->sort->equals($this) => $value,
             $value->sort instanceof NullType => new ExpressionData($this, SmtBuilder::null($this->smtSort()), $value->safe),
+            $value->sort instanceof self && !$value->isPresent() && $value->sort->inner instanceof ObjectType && $this->inner instanceof ObjectType && $value->sort->inner->as($this->inner->key) !== null => new ExpressionData($this, $value->term, $value->safe),
             default => $this->some($this->inner->accept($value)),
         };
     }

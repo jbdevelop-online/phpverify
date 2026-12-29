@@ -15,7 +15,7 @@ use PhpParser\Parser;
 use PhpParser\ParserFactory;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Type\TypeInterface;
-use PHPVerify\Contract\Data\FunctionEvidenceData;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\SelfTypeResolver;
 use PHPVerify\Project\Data\FileResultData;
 use PHPVerify\Project\Data\SourceFileData;
@@ -23,6 +23,7 @@ use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Project\DeclarationIndex;
+use PHPVerify\Project\DeclarationText;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\Verification\VerificationScope;
@@ -56,9 +57,9 @@ readonly class SourceVerifier
      */
     public function verify(string $source): array
     {
-        $nodes = (new DeclarationIndex([$this->parse($source)], FunctionEvidenceData::none()))->nodes();
+        $nodes = (new DeclarationIndex([$this->parse($source)], ProjectEvidenceData::none()))->nodes();
 
-        return (new VerifiedFileData('', $this->declarationsOf($nodes, $this->verifyNodes($nodes, false))))->results()->results;
+        return (new VerifiedFileData('', $this->declarationsOf($nodes, $this->verifyNodes($nodes, ProjectEvidenceData::none()))))->results()->results;
     }
 
     /**
@@ -79,13 +80,12 @@ readonly class SourceVerifier
      * Verifies several files like {@see verifyProject()} and keeps their declarations, so that verified ones can be explored.
      *
      * @param iterable<SourceFileData> $files Files of the project.
-     * @param FunctionEvidenceData|null $outside What is known about the functions that code outside these files declares; null when nothing is.
+     * @param ProjectEvidenceData|null $outside What is known about the functions that code outside these files declares; null when nothing is.
      * @return VerifiedProjectData Declarations and results per file, in the given order.
      */
-    public function verifiedProject(iterable $files, ?FunctionEvidenceData $outside = null): VerifiedProjectData
+    public function verifiedProject(iterable $files, ?ProjectEvidenceData $outside = null): VerifiedProjectData
     {
-        $parsed = [];
-        $outcomes = [];
+        $parsed = $outcomes = $unparsed = [];
         foreach ($files as $file) {
             try {
                 $nodes = $this->parse($file->source);
@@ -94,12 +94,11 @@ readonly class SourceVerifier
                 $outcomes[] = [$file->path, array_key_last($parsed), null];
             } catch (Error $error) {
                 $outcomes[] = [$file->path, null, $error->getMessage()];
+                $unparsed[$file->path] = new DeclarationText($file->source);
             }
         }
-        $outside ??= FunctionEvidenceData::none();
-        $unparsed = array_filter($outcomes, static fn (array $outcome): bool => $outcome[1] === null);
-        $outside = $unparsed === [] ? $outside : $outside->lacking(reset($unparsed)[0] . ' cannot be parsed');
-        $scope = $this->verifyNodes((new DeclarationIndex($parsed, $outside))->nodes(), $outside->isAssumed());
+        $index = new DeclarationIndex($parsed, $outside ?? ProjectEvidenceData::none(), $unparsed);
+        $scope = $this->verifyNodes($index->nodes(), $index->outside());
 
         return new VerifiedProjectData(array_map(
             fn (array $outcome): VerifiedFileData => new VerifiedFileData($outcome[0], $outcome[1] === null ? [] : $this->declarationsOf($parsed[$outcome[1]], $scope), $outcome[2]),
@@ -160,12 +159,12 @@ readonly class SourceVerifier
      * All of them are verified, repeated and settled alike, so that no result outlives one it relies on, and name what they assume.
      *
      * @param list<Node> $nodes Name-resolved top-level nodes.
-     * @param bool $assumes Whether functions are assumed to be undeclared, which results must then name.
+     * @param ProjectEvidenceData $outside What is known about other code. Functions it only assumes to be undeclared are named in the results.
      * @return VerificationScope Scope holding the settled results.
      */
-    private function verifyNodes(array $nodes, bool $assumes): VerificationScope
+    private function verifyNodes(array $nodes, ProjectEvidenceData $outside): VerificationScope
     {
-        $scope = $this->functions->scope($nodes);
+        $scope = $this->functions->scope($nodes, $outside);
         $obligations = $this->calleesFirst($this->annotated($nodes, $scope), $scope);
         $pending = $obligations;
         while ($pending !== []) {
@@ -173,9 +172,10 @@ readonly class SourceVerifier
                 $scope->record($function, $scope->verifying($function, fn (): VerificationResult => $this->functions->verify($function, $scope)));
             }
             $pending = $scope->unblocked();
+            $scope->forget($pending);
         }
         $this->functions->settle($scope, $obligations);
-        foreach ($assumes ? $obligations : [] as $function) {
+        foreach ($outside->isAssumed() ? $obligations : [] as $function) {
             $scope->record($function, $scope->result($function)?->assuming($this->functions->assumedUndeclared($function, $scope)) ?? throw new \LogicException('Declaration was not verified.'));
         }
 

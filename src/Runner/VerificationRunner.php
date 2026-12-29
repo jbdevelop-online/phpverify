@@ -31,14 +31,14 @@ final readonly class VerificationRunner
      * @param ConfigurationLoader $configurations Reads the configuration.
      * @param SourceFinder $sources Finds the source files.
      * @param SolverEnvironment|null $solver Z3 executable that $verifier uses, to report when it cannot start; null when it uses another solver.
-     * @param FunctionDeclarationFinder $functions Finds the functions that other code of the project declares.
+     * @param ProjectEvidenceFinder $functions Finds the functions that other code of the project declares.
      */
     public function __construct(
         ?SourceVerifier $verifier = null,
         private ConfigurationLoader $configurations = new ConfigurationLoader(),
         private SourceFinder $sources = new SourceFinder(),
         ?SolverEnvironment $solver = null,
-        private FunctionDeclarationFinder $functions = new FunctionDeclarationFinder(),
+        private ProjectEvidenceFinder $functions = new ProjectEvidenceFinder(),
     ) {
         $this->solver = $verifier === null ? $solver ?? new SolverEnvironment() : $solver;
         $this->verifier = $verifier ?? new SourceVerifier($this->solver->solver());

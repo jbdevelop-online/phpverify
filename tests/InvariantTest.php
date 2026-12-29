@@ -175,7 +175,7 @@ final class InvariantTest extends TestCase
         yield 'property without a default under an invariant' => [$counter('private int $n;'), 'n', $unknown, 'it has no constructor initializing every property'];
         yield 'default the analysis cannot evaluate' => [$counter('private int $n = UNKNOWN_LIMIT;'), 'n', $unknown, 'it has no constructor and its property defaults'];
         yield 'constructor without a contract does not count as a default' => [$counter('private int $n = 0; public function __construct() {}'), 'n', $unknown, 'its constructor has no contract'];
-        yield 'inherited constructor' => ['class Base { protected function __construct() {} } ' . str_replace('class Counter', 'class Counter extends Base', $counter('private int $n = 0;')), 'n', $unknown, 'class inheritance is not supported'];
+        yield 'inherited constructor' => ['class Base { protected function __construct() {} } ' . str_replace('class Counter', 'class Counter extends Base', $counter('private int $n = 0;')), 'n', $unknown, 'its constructor is unknown'];
         yield 'writing method without a contract costs trust in defaults' => [$counter('private int $n = 0; public function spoil(): void { $this->n = -1; }'), 'n', $unknown, 'method spoil may write properties'];
 
         yield 'unreachable broken return' => [str_replace('$this->low = $a; return 1;', 'if ($a !== $a) { return 1; } $this->low = $a; return 1;', self::RANGE), 'reset', $verified];

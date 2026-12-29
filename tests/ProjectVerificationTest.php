@@ -13,7 +13,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\TypeMapper;
-use PHPVerify\Contract\Data\FunctionEvidenceData;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Project\Data\FileResultData;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Project\Data\VerifiedFileData;
@@ -55,7 +55,7 @@ final class ProjectVerificationTest extends TestCase
     public function testProjects(array $files, string $declaration, VerificationStatus $expected, string $message = ''): void
     {
         foreach ([$files, array_reverse($files, true)] as $ordered) {
-            $result = self::declarations($ordered, new FunctionEvidenceData())[$declaration];
+            $result = self::declarations($ordered, new ProjectEvidenceData())[$declaration];
 
             self::assertSame($expected, $result->status, $result->message);
             self::assertStringContainsString($message, $result->message);
@@ -85,7 +85,7 @@ final class ProjectVerificationTest extends TestCase
         yield 'static factory and property' => [['a' => self::MONEY, 'b' => $service('$m = Cash::of(5); return $m->amount;')], $run, $verified];
         yield 'wrong claim about another file' => [['a' => self::MONEY, 'b' => $service('$m = new Cash(5); return $m->amount();', '$result === 6')], $run, $unknown, 'do not follow from the callee contracts'];
         yield 'unmet precondition of another file' => [['a' => self::MONEY, 'b' => $service('$m = new Cash(-1); return 5;')], $run, $unknown, 'Cannot establish callee precondition.'];
-        yield 'missing dependency' => [['b' => $service('$m = new Cash(5); return $m->amount();')], $run, $unknown, 'Shop\Model\Money: only final classes declared in the analysed source'];
+        yield 'missing dependency' => [['b' => $service('$m = new Cash(5); return $m->amount();')], $run, $unknown, 'Shop\Model\Money: only classes declared in the analysed source'];
         yield 'dependency without a contract' => [
             ['a' => '<?php namespace Shop\Model; final class Money { public static function of(int $x): int { return $x; } }', 'b' => $service('return Cash::of(5);')],
             $run, $unknown, 'of has no contract',
@@ -321,10 +321,10 @@ final class ProjectVerificationTest extends TestCase
             'Defaulted::n' => ['Lib\abs'], 'reads' => ['Lib\abs'], 'calls' => ['Lib\abs', 'Lib\MIN'],
         ];
 
-        $established = self::declarations($files, new FunctionEvidenceData());
-        $assumed = self::declarations($files, new FunctionEvidenceData(gap: 'nobody looked', accepted: true));
+        $established = self::declarations($files, new ProjectEvidenceData());
+        $assumed = self::declarations($files, new ProjectEvidenceData(gap: 'nobody looked', accepted: true));
         $unestablished = self::declarations($files);
-        $declared = self::declarations($files, new FunctionEvidenceData(['lib\min' => 'min.php', 'lib\abs' => 'abs.php'], accepted: true));
+        $declared = self::declarations($files, new ProjectEvidenceData(['lib\min' => 'min.php', 'lib\abs' => 'abs.php'], accepted: true));
         foreach ($expected as $function => $names) {
             foreach ([$established, $assumed] as $results) {
                 self::assertSame(VerificationStatus::Verified, $results["Lib\\{$function}"]->status, $results["Lib\\{$function}"]->message);
@@ -531,7 +531,7 @@ final class ProjectVerificationTest extends TestCase
      * @param array<string, string> $files
      * @return array<string, VerificationResult>
      */
-    private static function declarations(array $files, ?FunctionEvidenceData $outside = null): array
+    private static function declarations(array $files, ?ProjectEvidenceData $outside = null): array
     {
         $results = [];
         foreach (self::verify($files, $outside) as $file) {
@@ -547,7 +547,7 @@ final class ProjectVerificationTest extends TestCase
      * @param array<string, string> $files
      * @return list<FileResultData>
      */
-    private static function verify(array $files, ?FunctionEvidenceData $outside = null): array
+    private static function verify(array $files, ?ProjectEvidenceData $outside = null): array
     {
         $verifier = new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'));
         $sources = array_map(static fn (string $path, string $source): SourceFileData => new SourceFileData($path, $source), array_keys($files), $files);

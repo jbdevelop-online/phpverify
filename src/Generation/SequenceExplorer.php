@@ -118,7 +118,7 @@ final readonly class SequenceExplorer
     {
         $methods = $notes = [];
         $complete = true;
-        foreach ($type->model()->methods as $method) {
+        foreach ($type->model()->allMethods() as $method) {
             $declaration = $project->declaration($method);
             if ($declaration === null || !$method->isPublic() || $method->isStatic() || !$this->changesReceiver($method)) {
                 continue;

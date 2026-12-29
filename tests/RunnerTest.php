@@ -9,7 +9,7 @@ use PHPUnit\Framework\TestCase;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\RunRequestData;
-use PHPVerify\Runner\FunctionDeclarationFinder;
+use PHPVerify\Runner\ProjectEvidenceFinder;
 use PHPVerify\Runner\Output\StreamReportOutput;
 use PHPVerify\Runner\VerificationRunner;
 use PHPVerify\Solver\Solver;
@@ -107,6 +107,69 @@ final class RunnerTest extends TestCase
         yield 'executable file' => [['app/tool' => "#!/usr/bin/env php\n{$min}"], 'tool'];
     }
 
+    /** A class whose method is proved only if nothing else extends the class. */
+    private const string COUNTER = <<<'PHP'
+        <?php
+        namespace App;
+        class Counter
+        {
+            protected int $n = 0;
+            #[\PHPVerify\Ensures('$result === $this->n')]
+            public function n(): int { return $this->n; }
+        }
+        PHP;
+
+    /** @param array<string, string> $files */
+    #[DataProvider('extendingFiles')]
+    public function testClassesMayBeExtendedOutsideTheSelection(array $files, ?string $extending): void
+    {
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, ...$files]);
+
+        [$exit, $output] = $this->execute(['src/Counter.php']);
+
+        self::assertSame($extending === null ? 0 : 2, $exit, $output);
+        self::assertStringContainsString($extending === null ? '1 verified' : "it is not final, and {$extending}, which is not analysed, may extend it", $output);
+    }
+
+    /** @return iterable<string, array{array<string, string>, ?string}> */
+    public static function extendingFiles(): iterable
+    {
+        $filler = str_repeat("// filler\n", 110_000);
+        yield 'nothing' => [['lib/a.php' => '<?php namespace App; class Other { function f(Counter $c) {} } class Third extends Other {}'], null];
+        yield 'class in the same namespace' => [['lib/a.php' => '<?php namespace App; class Step extends Counter {}'], 'lib/a.php'];
+        yield 'class named alike in another namespace' => [['lib/a.php' => '<?php namespace Lib; class Counter {} class Step extends Counter {}'], null];
+        yield 'imported class' => [['lib/a.php' => '<?php namespace Lib; use App\Counter; class Step extends Counter {}'], 'lib/a.php'];
+        yield 'class imported under another name' => [['lib/a.php' => '<?php namespace Lib; use App\{Counter /* x */ as Base}; class Step extends Base {}'], 'lib/a.php'];
+        yield 'fully qualified name after a comment and in other case' => [['lib/a.php' => "<?php class Step EXTENDS # counter\n/* x */ \\APP\\COUNTER {}"], 'lib/a.php'];
+        yield 'anonymous class' => [['lib/a.php' => '<?php function f() { return new class extends \App\Counter {}; }'], 'lib/a.php'];
+        yield 'interface' => [['lib/a.php' => '<?php namespace App; interface Step extends Counter {}'], null];
+        yield 'installed package' => [['vendor/acme/a.php' => '<?php class Step extends App\Counter {}'], 'vendor/acme/a.php'];
+        yield 'alias' => [['lib/a.php' => '<?php class_alias("App\\\\Counter", "Base");'], 'lib/a.php'];
+        yield 'alias of another class' => [['lib/a.php' => '<?php class_alias("App\\\\Other", "Counter");'], null];
+        yield 'alias of a computed class naming it' => [['lib/a.php' => '<?php $class = "Counter"; class_alias("App\\\\$class", "Base");'], 'lib/a.php'];
+        yield 'file that does not parse' => [['lib/a.php' => '<?php class Step extends Counter { function {'], 'lib/a.php'];
+        yield 'file that does not parse and extends another class' => [['lib/a.php' => '<?php class Step extends Other { function { Counter'], null];
+        yield 'short tags' => [['lib/a.php' => '<? class Step extends \App\Counter {}'], 'lib/a.php'];
+        yield 'template starting with text' => [['lib/a.phtml' => '<p><?php class Step extends \App\Counter {}'], 'lib/a.phtml'];
+        yield 'large file' => [['lib/a.php' => "<?php\n{$filler}class Step extends \\App\\Counter {}"], 'lib/a.php'];
+        yield 'large template' => [['lib/a.phtml' => "<p>\n{$filler}<?php class Step extends \\App\\Counter {}"], 'lib/a.phtml'];
+        yield 'large template without code' => [['lib/a.txt' => "<p>\n{$filler}class Step extends Counter"], null];
+    }
+
+    public function testSelectedFileThatCannotBeParsedConcernsOnlyWhatItMayDeclare(): void
+    {
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, 'src/half.php' => self::SMALLER, 'src/broken.php' => '<?php namespace Old; class Text { function first($s) { return $s{0}; } }']);
+
+        [$exit, $output] = $this->execute(['src']);
+        self::assertSame(2, $exit);
+        self::assertStringContainsString('Declarations: 2 (2 verified, 0 disproved, 0 unknown). Problems: 1.', $output);
+
+        $this->files(['src/broken.php' => '<?php namespace App; class Text extends Counter { function first($s) { return $s{0}; } function min() {} }']);
+        [, $output] = $this->execute(['src']);
+        self::assertStringContainsString('src/broken.php may declare App\min()', $output);
+        self::assertStringContainsString('src/broken.php, which is not analysed, may extend it', $output);
+    }
+
     #[DataProvider('mixedFiles')]
     public function testShortOpeningTagsAreReadBothWaysWhateverTheSettingOfTheHost(string $source, bool $declares): void
     {
@@ -141,7 +204,7 @@ final class RunnerTest extends TestCase
     public function testNoNameIsMissedInAFileWithoutOneCertainReading(): void
     {
         $this->files(['composer.json' => '{}']);
-        $finder = new FunctionDeclarationFinder();
+        $finder = new ProjectEvidenceFinder();
         $selected = [new SourceFileData('half.php', self::SMALLER)];
         $fragments = ['', 'function /*', 'function //', 'function #', 'namespace /*', '/*', '*/', '//', '#', "\n", "'", '"', "<<<X\n", '`', '<?', '<?php ', '?>', '\\', '{', '&', "\0", '1 '];
         $starts = ['short tag' => '<?php namespace App; ?><? ', 'not valid' => '<?php namespace App; } '];

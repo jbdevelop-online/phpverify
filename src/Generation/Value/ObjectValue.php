@@ -61,7 +61,8 @@ final readonly class ObjectValue implements ValueInterface
         $references = [self::reference($symbol)];
         $conditions = [self::isPresent($symbol)];
         foreach ($this->objects as $position => $object) {
-            foreach ($object->type->model()->properties as $name => $property) {
+            $conditions[] = $heap->isExactly($object->type->model(), $references[$position]);
+            foreach ($object->type->model()->state() as $name => $property) {
                 $value = new ExpressionData($property->type, $heap->read($property, $references[$position]));
                 $conditions[] = $heap->isInitialized($property, $references[$position]);
                 $held = $object->held[$name] ?? null;
@@ -114,7 +115,7 @@ final readonly class ObjectValue implements ValueInterface
         return implode("\n", array_map(static function (ObjectStateData $object): string {
             $properties = array_map(
                 static fn (string $name): string => "{$name}: " . (isset($object->held[$name]) ? "#{$object->held[$name]}" : self::exact($object->values[$name])),
-                array_keys($object->type->model()->properties),
+                array_keys($object->type->model()->state()),
             );
 
             return "{$object->type->key} " . implode(', ', $properties);

@@ -9,7 +9,7 @@ use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
-use PHPVerify\Contract\Data\FunctionEvidenceData;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 
 /**
  * Decides which function an unqualified name in a namespace denotes.
@@ -34,9 +34,9 @@ final readonly class FunctionNameResolver
     /**
      * @param array<string, true> $own Lower-case names of the functions the calling file declares anywhere.
      * @param array<string, true> $declared Lower-case names of the functions any analysed file declares anywhere.
-     * @param FunctionEvidenceData $outside What is known about the functions other code declares.
+     * @param ProjectEvidenceData $outside What is known about the functions other code declares.
      */
-    public function __construct(private array $own, private array $declared, private FunctionEvidenceData $outside) {}
+    public function __construct(private array $own, private array $declared, private ProjectEvidenceData $outside) {}
 
     /**
      * Resolves the unqualified function calls among nodes in place.

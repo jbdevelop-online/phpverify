@@ -477,7 +477,7 @@ final class ConstructorTest extends TestCase
             class Open {}
             #[\PHPVerify\Ensures('true')]
             function open(): int { $o = new Open(); return 1; }
-            PHP, 'open', $unknown, 'only final classes are supported'];
+            PHP, 'open', $unknown, 'it is not final, and it is not established that no other code extends it'];
 
         yield 'private constructor from outside its class' => [self::RESTRICTED . <<<'PHP'
             #[\PHPVerify\Ensures('$result === 1')]

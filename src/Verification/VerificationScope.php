@@ -7,6 +7,7 @@ namespace PHPVerify\Verification;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Contract\ClassRegistry;
+use PHPVerify\Contract\SignatureReader;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
@@ -77,18 +78,21 @@ final class VerificationScope
      */
     public function constructor(ClassModelData $class): ?Stmt\ClassMethod
     {
-        return $class->method('__construct') ?? $this->declarations->implicitConstructor($class->key);
+        return $class->methods['__construct'] ?? $this->declarations->implicitConstructor($class->key);
     }
 
     /**
      * Lists the constructors a declaration's verification may rely on, so that they can be verified first.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Declaration.
-     * @return list<Stmt\ClassMethod> Constructors, declared or implicit, of the supported classes it may handle, other than the declaration itself.
+     * @return list<Stmt\ClassMethod> Constructors, declared or implicit, of the supported classes it may handle, other than the declaration itself and, for a constructor, those of subclasses, which may call it.
      */
     public function constructorsUsedBy(Stmt\Function_|Stmt\ClassMethod $function): array
     {
-        $constructors = array_map($this->constructor(...), $this->classes->classesUsedBy($function));
+        $class = $function instanceof Stmt\ClassMethod && SignatureReader::isConstructor($function) ? $this->declarations->classOf($function) : null;
+        $calling = $class === null ? [] : $this->classes->hierarchy()->descendants($class);
+        $classes = array_filter($this->classes->classesUsedBy($function), static fn (ClassModelData $used): bool => !in_array($used->key, $calling, true));
+        $constructors = array_values(array_map($this->constructor(...), $classes));
 
         return array_values(array_filter($constructors, static fn (?Stmt\ClassMethod $constructor): bool => $constructor !== null && $constructor !== $function));
     }
@@ -197,6 +201,19 @@ final class VerificationScope
     public function dependencies(Stmt\Function_|Stmt\ClassMethod $function): array
     {
         return array_values($this->dependencies[spl_object_id($function)] ?? []);
+    }
+
+    /**
+     * Forgets the results of declarations about to be verified again, so that each is judged like one not yet verified
+     * and not by an outcome that may change.
+     *
+     * @param list<Stmt\Function_|Stmt\ClassMethod> $functions Declarations.
+     */
+    public function forget(array $functions): void
+    {
+        foreach ($functions as $function) {
+            unset($this->results[spl_object_id($function)]);
+        }
     }
 
     /**

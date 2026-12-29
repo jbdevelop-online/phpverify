@@ -19,6 +19,7 @@ use PHPVerify\Analysis\Execution\ExecutionEngine;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Type\ThrowableType;
 use PHPVerify\Contract\ClassRegistry;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\ThrowableRegistry;
 use PHPVerify\FunctionVerifier;
 use PHPVerify\Solver\Z3Solver;
@@ -330,7 +331,7 @@ final class ExceptionTest extends TestCase
         $parser = (new ParserFactory())->createForNewestSupportedVersion();
         $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
         $functions = new readonly class ($parser, $solver) extends FunctionVerifier {
-            protected function classes(array $nodes): ClassRegistry
+            protected function classes(array $nodes, ProjectEvidenceData $outside): ClassRegistry
             {
                 return new class ($nodes) extends ClassRegistry {
                     public function throwables(): ThrowableRegistry

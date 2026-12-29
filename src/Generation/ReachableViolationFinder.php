@@ -128,6 +128,7 @@ final readonly class ReachableViolationFinder
                 array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
                 $this->literals->read($declaration->function, $project->scope->classes()),
                 $project,
+                $declaration->function,
                 $declaration,
             );
             $this->solver->proceed();
@@ -136,7 +137,7 @@ final readonly class ReachableViolationFinder
                 return $found;
             }
             $result = $found ?? $result;
-            $extended = $this->objects->extend($material, $exploration->modelled(), array_values($violations), $project);
+            $extended = $this->objects->extend($material, $exploration->modelled(), array_values($violations), $project, $declaration->function);
             if ($extended !== $material) {
                 $this->solver->proceed();
                 $found = $this->reachable($result, $exploration, $violations, $extended, $project->scope);

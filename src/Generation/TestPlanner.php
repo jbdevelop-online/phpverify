@@ -105,10 +105,11 @@ final readonly class TestPlanner
                 array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
                 $this->literals->read($declaration->function, $project->scope->classes()),
                 $project,
+                $declaration->function,
             );
             $this->solver->proceed();
             $selection = $this->inputs->generate($exploration, $material);
-            $extended = $this->objects->extend($material, $exploration, $selection->missed, $project);
+            $extended = $this->objects->extend($material, $exploration, $selection->missed, $project, $declaration->function);
             if ($extended !== $material) {
                 $material = $extended;
                 $this->solver->proceed();

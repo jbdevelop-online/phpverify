@@ -256,7 +256,7 @@ final class EnumTest extends ProjectTestCase
 
         yield 'declared in another file' => [['a' => $enum, 'b' => $subject], VerificationStatus::Verified];
         yield 'declared in a later file' => [['b' => $subject, 'a' => $enum], VerificationStatus::Verified];
-        yield 'not analysed' => [['b' => $subject], $unknown, 'only final classes'];
+        yield 'not analysed' => [['b' => $subject], $unknown, 'only classes declared in the analysed source'];
         yield 'declared by two files' => [['a' => $enum, 'b' => $subject, 'c' => $enum], $unknown, 'more than once'];
         yield 'name reused by a class' => [['a' => $enum, 'b' => $subject, 'c' => '<?php namespace Shop; final class SUIT {}'], $unknown, 'more than once'];
         yield 'another file declares it conditionally' => [['a' => $enum, 'b' => $subject, 'c' => '<?php namespace Shop; if (true) { enum Suit { case Hearts; } }'], $unknown, 'more than once'];

@@ -35,12 +35,14 @@ use PHPVerify\Analysis\Compiler\Rule\TernaryRule;
 use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
+use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\DecisionData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
+use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
@@ -49,6 +51,7 @@ use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Contract\FunctionNameResolver;
 
 /**
@@ -319,11 +322,12 @@ class ExpressionCompiler
      * Tells whether compiled code may read a property, as PHP's visibility rules decide for the analysed class.
      *
      * @param PropertyModelData $property Read property.
+     * @param ClassModelData $class Class of the receiver.
      * @return bool True when the read is allowed.
      */
-    public function allowsRead(PropertyModelData $property): bool
+    public function allowsRead(PropertyModelData $property, ClassModelData $class): bool
     {
-        return $this->heaps->mayRead($property);
+        return $this->heaps->mayRead($property, $class);
     }
 
     /**
@@ -332,9 +336,27 @@ class ExpressionCompiler
      * @param PropertyModelData $property Written property.
      * @return bool True when the write is allowed.
      */
-    public function allowsWrite(PropertyModelData $property): bool
+    public function allowsWrite(PropertyModelData $property, ClassModelData $class): bool
     {
-        return $this->heaps->mayWrite($property);
+        return $this->heaps->mayWrite($property, $class);
+    }
+
+    /**
+     * Finds the property a name denotes on an object. In the code of a class, its own private property comes before
+     * one a subclass of the same name declares.
+     *
+     * @param ObjectType $type Type of the receiver.
+     * @param string $name Property name.
+     * @return PropertyModelData Property.
+     * @throws UnsupportedException When the class has none or it cannot be modelled.
+     */
+    public function property(ObjectType $type, string $name): PropertyModelData
+    {
+        $scope = $this->heaps->scopeClass();
+        $own = $scope === null ? null : $type->as($scope)?->model();
+        $class = $own !== null && (($own->properties[$name] ?? null)?->visibility === VisibilityEnum::Private || isset($own->unavailable[$name])) ? $own : $type->model();
+
+        return $class->property($name) ?? throw new UnsupportedException($class->unavailable[$name] ?? "Unsupported access to undeclared property {$class->name}::\${$name}.");
     }
 
     /**

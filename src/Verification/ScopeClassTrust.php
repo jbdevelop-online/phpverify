@@ -11,19 +11,24 @@ use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Heap\ClassTrustInterface;
 use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\SignatureReader;
 use PHPVerify\VerificationStatus;
 
 /**
  * Trusts the classes of one source whose objects only verified code can make ill-formed.
  *
  * A class is trusted when its constructor is verified, or, without one, when its property defaults establish what a
- * constructor must, and every other method of the class that may write properties declares a contract that is
- * verified. No class is trusted when code of the source may write private properties from anywhere
+ * constructor must, and every other method that may write its properties declares a contract that is verified. The
+ * same holds for the classes it extends, for its subclasses, whose objects may be used as its own, and for the classes
+ * sharing its protected properties. No class is trusted when code of the source may write private properties from anywhere
  * or create objects without their constructor, as ForeignWriteScanner finds it. While a source is being verified, a
  * writer not yet verified is presumed verified; SourceVerifier settles the presumption once every result is known.
  */
 class ScopeClassTrust implements ClassTrustInterface
 {
+    /** @var array<string, list<Stmt\ClassMethod>> */
+    private array $writers = [];
+
     /**
      * @param VerificationScope $scope Source declarations and recorded results.
      * @param ContractReader $contracts Reader telling which methods declare contracts.
@@ -73,25 +78,100 @@ class ScopeClassTrust implements ClassTrustInterface
      * Lists the declarations whose verification makes objects of a class well-formed.
      *
      * @param ClassModelData $class Class of the objects.
-     * @return list<Stmt\ClassMethod> The constructor, declared or implicit, and every other method that may write properties.
+     * @return list<Stmt\ClassMethod> The constructors, declared or implicit, of the class and its subclasses, and every other method that may write its properties.
      */
     public function establishing(ClassModelData $class): array
     {
-        $constructor = $this->scope->constructor($class);
+        $constructors = array_map($this->scope->constructor(...), $this->created($class));
 
-        return [...$constructor === null ? [] : [$constructor], ...$this->writers($class, $constructor)];
+        return [...array_values(array_filter($constructors)), ...$this->writers($class)];
     }
 
     /**
-     * Lists the methods besides the constructor that may write properties.
+     * Lists the known classes whose constructors create the objects of a class.
      *
      * @param ClassModelData $class Class.
-     * @param Stmt\ClassMethod|null $constructor Its constructor.
-     * @return list<Stmt\ClassMethod> Methods in source order.
+     * @return list<ClassModelData> The class and its known subclasses that are not abstract.
      */
-    private function writers(ClassModelData $class, ?Stmt\ClassMethod $constructor): array
+    private function created(ClassModelData $class): array
     {
-        return array_values(array_filter($class->methods, fn (Stmt\ClassMethod $method): bool => $method !== $constructor && $this->writes->writes($method)));
+        $classes = [$class, ...$class->ids === null ? [] : $this->scope->classes()->descendants($class->key)];
+
+        return array_values(array_filter($classes, static fn (ClassModelData $created): bool => !$created->declaration->isAbstract() || ($created === $class && $class->ids === null)));
+    }
+
+    /**
+     * Lists the methods that may write properties of a class's objects after or besides their construction.
+     *
+     * @param ClassModelData $class Class.
+     * @return list<Stmt\ClassMethod> Methods of the classes having access, those of their traits included; constructors only if they write other objects.
+     */
+    private function writers(ClassModelData $class): array
+    {
+        if (!isset($this->writers[$class->key])) {
+            $hierarchy = $this->scope->classes()->hierarchy();
+            $methods = [];
+            foreach ($this->accessing($class) as $accessing) {
+                $sources = [$hierarchy->declaration($accessing), ...$hierarchy->traits($accessing) ?? []];
+                foreach (array_merge(...array_map(static fn (?Stmt\ClassLike $source): array => $source?->getMethods() ?? [], $sources)) as $method) {
+                    if (SignatureReader::isConstructor($method) ? $this->writes->writesOthers($method) && $accessing !== $class->key : $this->writes->writes($method)) {
+                        $methods[spl_object_id($method)] = $method;
+                    }
+                }
+            }
+            $this->writers[$class->key] = array_values($methods);
+        }
+
+        return $this->writers[$class->key];
+    }
+
+    /**
+     * Lists the classes whose code may write properties of a class's objects that are not writable from everywhere.
+     *
+     * @param ClassModelData $class Class.
+     * @return list<string> The class, those it extends and all that inherit a protected property from one of these, by lower-case name.
+     */
+    private function accessing(ClassModelData $class): array
+    {
+        $classes = array_map(static fn (ClassModelData $ancestor): string => $ancestor->key, $class->lineage());
+        foreach ($class->slots() as $property) {
+            if ($property->setVisibility === VisibilityEnum::Protected) {
+                $classes = [...$classes, ...$this->scope->classes()->hierarchy()->descendants($property->owner)];
+            }
+        }
+
+        return array_values(array_unique($classes));
+    }
+
+    /**
+     * Lists the reasons why code that is not known may change or create objects of a class.
+     *
+     * @param ClassModelData $class Class.
+     * @return iterable<string> Reasons as clauses.
+     */
+    private function unknownCode(ClassModelData $class): iterable
+    {
+        $hierarchy = $this->scope->classes()->hierarchy();
+        foreach ($this->accessing($class) as $accessing) {
+            if ($hierarchy->traits($accessing) === null) {
+                yield "{$hierarchy->declaration($accessing)?->namespacedName?->toString()} uses a trait the analysed source does not declare exactly once";
+            }
+        }
+        foreach ($class->slots() as $property) {
+            $unseen = $property->setVisibility === VisibilityEnum::Protected ? $hierarchy->unseenSubclass($property->owner) : null;
+            if ($unseen !== null) {
+                yield "another subclass of {$hierarchy->declaration($property->owner)?->namespacedName?->toString()} may write its protected property \${$property->name}: {$unseen}";
+            }
+            foreach ($property->externallyMutable || $class->ids === null ? [] : $this->scope->classes()->descendants($class->key) as $subclass) {
+                if ($subclass->property($property->name)?->slot() === $property->slot() && $subclass->property($property->name)->externallyMutable) {
+                    yield "its subclass {$subclass->name} lets any code write \${$property->name}";
+                }
+            }
+        }
+        $constructor = $class->ids === null ? $this->scope->constructor($class) : null;
+        if ($constructor !== null && !$constructor->isFinal() && !$constructor->isPrivate() && !($this->isDefaulted($class) && !$this->isRestricted($class))) {
+            yield "a subclass that is not analysed may replace its constructor, which is not final: {$hierarchy->unseenSubclass($class->key)}";
+        }
     }
 
     /**
@@ -121,27 +201,50 @@ class ScopeClassTrust implements ClassTrustInterface
      */
     private function reasons(ClassModelData $class): iterable
     {
-        $constructor = $this->scope->constructor($class);
-        $declared = $class->method('__construct') !== null;
         $others = false;
         if ($this->scope->foreignWrites() !== []) {
             $others = true;
             yield 'code of the analysed source may change its properties, or create objects without its constructor, through array_walk(), mb_convert_variables(), an ArrayObject, reflection, unserialization, a database fetch, eval, a closure bound to it or a callable the source does not name, at ' . implode(', ', $this->scope->foreignWrites());
         }
-        foreach ($class->properties as $property) {
-            if ($property->readonly && $property->setVisibility === VisibilityEnum::Public && ($class->invariants !== [] || $property->refinements !== [])) {
+        foreach ($this->unknownCode($class) as $reason) {
+            $others = true;
+            yield $reason;
+        }
+        foreach ($class->slots() as $property) {
+            if ($property->readonly && $property->setVisibility === VisibilityEnum::Public && ($class->hasInvariants() || $property->refinements !== [])) {
                 $others = true;
                 yield "any code may clone an object with another value of its public(set) property \${$property->name}";
             }
         }
-        foreach ($this->writers($class, $constructor) as $method) {
+        foreach ($this->writers($class) as $method) {
             if ($this->unverified($method)) {
                 $others = true;
-                yield "method {$method->name->toString()} may write properties and is not verified";
+                $declaring = $this->scope->declarations()->classOf($method);
+                yield 'method ' . ($declaring === $class->key || $declaring === null ? '' : "{$this->scope->classes()->receiverType($declaring)->name()}::") . "{$method->name->toString()} may write properties and is not verified";
             }
         }
+        foreach ($this->created($class) as $created) {
+            $reason = $this->unestablished($created, $others);
+            if ($reason !== null) {
+                yield $created === $class ? $reason : "its subclass {$created->name}: {$reason}";
+            }
+        }
+    }
+
+    /**
+     * Explains why creating an object of a class may leave it ill-formed.
+     *
+     * @param ClassModelData $class Class that is created.
+     * @param bool $others Whether there are other reasons to distrust it, so that a missing result need not be named.
+     * @return string|null Reason as a clause, or null when its constructor or its property defaults establish the state.
+     */
+    private function unestablished(ClassModelData $class, bool $others): ?string
+    {
+        $constructor = $this->scope->constructor($class);
+        $declared = array_filter($class->lineage(), static fn (ClassModelData $ancestor): bool => isset($ancestor->methods['__construct'])) !== [];
         $result = $constructor === null ? null : $this->scope->result($constructor);
-        $reason = match (true) {
+
+        return match (true) {
             !$declared && !$this->isDefaulted($class) => 'it has no constructor initializing every property',
             !$declared && !$this->isRestricted($class) => null,
             $constructor === null || !$this->contracts->hasContract($constructor) => 'its constructor has no contract',
@@ -150,9 +253,6 @@ class ScopeClassTrust implements ClassTrustInterface
             $result->status !== VerificationStatus::Verified => "its constructor is {$result->status->value}",
             default => null,
         };
-        if ($reason !== null) {
-            yield $reason;
-        }
     }
 
     /**
@@ -163,7 +263,7 @@ class ScopeClassTrust implements ClassTrustInterface
      */
     private function isDefaulted(ClassModelData $class): bool
     {
-        return array_filter($class->properties, static fn (PropertyModelData $property): bool => $property->default === null) === [];
+        return array_filter($class->slots(), static fn (PropertyModelData $property): bool => $property->default === null) === [];
     }
 
     /**
@@ -174,7 +274,7 @@ class ScopeClassTrust implements ClassTrustInterface
      */
     private function isRestricted(ClassModelData $class): bool
     {
-        return $class->invariants !== [] || array_filter($class->properties, static fn (PropertyModelData $property): bool => $property->refinements !== []) !== [];
+        return $class->hasInvariants() || array_filter($class->slots(), static fn (PropertyModelData $property): bool => $property->refinements !== []) !== [];
     }
 
     /**

@@ -108,7 +108,7 @@ final class ContractLoopResolver implements LoopContractResolverInterface, LoopO
                 continue;
             }
             $reference = $value->withoutNull()->term;
-            $excepted = $broken !== null && ObjectType::of($value->sort)?->equals($broken->sort) === true
+            $excepted = $broken !== null
                 ? SmtBuilder::apply('=', $reference, $broken->term)
                 : SmtBuilder::false();
             $facts[] = SmtBuilder::or($excepted, SmtBuilder::implies($this->objects->holds($value, $entry->heap, $head->path), $this->objects->holds($value, $head->heap, $head->path)));

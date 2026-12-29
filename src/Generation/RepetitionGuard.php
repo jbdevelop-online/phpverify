@@ -46,9 +46,8 @@ final readonly class RepetitionGuard
             throw new UnestablishedException("the code has a loop, which integers beyond {$limit} may repeat for too long");
         }
         foreach ($values as $value) {
-            $constructor = $value instanceof ObjectValue ? $value->type->model()->method('__construct') : null;
-            if ($value instanceof ObjectValue && $constructor !== null) {
-                $this->admit($constructor, $value->arguments, $project);
+            if ($value instanceof ObjectValue) {
+                $this->admit($project->scope->constructor($value->type->model()), $value->arguments, $project);
             }
         }
     }

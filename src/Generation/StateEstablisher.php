@@ -94,8 +94,10 @@ final readonly class StateEstablisher
         $called = SmtBuilder::and($exploration->precondition, $input->matches($exploration));
         $this->requireReturn($exploration, $called, $kind);
         [$known, $positions] = $this->existing($exploration, $input);
-        $pending = [[$root->term, ObjectType::of($root->sort) ?? throw new \LogicException('Not an object.'), $parameter === null ? null : $positions[$parameter]]];
-        $numbers = $parameter === null ? [] : [$positions[$parameter] => 0];
+        $given = $parameter === null ? null : $positions[$parameter];
+        $type = $given === null ? ObjectType::of($root->sort) : $known[$given][1]->type;
+        $pending = [[$root->term, $type ?? throw new \LogicException('Not an object.'), $given]];
+        $numbers = $given === null ? [] : [$given => 0];
         $states = [];
         for ($index = 0; $index < count($pending); ++$index) {
             [$reference, $type, $position] = $pending[$index];
@@ -178,7 +180,7 @@ final readonly class StateEstablisher
      */
     private function after(ExplorationData $exploration, string $called, string $reference, ObjectType $type, ?ObjectStateData $before, array $known): array
     {
-        $properties = $type->model()->properties;
+        $properties = $type->model()->state();
         $entry = $exploration->entry ?? throw new \LogicException('No heap.');
         $open = array_filter($properties, static fn (PropertyModelData $property): bool => $before === null || array_filter($exploration->returns, static fn (ReturnPathData $path): bool => !self::keeps($property, $entry, $path->point->heap)) !== []);
         $symbols = $exploration->symbols;

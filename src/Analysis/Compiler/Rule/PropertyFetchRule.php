@@ -94,10 +94,10 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
     {
         $type = ObjectType::of($receiver->sort) ?? throw new UnsupportedException("Unsupported property access on {$receiver->sort->name()}.");
         $class = $type->model();
-        $property = $class->property($name) ?? throw new UnsupportedException("Unsupported access to undeclared property {$class->name}::\${$name}.");
+        $property = $compiler->property($type, $name);
         $compiler->heaps()->touch($class);
 
-        return $compiler->allowsRead($property)
+        return $compiler->allowsRead($property, $class)
             ? $property
             : throw new UnsupportedException("Unsupported access to {$property->visibility->keyword()} property {$class->name}::\${$name}.");
     }
@@ -114,10 +114,10 @@ class PropertyFetchRule implements ExpressionRuleInterface, EvaluationOrderInter
     public static function writableProperty(ExpressionData $receiver, string $name, ExpressionCompiler $compiler): PropertyModelData
     {
         $property = self::property($receiver, $name, $compiler);
-        if (!$compiler->allowsWrite($property)) {
+        $type = ObjectType::of($receiver->sort);
+        if ($type === null || !$compiler->allowsWrite($property, $type->model())) {
             $readonly = $property->readonly ? 'readonly ' : '';
-            $class = ObjectType::of($receiver->sort)?->name();
-            throw new UnsupportedException("Unsupported write to {$property->setVisibility->keyword()}(set) {$readonly}property {$class}::\${$name}: it is not writable here.");
+            throw new UnsupportedException("Unsupported write to {$property->setVisibility->keyword()}(set) {$readonly}property {$type?->name()}::\${$name}: it is not writable here.");
         }
 
         return $property;

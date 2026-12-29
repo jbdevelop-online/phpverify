@@ -246,8 +246,34 @@ final readonly class HeapData
         return SmtBuilder::and(
             SmtBuilder::apply('>=', $reference, SmtBuilder::integer(1)),
             SmtBuilder::apply('<', $reference, $this->next),
-            SmtBuilder::apply('=', SmtBuilder::apply('select', $this->classes, $reference), SmtBuilder::integer($type->model()->id)),
+            $this->isOf($type->model(), $reference),
         );
+    }
+
+    /**
+     * Builds the condition that an allocated object is an instance of a class or of its known subclasses.
+     *
+     * @param ClassModelData $class Class.
+     * @param string $reference SMT term of the object.
+     * @return string Boolean SMT term; true when the class may have subclasses that are not known.
+     */
+    public function isOf(ClassModelData $class, string $reference): string
+    {
+        $tag = SmtBuilder::apply('select', $this->classes, $reference);
+
+        return $class->ids === null ? SmtBuilder::true() : SmtBuilder::or(...array_map(static fn (int $id): string => SmtBuilder::apply('=', $tag, SmtBuilder::integer($id)), $class->ids));
+    }
+
+    /**
+     * Builds the condition that an object is of a class and not of a subclass.
+     *
+     * @param ClassModelData $class Class.
+     * @param string $reference SMT term of the reference.
+     * @return string Boolean SMT condition.
+     */
+    public function isExactly(ClassModelData $class, string $reference): string
+    {
+        return SmtBuilder::apply('=', SmtBuilder::apply('select', $this->classes, $reference), SmtBuilder::integer($class->id));
     }
 
     /**

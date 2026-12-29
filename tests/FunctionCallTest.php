@@ -353,7 +353,7 @@ final class FunctionCallTest extends TestCase
                 #[\PHPVerify\Ensures('true')]
                 public static function viaChild(int $y): int { return Child::id($y); }
             }
-            PHP, 'viaChild', $unknown, 'Unsupported call to Child::id()'];
+            PHP, 'viaChild', $verified];
 
         yield 'private static method of another class' => [<<<'PHP'
             class Vault {

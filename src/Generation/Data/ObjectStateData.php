@@ -13,9 +13,11 @@ use PHPVerify\Generation\Value\ValueInterface;
 final readonly class ObjectStateData
 {
     /**
+     * The properties are named like in the state of the class.
+     *
      * @param ObjectType $type Class.
-     * @param array<string, ValueInterface> $values Value by name of each property that holds no object.
-     * @param array<string, int> $held Position of the held object among the reachable ones, by property name.
+     * @param array<string, ValueInterface> $values Value of each property that holds no object.
+     * @param array<string, int> $held Position of the held object among the reachable ones, by property.
      */
     public function __construct(public ObjectType $type, public array $values, public array $held = []) {}
 }

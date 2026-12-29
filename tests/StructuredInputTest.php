@@ -113,6 +113,21 @@ final class StructuredInputTest extends GeneratedTestsTestCase
             'Deep\Box::plain',
             ['$this = new \Deep\Box(new \Deep\W(3, \Deep\Unit::Lb), [5, 7])' => 'returns false', '$this = new \Deep\Box(new \Deep\W(3, \Deep\Unit::Kg), [5, 7])' => 'returns true'],
         ];
+        yield 'inherited state, private to the parent, and inherited methods' => [
+            'class Meter { private int $n; #[Requires(\'$n >= 0 && $n < 100\')] #[Ensures(\'$this->n === $n\')] public function __construct(int $n) { $this->n = $n; } #[Requires(\'$this->n < 1000\')] #[Modifies(\'$this->n\')] #[Ensures(\'$this->n === \PHPVerify\old($this->n) + 1\')] final public function tick(): void { $this->n = $this->n + 1; } #[Ensures(\'$result === $this->n\')] final public function n(): int { return $this->n; } } '
+            . 'final class Limited extends Meter { private int $n = 7; #[Requires(\'$m >= 0 && $m < 100\')] #[Ensures(\'$this->n === 7\')] public function __construct(int $m) { parent::__construct($m); } #[Ensures(\'$result === ($this->n() > 3)\')] public function high(): bool { return $this->n() > 3; } }',
+            ['return $this->n() > 3' => 'return $this->n() > 4', '$this->n = $this->n + 1' => '$this->n = $this->n + 2'],
+            'Limited::high',
+            ['$this = new \Limited(3)' => 'returns false', '$this = new \Limited(4)->tick()' => 'returns true'],
+        ];
+        yield 'subclass objects for an abstract class' => [
+            'abstract class Shape { protected int $side = 2; #[Requires(\'$s > 0 && $s < 9\')] #[Modifies(\'$this->side\')] #[Ensures(\'$this->side === $s\')] public function resize(int $s): void { $this->side = $s; } #[Ensures(\'$result >= 0\')] abstract public function area(): int; #[Ensures(\'$result === ($this->side > 1)\')] public function wide(): bool { return $this->side > 1; } } '
+            . 'final class Dot extends Shape { #[Ensures(\'$result === 0\')] public function area(): int { return 0; } #[Ensures(\'$result === ($this->side > 1)\')] public function wide(): bool { return $this->side >= 2; } } final class Line extends Shape { #[Ensures(\'$result === $this->side || $this->side < 0\')] public function area(): int { return $this->side < 0 ? 0 : $this->side; } } '
+            . '#[Ensures(\'$result === $s->wide()\')] function wide(Shape $s): bool { return $s->wide(); }',
+            ['return $this->side > 1' => 'return $this->side > 2', 'return $s->wide();' => 'return !$s->wide();', 'return $this->side >= 2' => 'return $this->side > 2'],
+            'Shape::wide',
+            ['$this = new \Line()' => 'returns true', '$this = new \Line()->resize(1)' => 'returns false'],
+        ];
         yield 'methods changing their object' => [
             'final class Counter { private int $n; #[Requires(\'$n >= 0 && $n < 100\')] #[Ensures(\'$this->n === $n\')] public function __construct(int $n) { $this->n = $n; } #[Requires(\'$this->n < 1000\')] #[Modifies(\'$this\')] #[Ensures(\'$this->n === \PHPVerify\old($this->n) + 1 && $result === $this->n\')] public function next(): int { $this->n = $this->n + 1; return $this->n; } }',
             ['return $this->n' => 'return $this->n - 1'],

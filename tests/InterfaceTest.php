@@ -16,6 +16,7 @@ use PHPVerify\FunctionVerifier;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\Verification\ContractCompatibility;
+use PHPVerify\Verification\VerificationScope;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
@@ -211,9 +212,9 @@ final class InterfaceTest extends TestCase
         $parser = (new ParserFactory())->createForHostVersion();
         $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
         $lenient = new readonly class ($parser, $solver) extends FunctionVerifier {
-            protected function compatibility(SignatureReader $signatures): ContractCompatibility
+            protected function compatibility(SignatureReader $signatures, ?VerificationScope $scope): ContractCompatibility
             {
-                $base = parent::compatibility($signatures);
+                $base = parent::compatibility($signatures, $scope);
 
                 return new class ($base) extends ContractCompatibility {
                     public function __construct(private readonly ContractCompatibility $base)

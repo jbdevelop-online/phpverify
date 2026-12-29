@@ -13,6 +13,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RequiresPhp;
 use PHPUnit\Framework\TestCase;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
+use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
@@ -166,7 +167,7 @@ final class PropertyAccessTest extends TestCase
         $result = $this->resultOf("{$classes} #[\\PHPVerify\\Ensures('\$result === {$plain}')] function access(): int { {$body} }", $function);
 
         self::assertSame(VerificationStatus::Unknown, $result->status, $result->message);
-        self::assertStringContainsString('Unsupported class type Cell: property hooks are not supported', $result->message, "PHP returns {$hooked}.");
+        self::assertStringContainsString('property hooks are not supported', $result->message, "PHP returns {$hooked}.");
     }
 
     #[DataProvider('hookedClasses')]
@@ -218,7 +219,7 @@ final class PropertyAccessTest extends TestCase
     public function testAccessDecisionsCanBeReplacedIndependently(): void
     {
         $readOnly = new class extends ExpressionCompiler {
-            public function allowsWrite(PropertyModelData $property): bool
+            public function allowsWrite(PropertyModelData $property, ClassModelData $class): bool
             {
                 return false;
             }

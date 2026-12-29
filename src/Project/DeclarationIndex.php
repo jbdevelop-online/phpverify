@@ -8,9 +8,10 @@ use PhpParser\Node;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
-use PHPVerify\Contract\Data\FunctionEvidenceData;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\Data\LexicalScopeData;
 use PHPVerify\Contract\FunctionNameResolver;
+use PHPVerify\Project\Data\OpenNamesData;
 
 /**
  * Declarations of separately parsed files, shared so that one file can use the contracts of another.
@@ -25,12 +26,20 @@ final class DeclarationIndex
     /** @var list<Node> */
     private readonly array $nodes;
 
+    private readonly ProjectEvidenceData $outside;
+
     /**
      * @param list<list<Node>> $files Name-resolved top-level nodes of each file.
-     * @param FunctionEvidenceData $outside What is known about the functions that code outside these files declares.
+     * @param ProjectEvidenceData $outside What is known about code outside these files.
+     * @param array<string, DeclarationText> $unparsed Texts of further files of the source that cannot be parsed, by path.
      */
-    public function __construct(array $files, FunctionEvidenceData $outside)
+    public function __construct(array $files, ProjectEvidenceData $outside, array $unparsed = [])
     {
+        $open = $unparsed === [] ? null : OpenNamesData::of($files);
+        foreach ($unparsed as $path => $text) {
+            $outside = $open === null ? $outside : $outside->with($path, $text->functions($open), $text->extendedClasses($open));
+        }
+        $this->outside = $outside;
         $declared = array_map($this->declaredNames(...), $files);
         $counts = array_count_values(array_merge(...array_map(array_keys(...), $declared)));
         $shared = array_filter($counts, static fn (int $count): bool => $count > 1);
@@ -53,6 +62,16 @@ final class DeclarationIndex
     public function nodes(): array
     {
         return $this->nodes;
+    }
+
+    /**
+     * Returns what is known about code that is not analysed, files of the source that cannot be parsed included.
+     *
+     * @return ProjectEvidenceData Evidence.
+     */
+    public function outside(): ProjectEvidenceData
+    {
+        return $this->outside;
     }
 
     /**

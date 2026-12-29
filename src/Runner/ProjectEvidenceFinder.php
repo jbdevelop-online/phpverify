@@ -12,29 +12,30 @@ use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
-use PHPVerify\Contract\Data\FunctionEvidenceData;
+use PHPVerify\Contract\ClassHierarchy;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\FunctionNameResolver;
+use PHPVerify\Project\Data\OpenNamesData;
 use PHPVerify\Project\Data\SourceFileData;
+use PHPVerify\Project\DeclarationText;
 use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\ProblemData;
 
 /**
- * Searches a project for the functions that files outside a selection declare in its namespaces, without running any code.
+ * Searches a project for the functions that files outside a selection declare in its namespaces and for the classes of
+ * the selection that they extend, without running any code.
  *
  * The project is the nearest directory from the working directory upwards with a `composer.json`, or else the one of the
  * configuration file. All its files are searched whatever their extension, excluded ones and installed packages included,
  * and so is what its `composer.json` loads from elsewhere. Links are followed; `.git` directories are left out.
  */
-final readonly class FunctionDeclarationFinder
+final readonly class ProjectEvidenceFinder
 {
-    /** Bytes of the longest file that is parsed. */
+    /** Bytes of the longest file that is parsed, and of the parts in which longer ones without a namespace are read. */
     private const int LONGEST = 1 << 20;
 
     /** First bytes of a file that can declare a namespace, which PHP allows only as the first statement. */
     private const string START = '~^(?:<\?(?!xml)|#!)~i';
-
-    /** All bytes that PHP allows in no name. */
-    private const string SEPARATORS = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\x0c\r\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f !\"#$%&'()*+,-./:;<=>?@[\\]^`{|}~\x7f";
 
     private Parser $parser;
 
@@ -52,36 +53,35 @@ final readonly class FunctionDeclarationFinder
      * @param list<SourceFileData> $files Selected files.
      * @param ConfigurationData $configuration Configuration of the run.
      * @param string $workingDirectory Absolute directory that relative paths start from.
-     * @return FunctionEvidenceData Functions that may be declared, and the first reason why others may be too.
+     * @return ProjectEvidenceData Functions that may be declared, classes that may be extended, and the first reason why others may be too.
      */
-    public function find(array $files, ConfigurationData $configuration, string $workingDirectory): FunctionEvidenceData
+    public function find(array $files, ConfigurationData $configuration, string $workingDirectory): ProjectEvidenceData
     {
         $paths = new PathResolver($workingDirectory);
-        $namespaces = [];
-        foreach ($files as $file) {
-            foreach ((new NodeFinder())->findInstanceOf($this->parsed($file->source) ?? [], Stmt\Namespace_::class) as $namespace) {
-                $namespaces[$namespace->name?->toLowerString() ?? ''] = true;
-            }
-        }
-        unset($namespaces['']);
-        if ($namespaces === []) {
-            return new FunctionEvidenceData();
+        [$open, $settled] = $this->read($files);
+        if ($open->isEmpty()) {
+            return new ProjectEvidenceData();
         }
 
         $directory = $this->projectDirectory($paths) ?? $configuration->directory;
         if ($directory === null) {
-            return new FunctionEvidenceData(gap: 'neither composer.json nor ' . ConfigurationLoader::DEFAULT_FILE . ' marks the project directory', accepted: $configuration->acceptsAssumptions);
+            return new ProjectEvidenceData(gap: 'neither composer.json nor ' . ConfigurationLoader::DEFAULT_FILE . ' marks the project directory', accepted: $configuration->acceptsAssumptions);
         }
         [$roots, $gaps] = $this->roots($directory, $paths);
         $selected = array_column(array_map(static fn (SourceFileData $file): array => [(string) realpath($paths->absolute($file->path)), $file->path], $files), 1, 0);
-        $declared = $visited = [];
+        $declared = $extended = $visited = [];
         foreach ($roots as $root) {
-            foreach ($this->search($root, $paths, $visited) as $candidate) {
-                $names = $candidate instanceof ProblemData ? null : $this->declaredIn($paths->absolute($candidate), array_map(strval(...), array_keys($namespaces)));
-                if ($names === null) {
+            foreach ($this->files($root, $paths, $visited) as $candidate) {
+                $path = $candidate instanceof ProblemData ? null : $selected[(string) realpath($paths->absolute($candidate))] ?? null;
+                if ($path !== null && isset($settled[$path])) {
+                    continue;
+                }
+                $found = $candidate instanceof ProblemData ? null : $this->search($paths->absolute($candidate), $open);
+                if ($found === null) {
                     $gaps[] = ($candidate instanceof ProblemData ? $candidate->path : $candidate) . ' cannot be read';
                 } else {
-                    $declared += array_fill_keys($names, $candidate);
+                    $declared += array_fill_keys($found[0], $candidate);
+                    $extended += array_fill_keys($found[1], $candidate);
                 }
             }
         }
@@ -90,7 +90,30 @@ final readonly class FunctionDeclarationFinder
             $gaps[] = "{$path} is outside the project directory";
         }
 
-        return new FunctionEvidenceData($declared, $gaps[0] ?? null, $configuration->acceptsAssumptions);
+        return new ProjectEvidenceData($declared, $gaps[0] ?? null, $configuration->acceptsAssumptions, $extended);
+    }
+
+    /**
+     * Reads the selected files.
+     *
+     * @param list<SourceFileData> $files Selected files.
+     * @return array{OpenNamesData, array<string, true>} Their names, and as keys the paths of the files that can be read in one way only, whose declarations the verification knows.
+     */
+    private function read(array $files): array
+    {
+        $settled = [];
+        $parse = function () use ($files, &$settled): iterable {
+            foreach ($files as $file) {
+                $nodes = $this->parsed($file->source);
+                if ($nodes !== null && !$this->isAmbiguous()) {
+                    $settled[$file->path] = true;
+                }
+                yield $nodes ?? [];
+            }
+        };
+        $open = OpenNamesData::of($parse());
+
+        return [$open, $settled];
     }
 
     /**
@@ -156,7 +179,7 @@ final readonly class FunctionDeclarationFinder
      * @param array<string, true> $visited Real paths already listed, to which those found are added.
      * @return iterable<string|ProblemData> Files, and paths that cannot be read.
      */
-    private function search(string $path, PathResolver $paths, array &$visited): iterable
+    private function files(string $path, PathResolver $paths, array &$visited): iterable
     {
         $absolute = $paths->absolute($path);
         $identity = realpath($absolute);
@@ -183,42 +206,67 @@ final readonly class FunctionDeclarationFinder
         }
         foreach (array_diff($entries, ['.', '..', '.git']) as $entry) {
             if (!is_link("{$absolute}/{$entry}") || file_exists("{$absolute}/{$entry}")) {
-                yield from $this->search($paths->join($path, $entry), $paths, $visited);
+                yield from $this->files($paths->join($path, $entry), $paths, $visited);
             }
         }
     }
 
     /**
-     * Lists the functions a file may declare in given namespaces.
+     * Lists the functions a file may declare in some namespaces, at any depth and under conditions, and the classes it may extend.
      *
-     * Only files containing the name of such a namespace where a declaration can have it are parsed. If a file is
-     * too long to parse, is not valid PHP or can be read in two ways, every name in it counts, whatever its role.
-     *
-     * @param string $file Absolute path.
-     * @param non-empty-list<string> $namespaces Lower-case names of the namespaces.
-     * @return list<string>|null Lower-case fully qualified names, or null when the file cannot be read.
+     * @param string $file File.
+     * @param OpenNamesData $open Names of the selected files.
+     * @return array{list<string>, list<string>}|null Lower-case fully qualified function and class names; null when the file cannot be read. Of a file that is too long, cannot be parsed or can be read in two ways, every name counts.
      */
-    private function declaredIn(string $file, array $namespaces): ?array
+    private function search(string $file, OpenNamesData $open): ?array
     {
         $start = is_readable($file) ? file_get_contents($file, length: 5) : false;
-        $source = $start !== false && preg_match(self::START, $start) !== 0 ? file_get_contents($file) : $start;
+        $declares = $start !== false && preg_match(self::START, $start) !== 0;
+        if ($start !== false && !$declares && ($open->classes === [] || filesize($file) > self::LONGEST)) {
+            return [[], $open->classes === [] ? [] : $this->mentioned($file, $open->classes)];
+        }
+        $source = $start === false ? false : file_get_contents($file);
         if ($source === false) {
             return null;
         }
-        if ($source === $start || stripos($source, 'function') === false) {
-            return [];
+        $text = new DeclarationText($source);
+        $shared = $declares ? $text->functionNamespaces($open) : [];
+        $parents = str_contains($source, '<?') ? $text->extendedClasses($open) : [];
+        if ($shared === [] && $parents === []) {
+            return [[], []];
         }
-        $shared = array_values(array_filter($namespaces, static fn (string $namespace): bool => preg_match('~(?<=[\s/])' . preg_quote($namespace, '~') . '(?=[\s;{/#?])~i', $source) !== 0));
-        if ($shared === []) {
-            return [];
-        }
+
         $nodes = strlen($source) > self::LONGEST ? null : $this->parsed($source);
         if ($nodes !== null && !$this->isAmbiguous()) {
-            return array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($nodes)));
+            return [
+                $shared === [] ? [] : array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($nodes))),
+                array_values(array_intersect($parents, ClassHierarchy::extendedIn($nodes) ?? $parents)),
+            ];
         }
-        $names = $this->names($source);
 
-        return array_merge(...array_map(static fn (string $namespace): array => array_map(static fn (string $name): string => "{$namespace}\\{$name}", $names), $shared));
+        return [$declares ? $text->functions($open) : [], $parents];
+    }
+
+    /**
+     * Lists the classes that a file too long to be parsed may extend: those it mentions, if it has PHP code extending one.
+     *
+     * @param string $file Readable file.
+     * @param array<string, list<string>> $classes Lower-case fully qualified class names by their last part.
+     * @return list<string> Lower-case fully qualified class names.
+     */
+    private function mentioned(string $file, array $classes): array
+    {
+        $sought = array_fill_keys(['<?', 'extends', 'class_alias', ...array_map(strval(...), array_keys($classes))], false);
+        $overlap = max(array_map(strlen(...), array_map(strval(...), array_keys($sought))));
+        $size = filesize($file);
+        for ($offset = 0; $offset < $size; $offset += self::LONGEST) {
+            $part = file_get_contents($file, offset: $offset, length: self::LONGEST + $overlap);
+            foreach ($sought as $name => $isFound) {
+                $sought[$name] = $isFound || $part === false || stripos($part, (string) $name) !== false;
+            }
+        }
+
+        return $sought['<?'] && ($sought['extends'] || $sought['class_alias']) ? array_merge(...array_values(array_intersect_key($classes, array_filter($sought)))) : [];
     }
 
     /**
@@ -253,24 +301,5 @@ final readonly class FunctionDeclarationFinder
         }
 
         return false;
-    }
-
-    /**
-     * Lists all names in a source, also those in comments, strings and text.
-     *
-     * PHP writes the name of a declared function in one piece between bytes that no name contains, so the list has every
-     * function the source can declare, however it is read.
-     *
-     * @param string $source PHP source.
-     * @return list<string> Distinct lower-case names.
-     */
-    private function names(string $source): array
-    {
-        $names = [];
-        for ($name = strtok(strtolower($source), self::SEPARATORS); $name !== false; $name = strtok(self::SEPARATORS)) {
-            $names[$name] = true;
-        }
-
-        return array_map(strval(...), array_keys($names));
     }
 }

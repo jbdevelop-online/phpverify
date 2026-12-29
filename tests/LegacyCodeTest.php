@@ -28,7 +28,7 @@ final class LegacyCodeTest extends TestCase
     public static function selections(): iterable
     {
         $functions = ['discount_amount' => 'verified', 'discount_amount_wrong' => 'disproved', 'untyped_length' => 'unknown', 'display_name' => 'verified'];
-        $prices = ['price::__construct' => 'verified', 'price::cents' => 'verified', 'price::covers' => 'verified', 'price::exceeds' => 'disproved', 'price_label::decimals' => 'unknown', 'make_price' => 'verified'];
+        $prices = ['price::__construct' => 'verified', 'price::cents' => 'verified', 'price::covers' => 'verified', 'price::exceeds' => 'disproved', 'price_label::decimals' => 'verified', 'make_price' => 'verified'];
 
         yield 'procedural file' => [['includes/functions.inc.php'], $functions];
         yield 'class and function in a file of another name' => [['includes/class.price.php'], $prices];
@@ -42,7 +42,7 @@ final class LegacyCodeTest extends TestCase
     {
         $results = array_column($this->verify(['includes', 'modules'])['results'], null, 'declaration');
 
-        self::assertSame(['price::__construct', 'discount_amount', 'display_name'], array_keys(array_filter($results, static fn (array $result): bool => $result['status'] === 'verified')));
+        self::assertSame(['price::__construct', 'price_label::decimals', 'discount_amount', 'display_name'], array_keys(array_filter($results, static fn (array $result): bool => $result['status'] === 'verified')));
         self::assertSame('disproved', $results['discount_amount_wrong']['status']);
         self::assertStringContainsString('Objects of price are not assumed well-formed: ', $results['price::cents']['message']);
         self::assertStringEndsWith('at modules/Orders/dispatch.php:10, modules/Orders/dispatch.php:19.', $results['price::cents']['message']);
@@ -68,7 +68,6 @@ final class LegacyCodeTest extends TestCase
     {
         yield 'function without a return type' => ['includes/functions.inc.php', 'untyped_length', 'Unsupported signature: the return value has no native type, and PHP does not enforce PHPDoc.'];
         yield 'method without a return type' => ['lib/Order_Line.inc', 'Order_Line::total', 'Unsupported signature: the return value has no native type, and PHP does not enforce PHPDoc.'];
-        yield 'magic method' => ['includes/class.price.php', 'price_label::decimals', 'Unsupported class type price_label: magic method __toString is not supported.'];
     }
 
     public function testParameterWithoutATypeIsNamed(): void

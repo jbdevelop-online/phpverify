@@ -183,7 +183,7 @@ final readonly class StateProber
                 yield [$read, $property->type];
             }
         }
-        foreach ($type->model()->methods as $method) {
+        foreach ($type->model()->allMethods() as $method) {
             $returned = $method === $declaration->function ? null : $this->query($method, $project);
             if ($returned !== null) {
                 yield [new MethodCall($object, $method->name), $returned];

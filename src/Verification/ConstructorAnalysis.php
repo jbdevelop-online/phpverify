@@ -48,7 +48,7 @@ final readonly class ConstructorAnalysis
 
         $this->assertThisDoesNotEscape($constructor);
         $class = $scope->classes()->model($key);
-        $type = $scope->classes()->objectType(new Node\Name\FullyQualified($class->name));
+        $type = $scope->classes()->receiverType($key);
         [$reference, $heap, $allocated] = $entry->allocate($class);
         $heap = $this->defaults->initialize($class, $heap, $reference, $signature->parameters);
         $this->heaps->construct($class, $reference);
@@ -85,7 +85,7 @@ final readonly class ConstructorAnalysis
         $reference = $construction->object->term;
         foreach ($execution->returns as $return) {
             $heap = $return->heap ?? throw new \LogicException('Constructor returned without object state.');
-            foreach ($type->model()->properties as $property) {
+            foreach ($type->model()->slots() as $property) {
                 $initialized = $heap->isInitialized($property, $reference);
                 $execution->obligations->add(ObligationEnum::PropertyInitialization, SmtBuilder::and($return->path, SmtBuilder::not($initialized)));
                 $refined = $property->refinement($heap->read($property, $reference));

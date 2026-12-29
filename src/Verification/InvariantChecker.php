@@ -39,7 +39,7 @@ class InvariantChecker
      */
     public function applies(ExpressionData $value): bool
     {
-        return (ObjectType::of($value->sort)?->model()->invariants ?? []) !== [];
+        return $this->constrained(ObjectType::of($value->sort)) !== [];
     }
 
     /**
@@ -75,7 +75,7 @@ class InvariantChecker
      */
     public function restricts(ExpressionData $value): bool
     {
-        return (ObjectType::of($value->sort)?->model()->transitions ?? []) !== [];
+        return ObjectType::of($value->sort)?->model()->hasTransitions() === true;
     }
 
     /**
@@ -88,21 +88,61 @@ class InvariantChecker
      */
     public function holds(ExpressionData $value, HeapData $heap, string $path = 'true'): string
     {
-        $type = ObjectType::of($value->sort);
-        $invariants = $type?->model()->invariants ?? [];
-        if ($type === null || $invariants === []) {
-            return SmtBuilder::true();
+        $reference = $value->withoutNull()->term;
+        $terms = [];
+        foreach ($this->constrained(ObjectType::of($value->sort)) as $class) {
+            $terms[] = SmtBuilder::implies(ObjectType::of($value->sort)?->as($class->key) !== null ? SmtBuilder::true() : $heap->isOf($class->model(), $reference), $this->declared($class, $reference, $heap, $path));
         }
 
-        $object = $value->withoutNull()->withoutSafety();
-        $terms = array_map(fn ($invariant): string => $this->compiler->heaps()->within($heap, function () use ($invariant, $object): string {
-            $compiled = $this->compiler->compile($invariant, ['this' => $object]);
+        return $terms === [] ? SmtBuilder::true() : SmtBuilder::or($value->sort->nullness($value->term), SmtBuilder::and(...$terms));
+    }
+
+    /**
+     * Builds the condition that an object satisfies the invariants its class and the classes it extends declare, which
+     * is all that their constructors establish when the object is of a subclass.
+     *
+     * @param ExpressionData $object Object that is not null.
+     * @param HeapData $heap Object state.
+     * @param string $path Path condition under which the invariants are evaluated.
+     * @return string Boolean SMT term, including the invariants' well-definedness.
+     */
+    public function established(ExpressionData $object, HeapData $heap, string $path = 'true'): string
+    {
+        $type = ObjectType::of($object->sort);
+
+        return SmtBuilder::and(...array_map(fn (ObjectType $class): string => $this->declared($class, $object->term, $heap, $path), $type?->lineage() ?? []));
+    }
+
+    /**
+     * Lists the classes whose invariants an object of a type may have to satisfy: the class, those it extends and,
+     * if all are known, its subclasses.
+     *
+     * @param ObjectType|null $type Type of the object, or null for other values.
+     * @return list<ObjectType> Classes declaring invariants.
+     */
+    private function constrained(?ObjectType $type): array
+    {
+        $classes = $type === null ? [] : [...$type->lineage(), ...$type->subtypes()];
+
+        return array_values(array_filter($classes, static fn (ObjectType $class): bool => $class->model()->invariants !== []));
+    }
+
+    /**
+     * Builds the condition that an object satisfies the invariants one class declares.
+     *
+     * @param ObjectType $class Class of the object or one it extends.
+     * @param string $reference SMT term of the object.
+     * @param HeapData $heap Object state.
+     * @param string $path Path condition under which the invariants are evaluated.
+     * @return string Boolean SMT term, including the invariants' well-definedness.
+     */
+    private function declared(ObjectType $class, string $reference, HeapData $heap, string $path): string
+    {
+        return SmtBuilder::and(...array_map(fn (Expr $invariant): string => $this->compiler->heaps()->within($heap, function () use ($invariant, $class, $reference): string {
+            $compiled = $this->compiler->compile($invariant, ['this' => new ExpressionData($class, $reference)]);
 
             return SmtBuilder::and($compiled->safe, $compiled->term);
-        }, $path), $invariants);
-        $holds = SmtBuilder::and(...$terms);
-
-        return SmtBuilder::or($value->sort->nullness($value->term), $holds);
+        }, $path), $class->model()->invariants));
     }
 
     /**
@@ -117,13 +157,18 @@ class InvariantChecker
     public function transitions(ExpressionData $receiver, HeapData $heap, string $path = 'true'): array
     {
         $type = ObjectType::of($receiver->sort);
-        $object = $type === null ? $receiver : new ExpressionData($type, $receiver->term);
+        $conditions = [];
+        foreach ($type?->lineage() ?? [] as $class) {
+            foreach ($class->model()->transitions as $text => $transition) {
+                $conditions[isset($conditions[$text]) ? "{$text} of {$class->name()}" : $text] = $this->compiler->heaps()->within($heap, function () use ($transition, $class, $receiver): string {
+                    $compiled = $this->compiler->compileSideEffectFree($transition, ['this' => new ExpressionData($class, $receiver->term)])->requireSort(SortEnum::Bool);
 
-        return array_map(fn (Expr $transition): string => $this->compiler->heaps()->within($heap, function () use ($transition, $object): string {
-            $compiled = $this->compiler->compileSideEffectFree($transition, ['this' => $object])->requireSort(SortEnum::Bool);
+                    return SmtBuilder::and($compiled->safe, $compiled->term);
+                }, $path);
+            }
+        }
 
-            return SmtBuilder::and($compiled->safe, $compiled->term);
-        }, $path), $type?->model()->transitions ?? []);
+        return $conditions;
     }
 
     /**

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
-use PHPVerify\Contract\Data\FunctionEvidenceData;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\CounterexampleKind;
 use PHPVerify\Generation\ReachableViolationFinder;
 use PHPVerify\Project\Data\SourceFileData;
@@ -232,7 +232,7 @@ final class CounterexampleTest extends ProjectTestCase
             }
             PHP;
 
-        [$before, $after] = $this->refined($source, 'App\C::f', new FunctionEvidenceData(gap: 'nobody looked', accepted: true));
+        [$before, $after] = $this->refined($source, 'App\C::f', new ProjectEvidenceData(gap: 'nobody looked', accepted: true));
         self::assertSame([[], VerificationStatus::Unknown], [$before->assumedUndeclared, $before->status]);
         self::assertSame([['App\max'], VerificationStatus::Disproved], [$after->assumedUndeclared, $after->status], $after->message);
 
@@ -242,7 +242,7 @@ final class CounterexampleTest extends ProjectTestCase
     }
 
     /** @return array{VerificationResult, VerificationResult} Result of a declaration before and after the search. */
-    private function refined(string $source, string $declaration, ?FunctionEvidenceData $outside = null): array
+    private function refined(string $source, string $declaration, ?ProjectEvidenceData $outside = null): array
     {
         $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
         $verifier = new SourceVerifier($solver);
