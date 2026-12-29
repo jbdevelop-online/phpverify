@@ -13,8 +13,10 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\TypeMapper;
+use PHPVerify\Contract\Data\FunctionEvidenceData;
 use PHPVerify\Project\Data\FileResultData;
 use PHPVerify\Project\Data\SourceFileData;
+use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\VerificationResult;
@@ -47,13 +49,13 @@ final class ProjectVerificationTest extends TestCase
     private const string CALL_TWICE = '#[\PHPVerify\Ensures(\'$result === 10\')] function ten(): int { return twice(5); }';
 
     /**
-     * @param array<string, string> $files
+     * @param array<string, string> $files All files of the project.
      */
     #[DataProvider('projects')]
     public function testProjects(array $files, string $declaration, VerificationStatus $expected, string $message = ''): void
     {
         foreach ([$files, array_reverse($files, true)] as $ordered) {
-            $result = self::declarations($ordered)[$declaration];
+            $result = self::declarations($ordered, new FunctionEvidenceData())[$declaration];
 
             self::assertSame($expected, $result->status, $result->message);
             self::assertStringContainsString($message, $result->message);
@@ -120,6 +122,9 @@ final class ProjectVerificationTest extends TestCase
         yield 'unqualified call of a PHP function' => [
             ['a' => '<?php namespace Lib; #[\PHPVerify\Requires(\'$x > 0\')] #[\PHPVerify\Ensures(\'$result >= 0\')] function half(int $x): int { return intdiv(10, $x); }'],
             'Lib\half', $verified,
+        ];
+        yield 'unqualified call of a global function that nothing shadows' => [
+            ['a' => str_replace('namespace Lib;', '', self::TWICE), 'b' => '<?php namespace Lib; ' . self::CALL_TWICE], 'Lib\ten', $verified,
         ];
         $least = '<?php namespace Lib; #[\PHPVerify\Requires(\'$a < $b\')] #[\PHPVerify\Ensures(\'$result === $a\')] function least(int $a, int $b): int { return min($a, $b); }';
         yield 'PHP function that the calling file shadows' => [['a' => $least . ' #[\PHPVerify\Ensures(\'$result === $b\')] function min(int $a, int $b): int { return $b; }'], 'Lib\least', $unknown, 'do not follow from the callee contracts'];
@@ -291,9 +296,9 @@ final class ProjectVerificationTest extends TestCase
         self::assertSame([4, 10], [$results['first']->causeLine, $results['second']->causeLine]);
     }
 
-    public function testResultsNameTheFunctionsAssumedNotToBeDeclaredElsewhere(): void
+    public function testUnqualifiedCallsAreCertainOnlyWithEvidenceAboutOtherCode(): void
     {
-        $results = self::declarations(['a' => <<<'PHP'
+        $files = ['a' => <<<'PHP'
             <?php
             namespace Lib;
             use function Other\max;
@@ -306,15 +311,33 @@ final class ProjectVerificationTest extends TestCase
             interface Rate { #[\PHPVerify\Ensures('$result >= min(0, 1)')] public function rate(): int; }
             final class Fixed implements Rate { #[\PHPVerify\Ensures('$result === 3')] public function rate(): int { return 3; } }
             #[\PHPVerify\Ensures('$result === one()')] function odd(): int { return 1; }
-            PHP]);
+            #[\PHPVerify\Invariant('abs($this->n) === 1')]
+            final class Defaulted { private int $n = 1; #[\PHPVerify\Ensures('$result === 1 || $result === -1')] public function n(): int { return $this->n; } }
+            #[\PHPVerify\Ensures('$result === 1 || $result === -1')] function reads(Defaulted $object): int { return $object->n(); }
+            #[\PHPVerify\Requires('$a > 0')] #[\PHPVerify\Ensures('$result === $a')] function calls(int $a): int { return \Lib\body($a); }
+            PHP];
+        $expected = [
+            'body' => ['Lib\abs', 'Lib\MIN'], 'qualified' => [], 'held' => ['Lib\min'], 'loop' => ['Lib\abs'], 'Fixed::rate' => ['Lib\min'],
+            'Defaulted::n' => ['Lib\abs'], 'reads' => ['Lib\abs'], 'calls' => ['Lib\abs', 'Lib\MIN'],
+        ];
 
-        self::assertSame(
-            ['Lib\body' => ['Lib\abs', 'Lib\MIN'], 'Lib\qualified' => [], 'Lib\held' => ['Lib\min'], 'Lib\loop' => ['Lib\abs'], 'Lib\Fixed::rate' => ['Lib\min']],
-            array_map(static fn (VerificationResult $result): array => $result->assumedUndeclared, array_intersect_key($results, array_flip(['Lib\body', 'Lib\qualified', 'Lib\held', 'Lib\loop', 'Lib\Fixed::rate']))),
-        );
-        foreach (['body', 'qualified', 'held', 'loop', 'Fixed::rate'] as $function) {
-            self::assertSame(VerificationStatus::Verified, $results["Lib\\{$function}"]->status, $results["Lib\\{$function}"]->message);
+        $established = self::declarations($files, new FunctionEvidenceData());
+        $assumed = self::declarations($files, new FunctionEvidenceData(gap: 'nobody looked', accepted: true));
+        $unestablished = self::declarations($files);
+        $declared = self::declarations($files, new FunctionEvidenceData(['lib\min' => 'min.php', 'lib\abs' => 'abs.php'], accepted: true));
+        foreach ($expected as $function => $names) {
+            foreach ([$established, $assumed] as $results) {
+                self::assertSame(VerificationStatus::Verified, $results["Lib\\{$function}"]->status, $results["Lib\\{$function}"]->message);
+            }
+            self::assertSame([], $established["Lib\\{$function}"]->assumedUndeclared);
+            self::assertSame($names, $assumed["Lib\\{$function}"]->assumedUndeclared, $function);
+            foreach ([$unestablished, $declared] as $results) {
+                self::assertSame($names === [] ? VerificationStatus::Verified : VerificationStatus::Unknown, $results["Lib\\{$function}"]->status, $function);
+                self::assertSame([], $results["Lib\\{$function}"]->assumedUndeclared);
+            }
         }
+        self::assertStringContainsString('It is not established that no code declares Lib\MIN(): code outside the analysed source was not searched.', $unestablished['Lib\body']->message);
+        self::assertStringContainsString('min.php may declare Lib\MIN()', $declared['Lib\body']->message);
     }
 
     public function testFunctionsLoadedByTheRunningProcessDoNotChangeResults(): void
@@ -508,10 +531,10 @@ final class ProjectVerificationTest extends TestCase
      * @param array<string, string> $files
      * @return array<string, VerificationResult>
      */
-    private static function declarations(array $files): array
+    private static function declarations(array $files, ?FunctionEvidenceData $outside = null): array
     {
         $results = [];
-        foreach (self::verify($files) as $file) {
+        foreach (self::verify($files, $outside) as $file) {
             foreach ($file->results as $result) {
                 $results[$result->declaration()] = $result;
             }
@@ -524,10 +547,14 @@ final class ProjectVerificationTest extends TestCase
      * @param array<string, string> $files
      * @return list<FileResultData>
      */
-    private static function verify(array $files): array
+    private static function verify(array $files, ?FunctionEvidenceData $outside = null): array
     {
-        return (new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3')))
-            ->verifyProject(array_map(static fn (string $path, string $source): SourceFileData => new SourceFileData($path, $source), array_keys($files), $files));
+        $verifier = new SourceVerifier(new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3'));
+        $sources = array_map(static fn (string $path, string $source): SourceFileData => new SourceFileData($path, $source), array_keys($files), $files);
+
+        return $outside === null
+            ? $verifier->verifyProject($sources)
+            : array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $verifier->verifiedProject($sources, $outside)->files);
     }
 
     public function testMethodsNamedAlikeAreNotMistakenForARecursion(): void

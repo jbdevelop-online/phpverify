@@ -303,7 +303,7 @@ final class FunctionCallTest extends TestCase
             function contractCall(int $y): int { return $y - 1; }
             PHP, 'contractCall', $unknown, 'Unsupported call in an expression evaluated without side effects'];
 
-        yield 'unqualified call of a global function that nothing shadows' => [<<<'PHP'
+        yield 'unqualified call of a global function that code outside the source may shadow' => [<<<'PHP'
             namespace {
                 #[\PHPVerify\Ensures('$result === $x')]
                 function identity(int $x): int { return $x; }
@@ -312,7 +312,7 @@ final class FunctionCallTest extends TestCase
                 #[\PHPVerify\Ensures('true')]
                 function usesGlobal(int $y): int { return identity($y); }
             }
-            PHP, 'App\usesGlobal', $verified];
+            PHP, 'App\usesGlobal', $unknown, 'It is not established that no code declares App\identity()'];
 
         yield 'unqualified call of a global function that the namespace may shadow' => [<<<'PHP'
             namespace {

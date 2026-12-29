@@ -88,6 +88,9 @@ readonly class FunctionVerifier
     /** @var \WeakMap<Stmt\Function_|Stmt\ClassMethod, true> Functions verified with candidate conditions about the objects of their loops. */
     private \WeakMap $inductive;
 
+    /** @var \WeakMap<Stmt\Function_|Stmt\ClassMethod, list<string>> Functions whose absence the source of a declaration itself assumes. */
+    private \WeakMap $assumptions;
+
     /**
      * @param Parser $parser Parser for contract expressions.
      * @param Solver $solver Decides verification conditions.
@@ -120,6 +123,7 @@ readonly class FunctionVerifier
         $this->obligations = $obligations ?? new ObligationChecker($solver);
         $this->unchanged = new \WeakMap();
         $this->inductive = new \WeakMap();
+        $this->assumptions = new \WeakMap();
         $this->clauses = new ContractClauses($this->contractCompiler, $this->contracts, $this->engine->size());
         $this->heaps = new AnalysisHeaps($this->engine->heaps(), $this->contractCompiler->heaps());
         $this->results = new ResultWriter($solver, $this->obligations);
@@ -137,17 +141,45 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Lists the functions whose absence outside the analysed source a declaration's outcome rests on, because of unqualified
-     * calls in its body, its contracts and loop annotations, those of the interface methods it implements, and the contracts
-     * of the classes whose objects it may use.
+     * Lists the functions assumed to be undeclared on which a declaration's settled result rests: those of its own source and
+     * of every declaration whose verified contract, or whose part in keeping objects well-formed, its proof used.
      *
-     * The declarations it calls have results of their own.
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param VerificationScope $scope Source declarations and settled results.
+     * @return list<string> Distinct fully qualified names in alphabetical order.
+     */
+    public function assumedUndeclared(Stmt\Function_|Stmt\ClassMethod $function, VerificationScope $scope): array
+    {
+        $trust = $this->classTrust($scope);
+        $names = $visited = [];
+        $pending = [$function];
+        while ($pending !== []) {
+            $current = array_pop($pending);
+            if (isset($visited[spl_object_id($current)])) {
+                continue;
+            }
+            $visited[spl_object_id($current)] = true;
+            if (!$this->assumptions->offsetExists($current)) {
+                $this->assumptions->offsetSet($current, $this->assumedDirectly($current, $scope));
+            }
+            $names[] = $this->assumptions->offsetGet($current);
+            $classes = array_map($scope->classes()->model(...), $scope->reliance($current));
+            $establishing = array_map(static fn (ClassModelData $class): array => $trust instanceof ScopeClassTrust ? $trust->establishing($class) : array_values($class->methods), $classes);
+            $pending = [...$pending, ...$scope->dependencies($current), ...array_merge(...$establishing)];
+        }
+
+        return FunctionNameResolver::distinct(array_merge(...$names));
+    }
+
+    /**
+     * Lists the functions assumed to be undeclared because of unqualified calls in a declaration's body, its contracts and
+     * loop annotations, those of the interface methods it implements, and the contracts of the classes whose objects it may use.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @param VerificationScope $scope Source declarations.
      * @return list<string> Distinct fully qualified names in alphabetical order.
      */
-    public function assumedUndeclared(Stmt\Function_|Stmt\ClassMethod $function, VerificationScope $scope): array
+    private function assumedDirectly(Stmt\Function_|Stmt\ClassMethod $function, VerificationScope $scope): array
     {
         $loops = array_values((new NodeFinder())->find($function->stmts ?? [], static fn (Node $node): bool => $node instanceof Stmt && LexicalScopeData::of($node) !== null));
         try {
@@ -339,6 +371,7 @@ readonly class FunctionVerifier
     private function decided(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope): array
     {
         $exploration = $this->explored($function, $scope, false);
+        $scope?->rely($function, $this->heaps->relied());
         $violation = $this->obligations->firstViolation($exploration->symbols, $exploration->precondition, $exploration->obligations, $exploration->operations);
         if ($violation !== null) {
             return [$this->disproved($function, $exploration) ?? $this->results->violated($function, $violation, $exploration, $this->distrustHint($scope)), $exploration->refinable];
@@ -346,7 +379,6 @@ readonly class FunctionVerifier
 
         $check = $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $exploration->violation()));
         $outcome = $this->results->decided($function, $check, $exploration, $check->status === SolverStatus::Satisfiable ? $this->distrustHint($scope) : '');
-        $scope?->rely($function, $this->heaps->relied());
 
         return [$outcome, $exploration->refinable];
     }

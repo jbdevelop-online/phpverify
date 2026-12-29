@@ -135,7 +135,7 @@ When a method is unknown for a state its objects never reach, such as a negative
 Code need not be modern to contain contracts. Namespaces, Composer autoloading, `declare(strict_types=1)` and one class per file are not required: PHPVerify reads the files it is given and never runs or autoloads them. Global functions and classes, several in one file, and files with top-level code, templates or any extension are read alike. Write names in contracts and attributes as for global code, `#[\PHPVerify\Ensures(...)]`.
 
 - **Only declarations with contracts are verified**, so untyped and unsupported code beside them is neither reported nor in the way. A declaration with a contract needs native types for its parameters and result, since PHP does not enforce PHPDoc; its neighbours do not.
-- **Name single files** to verify single functions and classes: `phpverify verify includes/prices.inc`. Include the files of the classes and functions they use.
+- **Name single files** to verify single functions and classes: `phpverify verify includes/prices.inc`. Include the files of the classes and functions they use. In an application without Composer, a `phpverify.json` in its top directory marks what belongs to it.
 - **A dispatcher such as `$handler($request)` costs trust in objects**, not in functions of numbers and strings: the message of a method that relied on it names the file and line. Exclude such files after checking that they do not change private state [from anywhere](#objects), or call what they dispatch by name.
 - **`unserialize()`, `eval`, hydration and reflection cost it too.** Pass `['allowed_classes' => false]` where only arrays and scalars are restored, and keep hydrators and containers out of the run.
 - **Code PHP no longer parses** is a problem that makes the exit status 2, and other files are verified nevertheless. Exclude it until it is replaced.
@@ -190,7 +190,7 @@ Named files are read whatever their extension; directories are searched for `.ph
 }
 ```
 
-Paths given on the command line replace the configured ones; `--exclude` adds to the configured exclusions. Unknown keys are errors. The solver is chosen by the `PHPVERIFY_Z3` environment variable only.
+Paths given on the command line replace the configured ones; `--exclude` adds to the configured exclusions. Unknown keys are errors. `tests` places [generated tests](#generated-tests), and `acceptAssumptions` accepts what a [search of the project](#functions-of-the-whole-project) leaves open. The solver is chosen by the `PHPVERIFY_Z3` environment variable only.
 
 **Reports.** The text report writes one line per annotated declaration (`file:line name [status] message`), with the line of an unsupported statement or failed operation where one is known, problems to the error output, and a last line with the numbers of each. `--format=json` writes one document, also when the run fails or, for the standalone command, the arguments are invalid:
 
@@ -199,7 +199,7 @@ Paths given on the command line replace the configured ones; `--exclude` adds to
 | `version` | `1`; raised when a field is removed or changes meaning. New fields may be added. |
 | `status`, `exitCode` | Outcome of the run: `verified` 0, `disproved` 1, `unknown` 2. |
 | `summary` | Number of `files`, `declarations`, `verified`, `disproved` and `unknown`. |
-| `results` | For each declaration: `file`, `line`, `declaration` (`Class::method` or function), `class`, `name`, `status`, `message`, `causeLine`, `counterexample`, `counterexampleKind`, `inputs` and `assumedUndeclared`, the functions it assumes [no other code declares](#several-files). |
+| `results` | For each declaration: `file`, `line`, `declaration` (`Class::method` or function), `class`, `name`, `status`, `message`, `causeLine`, `counterexample`, `counterexampleKind`, `inputs` and `assumedUndeclared`, the functions it assumes [no other code declares](#functions-of-the-whole-project), empty unless the project accepts assumptions. |
 | `problems` | `file` (or `null`) and `message` of whatever could not be read, parsed or configured. |
 
 **Counterexamples.** Where the solver finds values for which a proof fails, the report shows them as PHP values, and `inputs` holds them by variable or property. They have one of two meanings:
@@ -219,10 +219,31 @@ All selected files are verified as one project: contracts, constructors and meth
 
 - Callees are verified before their callers across files. Recursion through several files gives **unknown**, as within one file.
 - A function or class declared in more than one selected file, conditionally or not, is ambiguous: its own contract is checked, but no use of it is resolved.
-- PHP takes an unqualified call in a namespace for the function of that namespace if it is declared, and for the global one otherwise. The call is resolved to a function its own file declares at top level, and to the global one if no selected file declares one of that name, not even conditionally or inside another function. If only another file does, the call gives **unknown**, since that file need not be loaded: import the function with `use function` or write its fully qualified name. Functions that code outside the selection, a file Composer loads or code run by `eval` declares in the namespace are not seen. A result therefore names the functions it assumes no other code declares: the text report has the line `Assumed that no code outside the analysed files declares: App\min().` before the last one, and `assumedUndeclared` in the JSON report lists them for each declaration. Select the files that declare functions in the namespaces of the verified code, or write `\min()`, which assumes nothing. If a selected path cannot be read or parsed, such a call gives **unknown**.
+- PHP takes an unqualified call in a namespace for the function of that namespace if it is declared, and for the global one otherwise. The call is resolved to a function its own file declares at top level, and to the global one if the whole project declares none of that name in the namespace, not even conditionally or inside another function. Otherwise it gives **unknown**: write `\min()` or import the function with `use function` if you do not want the result to depend on other files. See [Functions of the whole project](#functions-of-the-whole-project).
 - A name no selected file declares, such as a class of a dependency, gives **unknown**.
 
-The result assumes that the declarations found are the ones the application loads: other files must not declare the same names, and `class_alias()` is not modelled. Results are reported per file through `SourceVerifier::verifyProject()`; `SourceVerifier::verify()` still analyses one source on its own. Memory grows with the project (40 to 75 MB for 2,000 small files, depending on their contents), so very large selections may need a higher `memory_limit`.
+The result assumes that the declarations found are the ones the application loads: other files must not declare the same names, and `class_alias()` is not modelled. Results are reported per file through `SourceVerifier::verifyProject()`; `SourceVerifier::verify()` still analyses one source on its own. Both know nothing about other code, so unqualified calls of functions the source does not declare are unknown to them; `SourceVerifier::verifiedProject()` takes what is known as `FunctionEvidenceData`, which `FunctionDeclarationFinder` collects. Memory grows with the project (40 to 75 MB for 2,000 small files, depending on their contents), so very large selections may need a higher `memory_limit`.
+
+### Functions of the whole project
+
+Whether `min($a, $b)` in the namespace `App` is PHP's `min()` depends on every file that may declare `App\min()`, also on those a run does not select. The commands therefore search the project for functions in the namespaces of the selected files. They read the files and run none of them.
+
+- **The project** is the nearest directory with a `composer.json`, from the working directory upwards, or else the directory of the configuration file. All its files are searched whatever their extension, also excluded ones, installed packages and what `composer.json` loads from elsewhere. Links are followed; `.git` directories are left out. Selecting one file is therefore enough: the others need not be selected or be supported.
+- **A function found** makes the call unknown, and the message names the file. In a file that is not valid PHP, or is longer than 1 MiB, every function named in it counts.
+- **A search with a gap** makes such calls unknown too, and the message names the gap: no project directory, a selected file outside it, a file that cannot be read, or packages that are not installed.
+
+Where a gap cannot be closed, as in an application whose code lies in several places, the project can accept it in `phpverify.json`:
+
+```json
+{
+    "paths": ["src"],
+    "acceptAssumptions": true
+}
+```
+
+Functions the search did not find are then assumed not to be declared. The text report names them in the line `Assumed that no code outside the analysed files declares: App\min().` before the last one, and `assumedUndeclared` in the JSON reports lists them for each declaration, also those that the contracts, constructors and methods it relies on assume. This applies to the whole project and changes nothing else: a function that was found, or a selected file that cannot be read or parsed, still gives unknown.
+
+Functions declared by code run with `eval`, by files the application generates later or loads from outside the project without naming them in `composer.json`, inside archives such as `.phar`, or by extensions are not found.
 
 ### Generated tests
 
@@ -342,7 +363,7 @@ Integer division follows PHP exactly where the result is an `int` and is never m
 | `$a % $b` | remainder with the sign of `$a` (`-7 % 3 === -1`, `7 % -3 === 1`) | `$b === 0` (`DivisionByZeroError`) |
 | `intdiv($a, $b)` | quotient rounded toward zero | `$b === 0` (`DivisionByZeroError`); `intdiv(PHP_INT_MIN, -1)` (`ArithmeticError`) |
 
-Built-in functions are recognised when the call resolves to the global function and has plain positional arguments: `\intdiv(...)`, or `intdiv(...)` where no function of the namespace and no `use function` import takes its place (see [Several files](#several-files)). The same holds in contracts. `abs($a)` takes one `int` and is unsafe for `PHP_INT_MIN` (PHP returns a float); `min()` and `max()` take two or more `int` arguments. Contracts use mathematical integers, so a division there is undefined only for a zero divisor or, with `/`, an inexact quotient. Division by a symbolic divisor is non-linear arithmetic; the solver may then answer unknown.
+Built-in functions are recognised when the call resolves to the global function and has plain positional arguments: `\intdiv(...)`, or `intdiv(...)` where no function of the namespace and no `use function` import takes its place (see [Functions of the whole project](#functions-of-the-whole-project)). The same holds in contracts. `abs($a)` takes one `int` and is unsafe for `PHP_INT_MIN` (PHP returns a float); `min()` and `max()` take two or more `int` arguments. Contracts use mathematical integers, so a division there is undefined only for a zero divisor or, with `/`, an inexact quotient. Division by a symbolic divisor is non-linear arithmetic; the solver may then answer unknown.
 
 Local variables are supported through assignments (`$total = $a + $b;`), compound assignments (`+=`, `-=`, `*=`, `/=`, `%=`) and increment/decrement (`++$x`, `$x++`, `--$x`, `$x--`), as statements or inside expressions and conditions (`$y = $x++;`, `return ($x *= 2) + 1;`, `if (++$x > 3)`, `$a = $b = 0;`), including reassignment of locals and parameters. A prefix operator yields the new value and a postfix operator the previous one. A compound assignment or increment computes its new value with the same operator as the plain expression (`$x *= 2` as `$x * 2`, `$x++` as `$x + 1`), so the same overflow and division rules apply: incrementing `PHP_INT_MAX` gives **unknown**, because PHP turns the variable into a float, even when only the previous value of `$x++` is used. Only `int` variables can be incremented or compound-assigned. Each execution path keeps its own variable values, so an assignment inside one branch never affects a sibling branch. Assigned values are checked for overflow at the assignment, even when the variable is never used afterwards. Contracts always refer to the **original** parameter values; `$result` in a contract is always the return value, even if the body has a local named `$result`; locals cannot be referenced from contracts.
 

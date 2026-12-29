@@ -31,12 +31,14 @@ final readonly class VerificationRunner
      * @param ConfigurationLoader $configurations Reads the configuration.
      * @param SourceFinder $sources Finds the source files.
      * @param SolverEnvironment|null $solver Z3 executable that $verifier uses, to report when it cannot start; null when it uses another solver.
+     * @param FunctionDeclarationFinder $functions Finds the functions that other code of the project declares.
      */
     public function __construct(
         ?SourceVerifier $verifier = null,
         private ConfigurationLoader $configurations = new ConfigurationLoader(),
         private SourceFinder $sources = new SourceFinder(),
         ?SolverEnvironment $solver = null,
+        private FunctionDeclarationFinder $functions = new FunctionDeclarationFinder(),
     ) {
         $this->solver = $verifier === null ? $solver ?? new SolverEnvironment() : $solver;
         $this->verifier = $verifier ?? new SourceVerifier($this->solver->solver());
@@ -88,14 +90,16 @@ final readonly class VerificationRunner
     public function project(RunRequestData $request): ProjectRunData
     {
         try {
-            $selection = $this->sources->find($this->configurations->load($request), $request->workingDirectory);
+            $configuration = $this->configurations->load($request);
         } catch (ConfigurationException $exception) {
             return new ProjectRunData(null, [new ProblemData($exception->getMessage())]);
         }
 
+        $selection = $this->sources->find($configuration, $request->workingDirectory);
         $this->solver?->begin();
         try {
-            $project = $this->verifier->verifiedProject($selection->files, $selection->problems === []);
+            $functions = $this->functions->find($selection->files, $configuration, $request->workingDirectory);
+            $project = $this->verifier->verifiedProject($selection->files, $selection->problems === [] ? $functions : $functions->lacking('a selected path cannot be read'));
         } catch (Throwable $exception) {
             return new ProjectRunData(null, [...$selection->problems, new ProblemData("Verification failed: {$exception->getMessage()}")]);
         }

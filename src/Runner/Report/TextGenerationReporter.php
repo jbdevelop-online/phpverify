@@ -7,6 +7,7 @@ namespace PHPVerify\Runner\Report;
 use PHPVerify\Runner\Data\DeclarationPlanData;
 use PHPVerify\Runner\Data\GenerationReportData;
 use PHPVerify\Runner\Output\ReportOutputInterface;
+use PHPVerify\VerificationResult;
 
 /**
  * Lists each declaration with its number of tests and everything left out, then each test file.
@@ -26,7 +27,8 @@ final readonly class TextGenerationReporter implements GenerationReporterInterfa
             $output->writeError(($problem->path === null ? '' : "{$problem->path}: ") . "{$problem->message}\n");
         }
         if ($report->declarations !== []) {
-            $output->write('Declarations: ' . count($report->declarations) . ". Tests: {$report->tests()}. Files: " . count($report->files) . '. Problems: ' . count($report->problems) . ".\n");
+            $output->write(AssumptionLine::of(array_map(static fn (DeclarationPlanData $declaration): VerificationResult => $declaration->plan->declaration->result, $report->declarations))
+                . 'Declarations: ' . count($report->declarations) . ". Tests: {$report->tests()}. Files: " . count($report->files) . '. Problems: ' . count($report->problems) . ".\n");
         }
     }
 

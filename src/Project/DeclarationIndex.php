@@ -8,6 +8,7 @@ use PhpParser\Node;
 use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Contract\Data\FunctionEvidenceData;
 use PHPVerify\Contract\Data\LexicalScopeData;
 use PHPVerify\Contract\FunctionNameResolver;
 
@@ -26,9 +27,9 @@ final class DeclarationIndex
 
     /**
      * @param list<list<Node>> $files Name-resolved top-level nodes of each file.
-     * @param bool $complete Whether these are all files of the project; false when some could not be read or parsed.
+     * @param FunctionEvidenceData $outside What is known about the functions that code outside these files declares.
      */
-    public function __construct(array $files, bool $complete = true)
+    public function __construct(array $files, FunctionEvidenceData $outside)
     {
         $declared = array_map($this->declaredNames(...), $files);
         $counts = array_count_values(array_merge(...array_map(array_keys(...), $declared)));
@@ -36,7 +37,7 @@ final class DeclarationIndex
         $functions = array_map(FunctionNameResolver::declaredIn(...), $files);
         $all = array_merge(...$functions);
         foreach ($files as $index => $nodes) {
-            $this->resolveFunctions($nodes, new FunctionNameResolver($functions[$index], $all, $complete));
+            $this->resolveFunctions($nodes, new FunctionNameResolver($functions[$index], $all, $outside));
         }
 
         $nodes = array_merge(...$files);

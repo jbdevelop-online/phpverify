@@ -43,6 +43,7 @@ use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\Data\ThrowsClauseData;
+use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\Contract\SignatureReader;
 use PHPVerify\Verification\Data\ExceptionalOutcomeData;
 use PHPVerify\VerificationStatus;
@@ -759,7 +760,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
         $name = $call->name->toString();
         $native = function_exists($name) && (new \ReflectionFunction($name))->isInternal() ? " To call the PHP function, write \\{$name}()." : '';
 
-        return "{$native} Import it with use function or write its fully qualified name if another file declares it.";
+        return (FunctionNameResolver::explain($call) ?: ' Import it with use function or write its fully qualified name if another file declares it.') . $native;
     }
 
     /**

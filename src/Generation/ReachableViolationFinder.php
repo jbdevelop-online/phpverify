@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Generation;
 
+use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
@@ -12,6 +13,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\CounterexampleKind;
 use PHPVerify\Generation\Data\InputData;
 use PHPVerify\Generation\Data\MaterialData;
@@ -19,6 +21,8 @@ use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Exception\UnestablishedException;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
+use PHPVerify\Generation\Value\ArrayValue;
+use PHPVerify\Generation\Value\ObjectValue;
 use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedFileData;
@@ -29,6 +33,7 @@ use PHPVerify\SourceVerifier;
 use PHPVerify\Verification\AbstractionEnum;
 use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\Verification\ResultWriter;
+use PHPVerify\Verification\VerificationScope;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
@@ -126,7 +131,7 @@ final readonly class ReachableViolationFinder
                 $declaration,
             );
             $this->solver->proceed();
-            $found = $this->reachable($result, $exploration, $violations, $material);
+            $found = $this->reachable($result, $exploration, $violations, $material, $project->scope);
             if ($found?->status === VerificationStatus::Disproved) {
                 return $found;
             }
@@ -134,7 +139,7 @@ final readonly class ReachableViolationFinder
             $extended = $this->objects->extend($material, $exploration->modelled(), array_values($violations), $project);
             if ($extended !== $material) {
                 $this->solver->proceed();
-                $found = $this->reachable($result, $exploration, $violations, $extended);
+                $found = $this->reachable($result, $exploration, $violations, $extended, $project->scope);
             }
         } catch (UnsupportedException|UnestablishedException|GenerationLimitException) {
             return $result;
@@ -150,23 +155,24 @@ final readonly class ReachableViolationFinder
      * @param ExplorationData $exploration Explored declaration whose paths are exact for given objects.
      * @param array<string, string> $violations Boolean SMT condition of each violation to search, by description.
      * @param MaterialData $material Literals and objects to use.
+     * @param VerificationScope $scope Scope holding the results of the constructors and methods that build the objects.
      * @return VerificationResult|null Disproved result, or unknown one naming an operation that fails; null when no object was found.
      * @throws UnsupportedException When a parameter's type has no candidates.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function reachable(VerificationResult $result, ExplorationData $exploration, array $violations, MaterialData $material): ?VerificationResult
+    private function reachable(VerificationResult $result, ExplorationData $exploration, array $violations, MaterialData $material, VerificationScope $scope): ?VerificationResult
     {
         $modelled = $exploration->modelled();
         foreach ($violations as $violated => $condition) {
             $inputs = $this->inputs($modelled, $condition, $material);
             if ($inputs !== null) {
-                return self::reached($result, VerificationStatus::Disproved, ucfirst($violated) . ' violated for an object that its constructor and methods build.', null, $inputs);
+                return self::reached($result, VerificationStatus::Disproved, ucfirst($violated) . ' violated for an object that its constructor and methods build.', null, $inputs, $scope);
             }
         }
         $unsafe = SmtBuilder::or(...$exploration->obligations->conditions(ObligationEnum::IntegerSafety));
         $inputs = $this->inputs($exploration, $unsafe, $material);
 
-        return $inputs === null ? null : $this->unsafe($result, $exploration, new InputData($inputs, ObligationEnum::IntegerSafety->description()));
+        return $inputs === null ? null : $this->unsafe($result, $exploration, new InputData($inputs, ObligationEnum::IntegerSafety->description()), $scope);
     }
 
     /**
@@ -204,14 +210,15 @@ final readonly class ReachableViolationFinder
      * @param VerificationResult $result Present result.
      * @param ExplorationData $exploration Explored declaration.
      * @param InputData $input Arguments leading to the operation.
+     * @param VerificationScope $scope Scope holding the results of the constructors and methods that build the objects.
      * @return VerificationResult Unknown result with these arguments.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function unsafe(VerificationResult $result, ExplorationData $exploration, InputData $input): VerificationResult
+    private function unsafe(VerificationResult $result, ExplorationData $exploration, InputData $input, VerificationScope $scope): VerificationResult
     {
         foreach ($exploration->operations as $operation) {
             if ($this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($exploration->precondition, $input->matches($exploration), $operation->violation()))) {
-                return self::reached($result, $result->status, ResultWriter::unestablished(ObligationEnum::IntegerSafety, operation: $operation), $operation->line(), $input->values);
+                return self::reached($result, $result->status, ResultWriter::unestablished(ObligationEnum::IntegerSafety, operation: $operation), $operation->line(), $input->values, $scope);
             }
         }
 
@@ -219,20 +226,49 @@ final readonly class ReachableViolationFinder
     }
 
     /**
-     * Describes a failure that certainly happens.
+     * Describes a failure that certainly happens, if what the result and the ways to build the objects assume is true.
      *
      * @param VerificationResult $result Present result.
      * @param VerificationStatus $status New status.
      * @param string $message New explanation.
      * @param int|null $line Line it is about, when one is known.
      * @param array<string, ValueInterface> $inputs Arguments leading to it.
+     * @param VerificationScope $scope Scope holding the results of the constructors and methods that build the objects.
      * @return VerificationResult Result with these arguments.
      */
-    private static function reached(VerificationResult $result, VerificationStatus $status, string $message, ?int $line, array $inputs): VerificationResult
+    private static function reached(VerificationResult $result, VerificationStatus $status, string $message, ?int $line, array $inputs, VerificationScope $scope): VerificationResult
     {
         $input = new InputData($inputs, $message);
+        $assumed = array_map(static fn (Stmt\ClassMethod $method): array => $scope->result($method)->assumedUndeclared ?? [], self::building(array_values($inputs), $scope));
 
-        return (new VerificationResult($result->name, $result->line, $status, $message, class: $result->class, causeLine: $line, assumedUndeclared: $result->assumedUndeclared))
+        return (new VerificationResult($result->name, $result->line, $status, $message, class: $result->class, causeLine: $line, assumedUndeclared: FunctionNameResolver::distinct(array_merge($result->assumedUndeclared, ...$assumed))))
             ->withCounterexample($input->describe(), $input->expressions(), CounterexampleKind::Reachable);
+    }
+
+    /**
+     * Lists the constructors and methods called to build values.
+     *
+     * @param list<ValueInterface> $values Values.
+     * @param VerificationScope $scope Scope resolving constructors.
+     * @return list<Stmt\ClassMethod> Constructors, declared or implicit, and methods, those that build arguments included.
+     */
+    private static function building(array $values, VerificationScope $scope): array
+    {
+        $methods = [];
+        foreach ($values as $value) {
+            $parts = $value instanceof ArrayValue ? array_values($value->elements) : [];
+            if ($value instanceof ObjectValue) {
+                $class = $value->type->model();
+                $methods[] = [$scope->constructor($class)];
+                $parts = array_values($value->arguments);
+                foreach ($value->calls as $call) {
+                    $methods[] = [$class->method($call->method)];
+                    $parts = [...$parts, ...array_values($call->arguments)];
+                }
+            }
+            $methods[] = self::building($parts, $scope);
+        }
+
+        return array_values(array_filter(array_merge(...$methods)));
     }
 }

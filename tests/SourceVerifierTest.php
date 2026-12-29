@@ -776,7 +776,8 @@ final class SourceVerifierTest extends TestCase
             #[\PHPVerify\Ensures('true')]
             function quotient(int $x): int { return intdiv($x, 2); }
             PHP,
-            VerificationStatus::Verified,
+            VerificationStatus::Unknown,
+            'To call the PHP function, write \intdiv().',
         ];
 
         yield 'unsupported imported intdiv' => [

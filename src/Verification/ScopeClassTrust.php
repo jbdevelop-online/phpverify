@@ -70,6 +70,31 @@ class ScopeClassTrust implements ClassTrustInterface
     }
 
     /**
+     * Lists the declarations whose verification makes objects of a class well-formed.
+     *
+     * @param ClassModelData $class Class of the objects.
+     * @return list<Stmt\ClassMethod> The constructor, declared or implicit, and every other method that may write properties.
+     */
+    public function establishing(ClassModelData $class): array
+    {
+        $constructor = $this->scope->constructor($class);
+
+        return [...$constructor === null ? [] : [$constructor], ...$this->writers($class, $constructor)];
+    }
+
+    /**
+     * Lists the methods besides the constructor that may write properties.
+     *
+     * @param ClassModelData $class Class.
+     * @param Stmt\ClassMethod|null $constructor Its constructor.
+     * @return list<Stmt\ClassMethod> Methods in source order.
+     */
+    private function writers(ClassModelData $class, ?Stmt\ClassMethod $constructor): array
+    {
+        return array_values(array_filter($class->methods, fn (Stmt\ClassMethod $method): bool => $method !== $constructor && $this->writes->writes($method)));
+    }
+
+    /**
      * Explains which classes' objects were not assumed well-formed, naming those with the same reasons together.
      *
      * @param list<ClassModelData> $classes Classes an analysis could not rely on.
@@ -109,8 +134,8 @@ class ScopeClassTrust implements ClassTrustInterface
                 yield "any code may clone an object with another value of its public(set) property \${$property->name}";
             }
         }
-        foreach ($class->methods as $method) {
-            if ($method !== $constructor && $this->writes->writes($method) && $this->unverified($method)) {
+        foreach ($this->writers($class, $constructor) as $method) {
+            if ($this->unverified($method)) {
                 $others = true;
                 yield "method {$method->name->toString()} may write properties and is not verified";
             }

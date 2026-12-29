@@ -49,6 +49,7 @@ use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Contract\FunctionNameResolver;
 
 /**
  * Compiles PHP expressions by dispatching each node to the first rule that supports it.
@@ -401,7 +402,7 @@ class ExpressionCompiler
             : null;
 
         return $name !== null && $this->builtins->find($name) !== null
-            ? ". Write \\{$name}(...) to call the built-in function."
+            ? ". Write \\{$name}(...) to call the built-in function." . FunctionNameResolver::explain($call)
             : '';
     }
 

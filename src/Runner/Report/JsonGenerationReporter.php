@@ -37,6 +37,7 @@ final readonly class JsonGenerationReporter implements GenerationReporterInterfa
                 'outcomes' => array_map(static fn (OutcomeCoverageData $outcome): array => ['outcome' => $outcome->outcome, 'coverage' => $outcome->coverage->value, 'input' => $outcome->input?->describe()], $declaration->plan->outcomes),
                 'notes' => $declaration->plan->notes,
                 'decided' => $declaration->plan->decided,
+                'assumedUndeclared' => $declaration->plan->declaration->result->assumedUndeclared,
             ], $report->declarations),
             'files' => array_map(static fn (TestFileReportData $file): array => ['file' => $file->path, 'state' => $file->state->value, 'tests' => $file->tests], $report->files),
             'problems' => array_map(static fn (ProblemData $problem): array => ['file' => $problem->path, 'message' => $problem->message], $report->problems),

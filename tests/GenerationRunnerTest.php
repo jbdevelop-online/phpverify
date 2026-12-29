@@ -12,6 +12,8 @@ use PHPVerify\Runner\Data\GenerationReportData;
 use PHPVerify\Runner\Data\GenerationRequestData;
 use PHPVerify\Runner\Data\RunRequestData;
 use PHPVerify\Runner\Data\TestFileReportData;
+use PHPVerify\Runner\Enum\ReportFormat;
+use PHPVerify\Runner\Output\StreamReportOutput;
 use PHPVerify\Runner\GenerationRunner;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
@@ -61,6 +63,28 @@ final class GenerationRunnerTest extends TestCase
         self::assertSame([self::STOCK_TEST => 'current', self::ADULT_TEST => 'current'], $this->states($this->generate()));
         self::assertSame(0, $this->generate(check: true)->exitCode());
         self::assertSame($content, $this->read(self::STOCK_TEST));
+    }
+
+    public function testTestsRestOnUnsearchedCodeOnlyWhereTheProjectAcceptsIt(): void
+    {
+        $smaller = "<?php\nnamespace Shop;\n#[\\PHPVerify\\Requires('\$x < 5')]\n#[\\PHPVerify\\Ensures('\$result === \$x')]\nfunction smaller(int \$x): int { return min(\$x, 5); }\n";
+        $file = 'tests/Contracts/Shop/SmallerFunctionContractTest.php';
+        $this->files(['src/functions.php' => $smaller]);
+        self::assertContains($file, array_keys($this->states($this->generate(check: true))), 'The project is searched.');
+
+        $this->files(['composer.json' => '{']);
+        self::assertNotContains($file, array_keys($this->states($this->generate(check: true))));
+
+        $this->files(['phpverify.json' => '{"acceptAssumptions": true, ' . substr(self::CONFIGURATION, 1)]);
+        $report = $this->generate(check: true);
+        self::assertContains($file, array_keys($this->states($report)));
+        $output = fopen('php://memory', 'w+');
+        foreach (ReportFormat::cases() as $format) {
+            $format->generationReporter()->report($report, new StreamReportOutput($output, $output));
+        }
+        $written = (string) stream_get_contents($output, offset: 0);
+        self::assertStringContainsString("Assumed that no code outside the analysed files declares: Shop\min().\nDeclarations: 2.", $written);
+        self::assertStringContainsString("\"assumedUndeclared\": [\n                \"Shop\\\\min\"\n", $written);
     }
 
     public function testChangedSourcesUpdateUnmodifiedFiles(): void

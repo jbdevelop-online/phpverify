@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPVerify\Contract\Data\FunctionEvidenceData;
 use PHPVerify\CounterexampleKind;
 use PHPVerify\Generation\ReachableViolationFinder;
 use PHPVerify\Project\Data\SourceFileData;
@@ -219,12 +220,33 @@ final class CounterexampleTest extends ProjectTestCase
         yield 'callee that allows more than it does' => ["#[\\PHPVerify\\Ensures('\$result >= 0')] function zero(): int { return 0; } final class C { #[\\PHPVerify\\Ensures('\$this->n === \$n')] public function __construct(private int \$n) {} #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function f(): int { return \$this->n - zero() + zero(); } }"];
     }
 
+    public function testCounterexampleNamesWhatTheWaysToBuildItsObjectsAssume(): void
+    {
+        $source = <<<'PHP'
+            namespace App;
+            final class C {
+                private int $n;
+                #[\PHPVerify\Requires('$n > 0 && $n < 9')] #[\PHPVerify\Ensures('$this->n === $n')] public function __construct(int $n) { $this->n = max($n, 0); }
+                public function spoil(): void { $this->n = -1; }
+                #[\PHPVerify\Ensures('$result === 0')] public function f(): int { return $this->n; }
+            }
+            PHP;
+
+        [$before, $after] = $this->refined($source, 'App\C::f', new FunctionEvidenceData(gap: 'nobody looked', accepted: true));
+        self::assertSame([[], VerificationStatus::Unknown], [$before->assumedUndeclared, $before->status]);
+        self::assertSame([['App\max'], VerificationStatus::Disproved], [$after->assumedUndeclared, $after->status], $after->message);
+
+        [$before, $after] = $this->refined($source, 'App\C::f');
+        self::assertSame(VerificationStatus::Unknown, $after->status, 'No object is known to exist.');
+        self::assertEquals($before, $after);
+    }
+
     /** @return array{VerificationResult, VerificationResult} Result of a declaration before and after the search. */
-    private function refined(string $source, string $declaration): array
+    private function refined(string $source, string $declaration, ?FunctionEvidenceData $outside = null): array
     {
         $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
         $verifier = new SourceVerifier($solver);
-        $project = $verifier->verifiedProject([new SourceFileData('a.php', "<?php {$source}")]);
+        $project = $verifier->verifiedProject([new SourceFileData('a.php', "<?php {$source}")], $outside);
         $find = static fn (array $files): VerificationResult => array_values(array_filter(array_map(static fn (VerifiedDeclarationData $verified): VerificationResult => $verified->result, $files[0]->declarations), static fn (VerificationResult $result): bool => $result->declaration() === $declaration))[0];
 
         return [$find($project->files), $find(ReachableViolationFinder::create($verifier, $solver)->refine($project)->files)];
