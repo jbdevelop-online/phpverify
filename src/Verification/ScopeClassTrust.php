@@ -17,9 +17,8 @@ use PHPVerify\VerificationStatus;
  *
  * A class is trusted when its constructor is verified, or when it has none and every property has a default
  * without a refinement, and every other method of the class that may write properties declares a contract that is
- * verified. No class is trusted when code of the source may walk an object with array_walk(), convert
- * one with mb_convert_variables() or wrap one in an ArrayObject or ArrayIterator, which write private properties from
- * anywhere. While a source is being verified, a writer not yet verified is presumed verified; SourceVerifier settles the
+ * verified. No class is trusted when code of the source may write private properties from anywhere, as
+ * ForeignWriteScanner finds it. While a source is being verified, a writer not yet verified is presumed verified; SourceVerifier settles the
  * presumption once every result is known.
  */
 class ScopeClassTrust implements ClassTrustInterface
@@ -98,9 +97,9 @@ class ScopeClassTrust implements ClassTrustInterface
     {
         $constructor = $class->method('__construct');
         $others = false;
-        if ($this->scope->walksObjects()) {
+        if ($this->scope->foreignWrites() !== []) {
             $others = true;
-            yield 'code of the analysed source may change its properties through array_walk(), mb_convert_variables() or an ArrayObject, at ' . implode(', ', $this->scope->walkLocations());
+            yield 'code of the analysed source may change its properties through array_walk(), mb_convert_variables(), an ArrayObject, a closure bound to it or a callable the source does not name, at ' . implode(', ', $this->scope->foreignWrites());
         }
         foreach ($class->methods as $method) {
             if ($method !== $constructor && $this->writes->writes($method) && $this->unverified($method)) {

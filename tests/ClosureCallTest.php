@@ -29,7 +29,7 @@ final class ClosureCallTest extends ProjectTestCase
     {
         yield 'middleware' => ['use Closure; final class Guard { public function handle(object $request, Closure $next): mixed { if ($request === $this) { return null; } return $next($request); } }'];
         yield 'nullable closure' => ['function f(?\Closure $next, object $o): mixed { return $next === null ? null : 1; } function g(\Closure $next, object $o): mixed { return $next($o); }'];
-        yield 'scalar first argument' => ['function f(callable $read, mixed $id, array $input): mixed { return $read((int) $id, $input) ?? \call_user_func($read, (string) $id, $input); }'];
+        yield 'scalar first argument' => ['function f(callable $read, mixed $id, array $input): mixed { return $read((int) $id, $input) ?? \call_user_func($read, (bool) $id, $input); }'];
         yield 'closures of named callables elsewhere' => ['function f(\Closure $next, object $o): mixed { return $next($o); } function g(): array { return [strlen(...), \Closure::fromCallable("trim"), \Closure::fromCallable([new \DateTime(), "format"])]; }'];
     }
 

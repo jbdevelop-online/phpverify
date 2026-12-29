@@ -5,25 +5,29 @@ declare(strict_types=1);
 namespace PHPVerify\Verification;
 
 use PhpParser\Node;
+use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Heap\ArrayWrapperScanner;
-use PHPVerify\Analysis\Heap\ClosureCallScanner;
+use PHPVerify\Analysis\Heap\CallableVariableScanner;
+use PHPVerify\Analysis\Heap\ClosureRebindingScanner;
 use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 
 /**
  * Finds the code of a source that may change the properties of any object, private ones included, wherever it is: code
- * that may walk or convert an object or wrap one in an ArrayObject.
+ * that may walk or convert an object, wrap one in an ArrayObject or bind a closure to one.
  */
 final readonly class ForeignWriteScanner
 {
     /**
      * @param PropertyWriteScanner $writes Finds code that walks or converts objects.
      * @param ArrayWrapperScanner $wrappers Finds code that wraps objects.
-     * @param ClosureCallScanner $closures Finds calls that certainly do neither.
+     * @param ClosureRebindingScanner $rebindings Finds code that binds closures.
+     * @param CallableVariableScanner $variables Finds calls that certainly do none of this.
      */
     public function __construct(
         private PropertyWriteScanner $writes = new PropertyWriteScanner(),
         private ArrayWrapperScanner $wrappers = new ArrayWrapperScanner(),
-        private ClosureCallScanner $closures = new ClosureCallScanner(),
+        private ClosureRebindingScanner $rebindings = new ClosureRebindingScanner(),
+        private CallableVariableScanner $variables = new CallableVariableScanner(),
     ) {}
 
     /**
@@ -35,10 +39,12 @@ final readonly class ForeignWriteScanner
     public function locate(array $nodes): array
     {
         $locations = [];
-        $harmless = $this->closures->harmlessCalls($nodes);
+        $harmless = $this->variables->harmlessCalls($nodes);
+        $rebindings = array_fill_keys(array_map(spl_object_id(...), $this->rebindings->findRebindings($nodes)), true);
         foreach ($nodes as $node) {
             $walks = array_filter($this->writes->findWalks([$node]), static fn (Node $walk): bool => !isset($harmless[spl_object_id($walk)]));
-            $lines = array_map(static fn (Node $cause): int => $cause->getStartLine(), [...$walks, ...$this->wrappers->findWraps([$node])]);
+            $bound = $rebindings === [] ? [] : (new NodeFinder())->find([$node], static fn (Node $found): bool => isset($rebindings[spl_object_id($found)]));
+            $lines = array_map(static fn (Node $cause): int => $cause->getStartLine(), [...$walks, ...$this->wrappers->findWraps([$node]), ...$bound]);
             sort($lines);
             $path = $node->getAttribute(VerificationScope::PATH_ATTRIBUTE);
             array_push($locations, ...array_map(static fn (int $line): string => $path === null ? "line {$line}" : "{$path}:{$line}", $lines));

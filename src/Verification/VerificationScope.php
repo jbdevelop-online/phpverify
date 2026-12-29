@@ -34,28 +34,18 @@ final class VerificationScope
     /**
      * @param DeclarationRegistry $declarations Declarations calls are resolved against.
      * @param ClassRegistry $classes Classes whose objects the source's functions may use.
-     * @param list<string> $walkLocations Where code of the source may change properties of any object through array_walk(), mb_convert_variables() or an ArrayObject.
+     * @param list<string> $foreignWrites Where code of the source may change properties of any object, private ones included, as ForeignWriteScanner locates it.
      */
-    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([]), private readonly array $walkLocations = []) {}
+    public function __construct(private readonly DeclarationRegistry $declarations, private readonly ClassRegistry $classes = new ClassRegistry([]), private readonly array $foreignWrites = []) {}
 
     /**
-     * Lists where code that may change properties of any object is.
+     * Lists where code of the source, whichever class it is in, may change properties of any object.
      *
-     * @return list<string> Files and lines in source order; empty without such code.
+     * @return list<string> Files and lines in source order; empty when each class restricts which code writes its properties.
      */
-    public function walkLocations(): array
+    public function foreignWrites(): array
     {
-        return $this->walkLocations;
-    }
-
-    /**
-     * Tells whether some code of the source, wherever it is, may change properties of any object through array_walk(), mb_convert_variables() or an ArrayObject.
-     *
-     * @return bool True when no class restricts which code writes its properties.
-     */
-    public function walksObjects(): bool
-    {
-        return $this->walkLocations !== [];
+        return $this->foreignWrites;
     }
 
     /**
