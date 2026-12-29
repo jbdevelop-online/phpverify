@@ -86,6 +86,7 @@ final readonly class VerificationRunner
             return new ProjectRunData(null, [new ProblemData($exception->getMessage())]);
         }
 
+        $this->solver?->begin();
         try {
             $project = $this->verifier->verifiedProject($selection->files);
         } catch (Throwable $exception) {
@@ -102,6 +103,8 @@ final readonly class VerificationRunner
             return new ProjectRunData(null, [...$problems, $unsolved]);
         }
 
-        return new ProjectRunData($project, $problems);
+        $failure = $this->solver?->failure('the verification is incomplete');
+
+        return new ProjectRunData($project, $failure === null ? $problems : [...$problems, $failure]);
     }
 }

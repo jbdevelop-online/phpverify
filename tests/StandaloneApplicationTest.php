@@ -186,6 +186,43 @@ final class StandaloneApplicationTest extends TestCase
         }
     }
 
+    /**
+     * @param list<string> $arguments
+     */
+    #[DataProvider('partlyFailingSolvers')]
+    public function testSolverFailingOnSomeQueriesNeverPasses(array $arguments, string $condition, string $consequence): void
+    {
+        $solver = getenv('PHPVERIFY_Z3') ?: 'z3';
+        $project = "{$this->directory}/project";
+        mkdir($project);
+        file_put_contents("{$project}/phpverify.json", '{"paths": ["a.php"], "tests": {"path": "tests", "namespace": "Tests"}}');
+        file_put_contents("{$project}/a.php", "<?php\n#[PHPVerify\\Ensures('\$result === 1')]\nfunction one(): int { return 1; }\n#[PHPVerify\\Ensures('\$result === \$value')]\nfunction same(int \$value): int { return \$value; }\n");
+        file_put_contents("{$project}/z3", "#!/bin/sh\nquery=\$(cat)\nif {$condition}; then echo broken >&2; exit 3; fi\nprintf '%s\\n' \"\$query\" | exec {$solver} \"\$@\"\n");
+        chmod("{$project}/z3", 0o755);
+        try {
+            [$exit, , $errors] = $this->execute($arguments, 'project', "{$project}/z3");
+
+            self::assertSame(2, $exit);
+            self::assertMatchesRegularExpression('~^The Z3 executable "' . preg_quote("{$project}/z3") . "\" failed on (1 query|\\d+ queries), so {$consequence}: Z3 failed: broken\\. .*PHPVERIFY_Z3~m", $errors);
+            self::assertSame(['.', '..', 'a.php', 'phpverify.json', 'z3'], scandir($project));
+        } finally {
+            array_map(unlink(...), glob("{$project}/*"));
+            rmdir($project);
+        }
+    }
+
+    /** @return iterable<string, array{list<string>, string, string}> */
+    public static function partlyFailingSolvers(): iterable
+    {
+        $duringVerification = 'case "$query" in *"declare-const v_value"*) true;; *) false;; esac';
+        $duringGeneration = 'case "$*" in *-T:3*) true;; *) false;; esac';
+        foreach (self::runs() as $name => [$arguments]) {
+            yield "{$name}, one declaration" => [$arguments, $duringVerification, 'the verification is incomplete'];
+        }
+        yield 'generate-tests, only generation' => [['generate-tests'], $duringGeneration, 'the tests are incomplete'];
+        yield 'generate-tests --check, only generation' => [['generate-tests', '--check'], $duringGeneration, 'the tests are incomplete'];
+    }
+
     public function testMissingCommandNeverPasses(): void
     {
         [$exit, $output, $errors] = $this->execute([]);
