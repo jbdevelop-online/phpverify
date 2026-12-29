@@ -85,7 +85,7 @@ final readonly class OutcomeReader
                 '<', '>' => $holds ? 1 : 0,
                 default => null,
             };
-            if ($distance !== null && count($parts) === 3 && str_contains($term, $about) && array_intersect($parts, $limits) === [] && !($relations && preg_grep('/^(\d+|\(- \d+\))$/', $parts) !== [])) {
+            if ($distance !== null && count($parts) === 3 && str_contains($term, $about) && array_intersect($parts, $limits) === [] && !($relations && array_filter($parts, SmtTerm::isInteger(...)) !== [])) {
                 $upper = in_array($parts[0], ['>', '>='], true) === $holds ? $parts[1] : $parts[2];
                 $lower = $upper === $parts[1] ? $parts[2] : $parts[1];
                 $edges[] = SmtBuilder::and($outcome, SmtBuilder::apply('=', $upper, $distance === 0 ? $lower : SmtBuilder::apply('+', $lower, '1')));
@@ -131,12 +131,12 @@ final readonly class OutcomeReader
         $type = $value->sort;
         if ($type instanceof NullableType) {
             $null = SmtBuilder::null($type->smtSort());
-            $some = "((as some {$type->smtSort()}) ";
             if ($value->term === $null) {
                 return [[SmtBuilder::true(), 'null']];
             }
-            if (str_starts_with($value->term, $some)) {
-                return $this->values(new ExpressionData($type->inner, substr($value->term, strlen($some), -1)));
+            $present = SmtTerm::present($value->term, $type->smtSort());
+            if ($present !== null) {
+                return $this->values(new ExpressionData($type->inner, $present));
             }
 
             return [
@@ -180,7 +180,7 @@ final readonly class OutcomeReader
                 ...array_map(static fn (array $branch): array => [SmtBuilder::and($parts[1], $branch[0]), $branch[1]], $this->branches($parts[2])),
                 ...array_map(static fn (array $branch): array => [SmtBuilder::and(SmtBuilder::not($parts[1]), $branch[0]), $branch[1]], $this->branches($parts[3])),
             ],
-            $parts[0] === 'let' => array_map(static fn (array $branch): array => ["(let {$parts[1]} {$branch[0]})", "(let {$parts[1]} {$branch[1]})"], $this->branches($parts[2])),
+            $parts[0] === 'let' => array_map(static fn (array $branch): array => [SmtTerm::rebind($term, $branch[0]), SmtTerm::rebind($term, $branch[1])], $this->branches($parts[2])),
             default => [[SmtBuilder::true(), $term]],
         };
     }
@@ -205,7 +205,7 @@ final readonly class OutcomeReader
                 ...array_map(static fn (string $way): string => SmtBuilder::and($operands[0], $way), $this->ways($operands[1], $value)),
                 ...array_map(static fn (string $way): string => SmtBuilder::and(SmtBuilder::not($operands[0]), $way), $this->ways($operands[2], $value)),
             ],
-            $parts[0] === 'let' => array_map(static fn (string $way): string => "(let {$operands[0]} {$way})", $this->ways($operands[1], $value)),
+            $parts[0] === 'let' => array_map(static fn (string $way): string => SmtTerm::rebind($term, $way), $this->ways($operands[1], $value)),
             default => [$value ? $term : SmtBuilder::not($term)],
         };
     }

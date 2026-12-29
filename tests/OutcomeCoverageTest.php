@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Smt\SmtTerm;
 use PHPVerify\Generation\Data\OutcomeCoverageData;
 use PHPVerify\Generation\Data\TestPlanData;
@@ -163,6 +164,64 @@ final class OutcomeCoverageTest extends GeneratedTestsTestCase
         self::assertTrue(SmtTerm::excludes('(and p (not (= x n)))', '(= x n)'));
         self::assertFalse(SmtTerm::excludes('(or p (not (= x n)))', '(= x n)'));
         self::assertFalse(SmtTerm::excludes('(and p (= x n))', '(= x n)'));
+        self::assertSame(['12', '(- 3)'], array_values(array_filter(['12', '(- 3)', 'x', '(- x)', '(+ 1 2)', "1\n"], SmtTerm::isInteger(...))));
+        $sort = SmtBuilder::nullableSort('Int');
+        self::assertSame('(f x)', SmtTerm::present(SmtBuilder::some('(f x)', $sort), $sort));
+        self::assertNull(SmtTerm::present(SmtBuilder::null($sort), $sort));
+        self::assertNull(SmtTerm::present('(select a x)', $sort));
+        self::assertSame(SmtBuilder::let('a', '(f x)', 'b'), SmtTerm::rebind(SmtBuilder::let('a', '(f x)', '(g a)'), 'b'));
+    }
+
+    public function testConditionsReadFromATermFollowFromIt(): void
+    {
+        $random = new \Random\Randomizer(new \Random\Engine\Mt19937(1));
+        $build = static function (int $depth) use (&$build, $random): array {
+            $operator = $depth === 0 ? 'p' : ['p', 'not', 'and', 'or', '=>', 'ite'][$random->getInt(0, 5)];
+            if ($operator === 'p') {
+                $index = $random->getInt(0, 3);
+
+                return ["p{$index}", static fn (int $model): bool => (bool) ($model >> $index & 1)];
+            }
+            $operands = array_map(static fn (): array => $build($depth - 1), range(1, ['not' => 1, '=>' => 2, 'ite' => 3][$operator] ?? $random->getInt(2, 3)));
+            $values = static fn (int $model): array => array_map(static fn (array $operand): bool => $operand[1]($model), $operands);
+
+            return ["({$operator} " . implode(' ', array_column($operands, 0)) . ')', match ($operator) {
+                'not' => static fn (int $model): bool => !$values($model)[0],
+                'and' => static fn (int $model): bool => !in_array(false, $values($model), true),
+                'or' => static fn (int $model): bool => in_array(true, $values($model), true),
+                '=>' => static fn (int $model): bool => !$values($model)[0] || $values($model)[1],
+                'ite' => static fn (int $model): bool => $values($model)[0] ? $values($model)[1] : $values($model)[2],
+            }];
+        };
+        $divided = 0;
+        for ($round = 0; $round < 300; ++$round) {
+            [$term, $meaning] = $build(4);
+            $literals = SmtTerm::literals($term);
+            $divided += count($literals) > 1 ? 1 : 0;
+            foreach (range(0, 15) as $model) {
+                $holds = true;
+                foreach ($literals as [$literal, $value]) {
+                    $holds = $holds && self::evaluate($literal, $model) === $value;
+                }
+                self::assertSame($meaning($model), $holds, $term);
+            }
+        }
+        self::assertGreaterThan(50, $divided);
+    }
+
+    private static function evaluate(string $term, int $model): bool
+    {
+        [$operator, $operands] = [SmtTerm::parts($term)[0], array_slice(SmtTerm::parts($term), 1)];
+        $values = array_map(static fn (string $operand): bool => self::evaluate($operand, $model), $operands);
+
+        return match ($operator) {
+            'not' => !$values[0],
+            'and' => !in_array(false, $values, true),
+            'or' => in_array(true, $values, true),
+            '=>' => !$values[0] || $values[1],
+            'ite' => $values[0] ? $values[1] : $values[2],
+            default => (bool) ($model >> (int) substr($operator, 1) & 1),
+        };
     }
 
     /** @return array<string, string> Coverage by outcome. */

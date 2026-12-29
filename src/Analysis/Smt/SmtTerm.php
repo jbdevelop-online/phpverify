@@ -73,4 +73,41 @@ final class SmtTerm
             default => [[$condition, $holds]],
         };
     }
+
+    /**
+     * Tells whether a term is an integer literal as SmtBuilder::integer() writes it.
+     *
+     * @param string $term SMT term.
+     * @return bool True for a numeral or a negated one.
+     */
+    public static function isInteger(string $term): bool
+    {
+        return preg_match('/^(\d+|\(- \d+\))$/D', $term) === 1;
+    }
+
+    /**
+     * Returns the value a nullable term certainly holds, as SmtBuilder::some() writes it.
+     *
+     * @param string $term SMT term of a nullable sort.
+     * @param string $sort Its nullable sort.
+     * @return string|null Term of the value, or null when the term is not written that way.
+     */
+    public static function present(string $term, string $sort): ?string
+    {
+        $parts = self::parts($term);
+
+        return count($parts) === 2 && $term === SmtBuilder::some($parts[1], $sort) ? $parts[1] : null;
+    }
+
+    /**
+     * Puts another body under the bindings of a `let` term.
+     *
+     * @param string $let Term SmtBuilder::let() builds.
+     * @param string $body Term that may use the names it binds.
+     * @return string SMT term.
+     */
+    public static function rebind(string $let, string $body): string
+    {
+        return '(let ' . self::parts($let)[1] . " {$body})";
+    }
 }
