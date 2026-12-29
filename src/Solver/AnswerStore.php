@@ -10,7 +10,9 @@ use RuntimeException;
  * Keeps what a solver answered between runs, in a directory.
  *
  * An answer is found again only by everything it depends on, so that a change of the source, of this package or of the
- * solver asks the solver anew. The directory must be as trustworthy as the source, since a proof rests on what it holds.
+ * solver asks the solver anew. Each answer is in a file of its own, which appears complete or not at all and carries a
+ * digest, so that runs may share the directory and damage is noticed. The digest is no signature: whoever can write to the
+ * directory can forge a proof, so it must be as trustworthy as the source.
  */
 final class AnswerStore
 {
@@ -29,7 +31,7 @@ final class AnswerStore
     {
         $this->directory = null;
         $this->solvers = [];
-        if ($directory !== null && !is_dir($directory) && !@mkdir($directory, 0o777, true) && !is_dir($directory)) {
+        if ($directory !== null && !is_dir($directory) && !@mkdir($directory, 0o755, true) && !is_dir($directory)) {
             throw new RuntimeException('Cannot create the directory of the cache.');
         }
         if ($directory !== null && !is_writable($directory)) {
@@ -84,7 +86,7 @@ final class AnswerStore
     public function keep(string $question, string $answer): void
     {
         $path = $this->path($question);
-        $temporary = $path === null || (!is_dir(dirname($path)) && !@mkdir(dirname($path)) && !is_dir(dirname($path))) ? false : @tempnam(dirname($path), 'new');
+        $temporary = $path === null || (!is_dir(dirname($path)) && !@mkdir(dirname($path), 0o755) && !is_dir(dirname($path))) ? false : @tempnam(dirname($path), 'new');
         if ($path === null || $temporary === false) {
             return;
         }

@@ -18,6 +18,10 @@ use PHPVerify\Analysis\Escape\Data\MemberData;
  * such a type, and in local variables of functions. Whatever else happens to an expression that may be one lets it
  * escape: it can then be in a value whose type tells nothing about it. Because of this, an expression whose type does
  * not name the class holds no kept object, and only the others need to be followed.
+ *
+ * A variadic parameter is the one place whose type names the class of its elements. So a value is followed in two roles:
+ * it may *hold* an object, by being one, or *contain* objects, as an array of them. Such an array is kept only in local
+ * variables; what is read from it holds an object again.
  */
 final class ObjectFlow
 {
@@ -38,6 +42,9 @@ final class ObjectFlow
 
     /** @var array<string, true> Variables of the current unit that may hold an object. */
     private array $variables = [];
+
+    /** @var array<string, true> Variables of the current unit that may contain objects. */
+    private array $arrays = [];
 
     /** @var array<string, true> Variables of the current unit that other code may share. */
     private array $shared = [];
@@ -116,25 +123,27 @@ final class ObjectFlow
         $nodes = $unit->nodes();
         $this->isFunction = $unit->isFunction;
         $this->hasNested = $finder->findFirst($nodes, static fn (Node $node): bool => $node instanceof Stmt\ClassLike) !== null;
-        $this->variables = $this->shared = [];
+        $this->variables = $this->arrays = $this->shared = [];
         $writes = [];
         foreach ($finder->findInstanceOf($nodes, Node::class) as $node) {
             $this->share($node);
             match (true) {
-                $node instanceof Node\Param && $node->var instanceof Expr\Variable => $this->declare($node->var, $this->family->isNamedBy($node->type, $unit->class) || $this->namesNested($node->type)),
+                $node instanceof Node\Param && $node->var instanceof Expr\Variable => $this->declareParameter($node, $unit->class),
                 $node instanceof Stmt\Catch_ && $node->var !== null => $this->declare($node->var, array_filter($node->types, fn (Node\Name $type): bool => $this->family->isNamedBy($type, $unit->class)) !== []),
                 $node instanceof Expr\Assign && $node->var instanceof Expr\Variable, $node instanceof Expr\AssignRef && $node->var instanceof Expr\Variable, $node instanceof Expr\AssignOp\Coalesce && $node->var instanceof Expr\Variable => $writes[] = [$node->var, $node->expr],
                 $node instanceof Node\StaticVar && $node->default !== null => $writes[] = [$node->var, $node->default],
+                $node instanceof Stmt\Foreach_ => $writes[] = [$node->valueVar, new Expr\ArrayDimFetch($node->expr)],
                 default => null,
             };
         }
         do {
-            $known = count($this->variables);
+            $known = count($this->variables) + count($this->arrays);
             foreach ($writes as [$variable, $value]) {
                 $this->declare($variable, $this->mayHold($value, $unit->class));
+                $this->arrays += $variable instanceof Expr\Variable && is_string($variable->name) && $this->mayContain($value) ? [$variable->name => true] : [];
             }
-        } while (count($this->variables) > $known);
-        $hidden = $this->variables === [] && !($unit->isFunction && $this->family->runs($unit->class)) ? null : $finder->findFirst($nodes, static fn (Node $node): bool => ($node instanceof Expr\Variable && !is_string($node->name)) || $node instanceof Expr\Include_ || $node instanceof Expr\Eval_
+        } while (count($this->variables) + count($this->arrays) > $known);
+        $hidden = $this->variables === [] && $this->arrays === [] && !($unit->isFunction && $this->family->runs($unit->class)) ? null : $finder->findFirst($nodes, static fn (Node $node): bool => ($node instanceof Expr\Variable && !is_string($node->name)) || $node instanceof Expr\Include_ || $node instanceof Expr\Eval_
             || ($node instanceof Expr\FuncCall && $node->name instanceof Node\Name && in_array(strtolower($node->name->getLast()), self::READING_VARIABLES, true)));
         if ($hidden !== null) {
             return $hidden;
@@ -159,6 +168,22 @@ final class ObjectFlow
     {
         if ($mayHold && $variable instanceof Expr\Variable && is_string($variable->name)) {
             $this->variables[$variable->name] = true;
+        }
+    }
+
+    /**
+     * Records a parameter that may hold an object, or contain objects if it is variadic.
+     *
+     * @param Node\Param $parameter Parameter.
+     * @param string $class Class-like whose code this is.
+     */
+    private function declareParameter(Node\Param $parameter, string $class): void
+    {
+        $isNamed = $this->family->isNamedBy($parameter->type, $class) || $this->namesNested($parameter->type);
+        if (!$parameter->variadic) {
+            $this->declare($parameter->var, $isNamed);
+        } elseif ($isNamed && $parameter->var instanceof Expr\Variable && is_string($parameter->var->name)) {
+            $this->arrays[$parameter->var->name] = true;
         }
     }
 
@@ -204,7 +229,7 @@ final class ObjectFlow
      */
     private function visit(Node $node, array $parents, string $class): ?Node
     {
-        if ($node instanceof Expr && $this->mayHold($node, $class) && !$this->isKept($node, $parents, $class)) {
+        if ($node instanceof Expr && (($this->mayHold($node, $class) && !$this->isKept($node, $parents, $class)) || ($this->mayContain($node) && !$this->isArrayKept($node, $parents, $class)))) {
             return $node;
         }
         if ($this->givesAway($node, $parents, $class)) {
@@ -259,6 +284,11 @@ final class ObjectFlow
      */
     private function mayHold(Expr $value, string $class): bool
     {
+        $yielded = self::yielded($value);
+        if ($yielded !== []) {
+            return array_filter($yielded, fn (Expr $result): bool => $this->mayHold($result, $class)) !== [];
+        }
+
         return match (true) {
             $value instanceof Expr\Variable => $value->name === 'this' ? $this->family->runs($class) : is_string($value->name) && isset($this->variables[$value->name]),
             $value instanceof Expr\PropertyFetch, $value instanceof Expr\NullsafePropertyFetch, $value instanceof Expr\StaticPropertyFetch => isset($this->properties[$value->name instanceof Node\Identifier ? $value->name->toString() : '']) || $this->isForeign($value, $class),
@@ -270,19 +300,49 @@ final class ObjectFlow
                 $value->class instanceof Stmt\Class_ => $value->class->extends !== null && $this->family->creates($value->class->extends, $class),
                 default => $this->mayHold($value->class, $class),
             },
-            $value instanceof Expr\Clone_, $value instanceof Expr\Assign, $value instanceof Expr\AssignRef, $value instanceof Expr\ErrorSuppress, $value instanceof Expr\Cast\Object_ => $this->mayHold($value->expr, $class),
-            $value instanceof Expr\AssignOp\Coalesce => $this->mayHold($value->var, $class) || $this->mayHold($value->expr, $class),
-            $value instanceof Expr\BinaryOp\Coalesce => $this->mayHold($value->left, $class) || $this->mayHold($value->right, $class),
-            $value instanceof Expr\Ternary => $this->mayHold($value->if ?? $value->cond, $class) || $this->mayHold($value->else, $class),
-            $value instanceof Expr\Match_ => array_filter($value->arms, fn (Node\MatchArm $arm): bool => $this->mayHold($arm->body, $class)) !== [],
+            $value instanceof Expr\Clone_, $value instanceof Expr\Cast\Object_ => $this->mayHold($value->expr, $class),
+            $value instanceof Expr\ArrayDimFetch => $this->mayContain($value->var),
             $value instanceof Node\Scalar, $value instanceof Expr\BinaryOp, $value instanceof Expr\AssignOp, $value instanceof Expr\Cast,
             $value instanceof Expr\PreInc, $value instanceof Expr\PreDec, $value instanceof Expr\PostInc, $value instanceof Expr\PostDec,
             $value instanceof Expr\UnaryMinus, $value instanceof Expr\UnaryPlus, $value instanceof Expr\BitwiseNot, $value instanceof Expr\BooleanNot,
-            $value instanceof Expr\ConstFetch, $value instanceof Expr\ClassConstFetch, $value instanceof Expr\Array_, $value instanceof Expr\List_, $value instanceof Expr\ArrayDimFetch,
+            $value instanceof Expr\ConstFetch, $value instanceof Expr\ClassConstFetch, $value instanceof Expr\Array_, $value instanceof Expr\List_,
             $value instanceof Expr\Closure, $value instanceof Expr\ArrowFunction, $value instanceof Expr\Isset_, $value instanceof Expr\Empty_, $value instanceof Expr\Instanceof_,
             $value instanceof Expr\Print_, $value instanceof Expr\Exit_, $value instanceof Expr\Include_, $value instanceof Expr\Eval_, $value instanceof Expr\Throw_,
             $value instanceof Expr\Yield_, $value instanceof Expr\YieldFrom, $value instanceof Expr\ShellExec => false,
             default => true,
+        };
+    }
+
+    /**
+     * Tells whether the value of an expression may be an array of kept objects.
+     *
+     * @param Expr $value Expression.
+     * @return bool True for a variadic parameter whose type names the class, and what is made of it without letting an object escape.
+     */
+    private function mayContain(Expr $value): bool
+    {
+        return match (true) {
+            $value instanceof Expr\Variable => is_string($value->name) && isset($this->arrays[$value->name]),
+            $value instanceof Expr\BinaryOp\Plus => $this->mayContain($value->left) || $this->mayContain($value->right),
+            default => array_filter(self::yielded($value), $this->mayContain(...)) !== [],
+        };
+    }
+
+    /**
+     * Lists the expressions in an expression of which one yields its value unchanged.
+     *
+     * @param Expr $value Expression.
+     * @return list<Expr> Expressions; none where it makes its value itself.
+     */
+    private static function yielded(Expr $value): array
+    {
+        return match (true) {
+            $value instanceof Expr\Assign, $value instanceof Expr\AssignRef, $value instanceof Expr\ErrorSuppress => [$value->expr],
+            $value instanceof Expr\AssignOp\Coalesce => [$value->var, $value->expr],
+            $value instanceof Expr\BinaryOp\Coalesce => [$value->left, $value->right],
+            $value instanceof Expr\Ternary => [$value->if ?? $value->cond, $value->else],
+            $value instanceof Expr\Match_ => array_values(array_map(static fn (Node\MatchArm $arm): Expr => $arm->body, $value->arms)),
+            default => [],
         };
     }
 
@@ -357,6 +417,29 @@ final class ObjectFlow
     }
 
     /**
+     * Tells whether the objects in an array stay kept where an expression yields the array.
+     *
+     * No declared type tells what an array contains, so it may only be in a local variable, be read, or yield nothing of its elements.
+     *
+     * @param Expr $value Expression that may be such an array.
+     * @param list<Node> $parents Nodes it is in.
+     * @param string $class Class-like whose code this is.
+     * @return bool False when the place is not known to keep them.
+     */
+    private function isArrayKept(Expr $value, array $parents, string $class): bool
+    {
+        $parent = $parents[0] ?? null;
+
+        return match (true) {
+            $parent instanceof Expr\Assign, $parent instanceof Expr\AssignOp\Coalesce => $value === $parent->var || ($parent->var instanceof Expr\Variable && $this->isKeptIn($parent->var, $class)),
+            $parent instanceof Stmt\Foreach_ => $value === $parent->expr && !$parent->byRef && $parent->valueVar instanceof Expr\Variable && $this->isKeptIn($parent->valueVar, $class),
+            $parent instanceof Node\Param => $value === $parent->var,
+            $parent instanceof Node\Arg, $parent instanceof Stmt\Return_, $parent instanceof Expr\FuncCall, $parent instanceof Expr\Cast\Object_ => false,
+            default => $this->isKept($value, $parents, $class),
+        };
+    }
+
+    /**
      * Tells whether assigning an object keeps it.
      *
      * @param Expr $target Target of the assignment.
@@ -412,9 +495,10 @@ final class ObjectFlow
             return false;
         }
         foreach ($called as $member) {
-            $named = array_values(array_filter($member->parameters, static fn (Node\Param $parameter): bool => $parameter->var instanceof Expr\Variable && $parameter->var->name === $argument->name?->toString()));
-            $parameter = $argument->name === null ? $member->parameters[$position] ?? null : $named[0] ?? null;
-            if ($parameter === null || $parameter->variadic || $parameter->byRef || !$this->family->isKeptBy($parameter->type, $member->class)) {
+            $named = array_values(array_filter($member->parameters, static fn (Node\Param $parameter): bool => !$parameter->variadic && $parameter->var instanceof Expr\Variable && $parameter->var->name === $argument->name?->toString()));
+            $last = $member->parameters === [] ? null : $member->parameters[array_key_last($member->parameters)];
+            $parameter = ($argument->name === null ? $member->parameters[$position] ?? null : $named[0] ?? null) ?? ($last?->variadic === true ? $last : null);
+            if ($parameter === null || $parameter->byRef || !$this->family->isKeptBy($parameter->type, $member->class)) {
                 return false;
             }
         }

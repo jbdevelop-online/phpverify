@@ -36,7 +36,7 @@ Findings of the first uses in real Laravel applications. More code is supported,
 ### Changed
 
 - Files that no contract can depend on no longer stay in memory, and every file is parsed once instead of twice.
-- A run that reaches `memory_limit` or `max_execution_time` ends with a problem and exit status 2 instead of a PHP error and 255.
+- A run that reaches `memory_limit` or `max_execution_time` ends with a problem and exit status 2 instead of a PHP error and 255. A file that is too large to be read within `memory_limit` is refused before PHP is killed.
 - Solver queries take one process each instead of up to three, and a query that a run repeats is answered from memory. Results are the same.
 - A selected file that is not valid PHP makes calls and classes unknown only where it may declare the function or extend the class. Every unqualified call was unknown beside such a file before.
 - Code that tests a float which may be `NAN` as a condition gives unknown, since PHP 8.5 warns about it. Migration: exclude `NAN` with `!is_nan($f)`.

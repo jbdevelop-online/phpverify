@@ -20,6 +20,9 @@ final readonly class DeclarationText
     /** A name, qualified or not. */
     private const string NAME = '([\w\\\\\x80-\xff]+)';
 
+    /** What follows class_alias() where it certainly names the class, or has no arguments and so fails: `'Name',`, `"Name",`, `Name::class,` or `)`. */
+    private const string ALIASED = self::GAP . '\(' . self::GAP . '(?:\)|(?:\'([\w\\\\\x80-\xff]+)\'|"((?:[\w\x80-\xff]|\\\\\\\\)+)"|(?!(?:self|static|parent)\b)' . self::NAME . self::GAP . '::' . self::GAP . 'class)' . self::GAP . ',)';
+
     /**
      * @param string $source Contents of the file.
      */
@@ -44,17 +47,17 @@ final readonly class DeclarationText
      * Selects the classes that the file may extend or give another name.
      *
      * @param OpenNamesData $open Names of the source.
-     * @return list<string> Lower-case fully qualified names of those that the text names where it could mean one of them.
+     * @return list<string> Lower-case fully qualified names of those that the text names where it could mean one of them; all where it may give a class that it does not name another name.
      */
     public function extendedClasses(OpenNamesData $open): array
     {
-        if ($open->classes === [] || (stripos($this->source, 'extends') === false && stripos($this->source, 'class_alias') === false)) {
+        if ($open->classes === [] || (stripos($this->source, 'extends') === false && !$this->mentionsAlias())) {
             return [];
         }
         $parents = $this->matches('\bextends(?=' . self::GAP . self::NAME . ')');
         $renamed = $this->matches(self::NAME . '(?=' . self::GAP . '\bas\b)');
-        $aliased = stripos($this->source, 'class_alias') === false ? [] : array_fill_keys($this->names(), true);
-        $names = $parents === null || $renamed === null ? null : $parents + $renamed + $aliased;
+        $aliased = $this->aliased();
+        $names = $parents === null || $renamed === null || $aliased === null ? null : $parents + $renamed + $aliased;
         $last = [];
         foreach ($names ?? [] as $name => $_) {
             $last[substr((string) strrchr("\\{$name}", '\\'), 1)] = true;
@@ -75,6 +78,33 @@ final readonly class DeclarationText
         $names = $namespaces === [] ? [] : $this->names();
 
         return array_merge(...array_map(static fn (string $namespace): array => array_map(static fn (string $name): string => "{$namespace}\\{$name}", $names), $namespaces));
+    }
+
+    /**
+     * Tells whether the file may give a class another name.
+     *
+     * @return bool True when the text contains the name of class_alias() at any place.
+     */
+    public function mentionsAlias(): bool
+    {
+        return stripos($this->source, 'class_alias') !== false;
+    }
+
+    /**
+     * Lists the classes to which class_alias() gives another name.
+     *
+     * @return array<string, true>|null Lower-case names as keys, as the text has them; null unless it certainly names the class at every place.
+     */
+    private function aliased(): ?array
+    {
+        $count = substr_count(strtolower($this->source), 'class_alias');
+        if ($count === 0) {
+            return [];
+        }
+
+        return preg_match_all('~class_alias(?=' . self::ALIASED . ')~is', $this->source, $matches) !== $count
+            ? null
+            : array_fill_keys(array_map(strtolower(...), array_merge($matches[1], $matches[2], $matches[3])), true);
     }
 
     /**

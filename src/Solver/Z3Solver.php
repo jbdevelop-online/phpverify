@@ -162,20 +162,47 @@ readonly class Z3Solver implements Solver
         $query = $written === [] ? '' : '(get-value (' . implode(' ', array_keys($written)) . "))\n";
         $question = $this->answers->isOpen() ? $this->answers->identify(implode(' ', $this->command()), fn (): string => $this->run(self::VERSION)) . "\n{$script}{$query}" : null;
         $known = $question === null ? null : $this->answers->find($question);
-        $output = $known ?? $this->run($script . $query);
-        [$answer, $rest] = [...explode("\n", $output, 2), ''];
-        $answered = $rest === '' || preg_match(self::WITHOUT_MODEL, $output) === 1;
-
-        $result = match (true) {
-            $query !== '' && $answer === SolverStatus::Satisfiable->value => $this->counterexample($rest),
-            $answered && in_array($answer, [SolverStatus::Satisfiable->value, SolverStatus::Unsatisfiable->value], true) => new SolverResult(SolverStatus::from($answer)),
-            default => new SolverResult(SolverStatus::Unknown, diagnostic: $answered ? $answer : $output, failed: !$answered || !in_array($answer, self::UNDECIDED, true)),
-        };
-        if ($question !== null && $known === null && !$result->failed && $result->status !== SolverStatus::Unknown && $result->diagnostic === null) {
+        $result = $known === null ? null : $this->interpreted($known, $query !== '');
+        if ($result !== null && self::isKept($result)) {
+            return $result;
+        }
+        $output = $this->run($script . $query);
+        $result = $this->interpreted($output, $query !== '');
+        if ($question !== null && self::isKept($result)) {
             $this->answers->keep($question, $output);
         }
 
         return $result;
+    }
+
+    /**
+     * Tells whether an answer may be kept and used again: only a decided one that lacks nothing.
+     *
+     * @param SolverResult $result Result.
+     * @return bool False for failures, undecided queries and missing models.
+     */
+    private static function isKept(SolverResult $result): bool
+    {
+        return !$result->failed && $result->status !== SolverStatus::Unknown && $result->diagnostic === null;
+    }
+
+    /**
+     * Interprets what Z3 wrote, now or in an earlier run.
+     *
+     * @param string $output Whole output.
+     * @param bool $hasModel Whether the values of constants were asked for.
+     * @return SolverResult Status, with a counterexample when satisfiable.
+     */
+    private function interpreted(string $output, bool $hasModel): SolverResult
+    {
+        [$answer, $rest] = [...explode("\n", $output, 2), ''];
+        $answered = $rest === '' || preg_match(self::WITHOUT_MODEL, $output) === 1;
+
+        return match (true) {
+            $hasModel && $answer === SolverStatus::Satisfiable->value => $this->counterexample($rest),
+            $answered && in_array($answer, [SolverStatus::Satisfiable->value, SolverStatus::Unsatisfiable->value], true) => new SolverResult(SolverStatus::from($answer)),
+            default => new SolverResult(SolverStatus::Unknown, diagnostic: $answered ? $answer : $output, failed: !$answered || !in_array($answer, self::UNDECIDED, true)),
+        };
     }
 
     /**

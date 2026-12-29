@@ -8,6 +8,8 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Project\Data\FileResultData;
+use PHPVerify\Project\MemoryBudget;
+use PHPVerify\Project\MemoryLimitException;
 use PHPVerify\Project\ProjectSource;
 use PHPVerify\Project\SourceFile;
 use PHPVerify\Project\SourceReader;
@@ -140,9 +142,60 @@ final class ProjectScaleTest extends TestCase
             $this->write('phpverify.json', '{"tests": {"path": "tests", "namespace": "T"}}');
             [$exit, $output] = $this->execute([$command, '--format=json', 'src'], '32M');
             self::assertSame(2, $exit);
-            self::assertStringContainsString('memory_limit of 32M', json_decode($output, true, flags: JSON_THROW_ON_ERROR)['problems'][0]['message']);
+            $message = json_decode($output, true, flags: JSON_THROW_ON_ERROR)['problems'][0]['message'];
+            self::assertStringContainsString('Reading src/large.php takes about ', $message);
+            self::assertStringContainsString('more than the memory_limit of 32M leaves, so nothing was established.', $message);
         }
-        self::assertStringContainsString('PHP stopped the run at its memory_limit of 32M, so nothing was established.', $this->execute(['verify', 'src'], '32M')[2]);
+
+        $this->write('src/large.php', '<?php namespace App; #[\PHPVerify\Ensures(\'true\')] function f(): void {} ' . str_repeat('$a = [1, [2, [3]]]; ', 7_000));
+        [$exit, , $errors] = $this->execute(['verify', 'src'], '32M');
+        self::assertSame(2, $exit);
+        self::assertStringContainsString('PHP stopped the run at its memory_limit of 32M, so nothing was established.', $errors);
+    }
+
+    public function testFilesTooLargeToReadOutsideTheSelectionLeaveAGap(): void
+    {
+        $this->write('composer.json', '{}');
+        $this->write('src/Counter.php', '<?php namespace App; use PHPVerify\{Ensures, Invariant}; #[Invariant(\'$this->n >= 0\')] class Counter { private int $n = 0; #[Ensures(\'$result >= 0\')] public function n(): int { return $this->n; } }');
+        $this->write('lib/data.php', '<?php return [' . str_repeat('[1, 2, 3], ', 80_000) . '];');
+        self::assertSame(0, $this->execute(['verify', 'src'], '32M')[0], 'The text shows that the file extends nothing.');
+
+        $this->write('lib/data.php', '<?php // ' . str_repeat(' ', 20 << 20));
+        self::assertSame(0, $this->execute(['verify', 'src'], '64M')[0], 'It fits.');
+        $this->write('lib/data.php', '<?php // ' . str_repeat(' ', 32 << 20));
+        [$exit, $output] = $this->execute(['verify', 'src'], '32M');
+        self::assertSame(2, $exit);
+        self::assertStringContainsString('lib/data.php cannot be read', $output);
+    }
+
+    #[DataProvider('texts')]
+    public function testMemoryOfTokensIsNotUnderestimated(string $source): void
+    {
+        ini_set('memory_limit', '1G');
+        memory_reset_peak_usage();
+        $before = memory_get_usage();
+        $tokens = \PhpToken::tokenize($source);
+        $needed = memory_get_peak_usage() - $before;
+        self::assertNotSame([], $tokens);
+        unset($tokens);
+        gc_mem_caches();
+        self::assertNotFalse(ini_set('memory_limit', (string) (memory_get_usage() + $needed - 1)));
+        try {
+            $this->expectException(MemoryLimitException::class);
+            (new MemoryBudget())->admit($source);
+        } finally {
+            ini_set('memory_limit', '1G');
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function texts(): iterable
+    {
+        yield 'data' => ['<?php $a = [' . str_repeat('[1, 2, 3], ', 60_000) . '];'];
+        yield 'brackets' => ['<?php ' . str_repeat('[', 500_000)];
+        yield 'code' => ['<?php ' . str_repeat('$this->foo_bar($abc, $def); // it\'s', 1) . "\n" . str_repeat('foo_bar($abc, $def); ', 50_000)];
+        yield 'text with variables' => ['<?php $a = [' . str_repeat('"a $b c {$d->e} f", ', 40_000) . '];'];
+        yield 'template' => [str_repeat("<p>don't</p><?php echo \$a[1]; ?>\n", 60_000)];
     }
 
     public function testKeptAnswersAreReusedOnlyForTheSameQueries(): void

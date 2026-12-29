@@ -43,6 +43,16 @@ final readonly class OpenNamesData
     }
 
     /**
+     * Lists the classes other files may extend.
+     *
+     * @return list<string> Lower-case fully qualified names.
+     */
+    public function classNames(): array
+    {
+        return array_merge(...array_values($this->classes));
+    }
+
+    /**
      * Tells whether other files cannot add anything.
      *
      * @return bool True without namespaces and classes to extend.

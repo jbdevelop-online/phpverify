@@ -21,8 +21,9 @@ final readonly class SourceReader
 
     /**
      * @param Parser|null $parser Source parser; null uses the host PHP version.
+     * @param MemoryBudget $memory Refuses files that take more memory than there is.
      */
-    public function __construct(?Parser $parser = null)
+    public function __construct(?Parser $parser = null, private MemoryBudget $memory = new MemoryBudget())
     {
         $this->parser = $parser ?? (new ParserFactory())->createForHostVersion();
     }
@@ -34,9 +35,11 @@ final readonly class SourceReader
      * @param string|null $path Path its nodes name as their place; null for none.
      * @return ParsedSourceData Syntax tree.
      * @throws Error When the source is not valid PHP.
+     * @throws MemoryLimitException When the source is too large for `memory_limit`.
      */
     public function read(string $source, ?string $path = null): ParsedSourceData
     {
+        $this->memory->admit($source, $path);
         $names = new NameResolver();
         $nodes = $this->parser->parse($source) ?? [];
         $isAmbiguous = $this->isAmbiguous();

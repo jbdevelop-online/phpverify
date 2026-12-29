@@ -195,7 +195,7 @@ final class HydrationScanner
             return $uncertain;
         }
         $value = $arguments[$position]->value ?? null;
-        $name = $value === null ? null : $this->className($value);
+        $name = $value === null ? null : LiteralClassName::of($value);
 
         return match (true) {
             $value === null, $value instanceof Expr\Closure, $value instanceof Expr\ArrowFunction, $value instanceof Expr\Array_, $value instanceof Node\Scalar\Int_ => false,
@@ -213,7 +213,7 @@ final class HydrationScanner
      */
     private function passesClassName(array $arguments, ?array $classes): bool
     {
-        return (new NodeFinder())->findFirst($arguments, fn (Node $node): bool => $node instanceof Node\Scalar\String_ && isset($classes[$this->className($node)])) !== null;
+        return (new NodeFinder())->findFirst($arguments, fn (Node $node): bool => $node instanceof Node\Scalar\String_ && isset($classes[LiteralClassName::of($node)])) !== null;
     }
 
     /**
@@ -233,28 +233,13 @@ final class HydrationScanner
         $value = count($allowed) === 1 ? $allowed[0]->value : null;
         if ($value instanceof Expr\Array_) {
             return array_filter($value->items, function (Node\ArrayItem $item) use ($classes): bool {
-                $name = $item->unpack ? null : $this->className($item->value);
+                $name = $item->unpack ? null : LiteralClassName::of($item->value);
 
                 return $name === null || $classes === null || isset($classes[$name]);
             }) === [];
         }
 
         return $value instanceof Expr\ConstFetch && $value->name->toLowerString() === 'false';
-    }
-
-    /**
-     * Reads a class name.
-     *
-     * @param Expr $value Expression.
-     * @return string|null Lower-case name without a leading backslash; null for anything but a literal string and `Name::class`.
-     */
-    private function className(Expr $value): ?string
-    {
-        return match (true) {
-            $value instanceof Node\Scalar\String_ => strtolower(ltrim($value->value, '\\')),
-            $value instanceof Expr\ClassConstFetch && $value->class instanceof Node\Name && !$value->class->isSpecialClassName() && $value->name instanceof Node\Identifier && $value->name->toLowerString() === 'class' => $value->class->toLowerString(),
-            default => null,
-        };
     }
 
     /**
@@ -266,8 +251,7 @@ final class HydrationScanner
     public function declaredClasses(array $nodes): ?array
     {
         $finder = new NodeFinder();
-        $isAlias = static fn (Node $node): bool => ($node instanceof Expr\FuncCall && InvocationReader::functionName($node) === 'class_alias') || ($node instanceof Node\Scalar\String_ && strtolower(ltrim($node->value, '\\')) === 'class_alias');
-        if ($finder->findFirst($nodes, $isAlias) !== null) {
+        if ((new ClassAliasReader())->in($nodes) !== []) {
             return null;
         }
         $classes = [];

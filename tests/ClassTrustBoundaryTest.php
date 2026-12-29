@@ -311,6 +311,47 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'static variable' => [$attack('keep($p); reach((new \ReflectionFunction("keep"))->getStaticVariables());', 'function keep(Purse $p): void { static $s; $s = $p; }')];
     }
 
+    #[DataProvider('variadics')]
+    public function testObjectsInAVariadicParameterCanBeReached(string $function, string $call = 'all($p);'): void
+    {
+        $reach = 'function reach(mixed $o): void { if (\is_iterable($o)) { foreach ($o as $x) { reach($x); } } $f = "array" . "_walk"; if ($o instanceof Purse) { $f($o, "smash"); } } ';
+        $attack = "function attack(Purse \$p): void { {$call} }";
+        self::assertSame('-1', $this->stateAfter($reach . $function . $attack), 'PHP must show that the code breaks the invariant.');
+
+        foreach (['called by code outside the source' => '', 'called in the source' => $attack] as $case => $caller) {
+            $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => '<?php ' . self::SUPPORT . $reach . $function . $caller])['Purse::n'];
+            self::assertSame(VerificationStatus::Unknown, $result->status, $case);
+            self::assertStringContainsString('not assumed well-formed', $result->message);
+        }
+    }
+
+    /** @return iterable<string, array{0: string, 1?: string}> */
+    public static function variadics(): iterable
+    {
+        yield 'element' => ['function all(Purse ...$ps): void { reach($ps[0]); }'];
+        yield 'element through variables' => ['function all(Purse ...$ps): void { $all = $ps; $x = $all[0]; reach($x); }'];
+        yield 'loop' => ['function all(Purse ...$ps): void { foreach ($ps as $x) { reach($x); } }'];
+        yield 'loop by reference' => ['function all(Purse ...$ps): void { foreach ($ps as &$x) { reach($x); } }'];
+        yield 'chosen' => ['function all(Purse ...$ps): void { reach((\rand() < 0 ? [] : $ps)[0]); }'];
+        yield 'sum of arrays' => ['function all(Purse ...$ps): void { $all = $ps + [1 => null]; reach($all[0]); }'];
+        yield 'assigned sum of arrays' => ['function all(Purse ...$ps): void { $all = []; $all += $ps; reach($all[0]); }'];
+        yield 'unpacked' => ['function all(Purse ...$ps): void { reach([...$ps]); }'];
+        yield 'destructured' => ['function all(Purse ...$ps): void { [$x] = $ps; reach($x); }'];
+        yield 'object' => ['function all(Purse ...$ps): void { $all = (object) $ps; reach($all->{0}); }'];
+        yield 'captured by a closure' => ['function all(Purse ...$ps): void { $f = function () use ($ps): void { reach($ps[0]); }; $f(); }'];
+        yield 'given to a function' => ['function all(Purse ...$ps): void { reach(\current($ps)); }'];
+        yield 'all arguments' => ['function all(Purse ...$ps): void { reach(\func_get_args()); }'];
+        yield 'reference to an element' => ['function all(Purse ...$ps): void { $x = &$ps[0]; reach($x); }'];
+        yield 'generator' => ['function all(Purse ...$ps): void { reach((function () use ($ps) { yield $ps[0]; })()); }'];
+        yield 'returned with a type naming the class' => ['function same(Purse ...$ps): Purse|array { return $ps; } function use_it(Purse|array $x): void {} function all(Purse $p): void { reach(same($p)[0]); }'];
+        yield 'property whose type names the class' => ['final class Box { public Purse|array $x = []; public function put(Purse ...$ps): void { $this->x = $ps; reach($this->x[0]); } }', '(new Box())->put($p);'];
+        yield 'passed on with a type naming the class' => ['function all(Purse ...$ps): void { one($ps); } function one(Purse|array $x): void { reach($x[0]); }'];
+        yield 'method called with a name' => ['final class Box { public function all(?Purse ...$ps): void { reach($ps["x"]); } }', '(new Box())->all(x: $p);'];
+        yield 'closure' => ['function maker(): \Closure { return function (Purse ...$ps): void { reach($ps[0]); }; }', 'maker()($p);'];
+        yield 'reference' => ['function all(Purse &...$ps): void { reach($ps[0]); }'];
+        yield 'elements naming an interface' => ['interface Any {} class Sub { public function all(self|Purse ...$ps): void { reach($ps[0]); } }', '(new Sub())->all($p);'];
+    }
+
     #[DataProvider('kept')]
     public function testObjectsWhoseTypeIsAlwaysDeclaredStayTrusted(string $code): void
     {
@@ -323,6 +364,9 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
     public static function kept(): iterable
     {
         yield 'nothing' => ['function f(): void {}'];
+        yield 'variadic parameter that callers outside may fill' => ['function total(Purse ...$ps): int { $first = $ps[0] ?? new Purse(1); $n = $first->n() + ($ps[1] ?? $first)->n(); foreach ($ps as $k => $p) { if ($p instanceof Purse && isset($ps[$k])) { $n += $p->n(); } } return $n; }'];
+        yield 'variadic parameter filled and passed on' => ['function total(int $n, Purse ...$ps): int { $all = $ps ?: null; return $all === null ? $n : one($all[0]); } function one(Purse $p): int { return $p->n(); } function f(): int { return total(1, new Purse(1), new Purse(2)) + total(n: 1, x: new Purse(3)); }'];
+        yield 'variadic parameter of another type' => ['function sum(int ...$ns): array { return $ns; } function f(Purse $p): array { return sum($p->n()); }'];
         yield 'local variables' => ['function f(int $n): int { $p = new Purse($n); $q = $p; if ($q === $p && $q instanceof Purse) { $p = clone $q; } return $p->n() + ($p?->n() ?? 0); }'];
         yield 'parameters and results' => ['final class Purses { public static function or(?Purse $p, int $n = 1): Purse { return $p ?? new Purse($n); } } function f(): int { return Purses::or(Purses::or(null), n: 2)->n(); }'];
         yield 'properties' => ['final class Shop { private ?Purse $spare = null; public function __construct(private Purse $p) {} public function swap(Purse $p): self { $this->spare = $this->p; $this->p = $p; return $this; } public function n(): int { return $this->p->n(); } }'];

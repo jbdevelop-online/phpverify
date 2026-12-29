@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace PHPVerify\Contract;
 
 use PhpParser\Node;
-use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\Heap\ClassAliasReader;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
 
 /**
@@ -42,12 +42,10 @@ final class ClassHierarchy
                 $known[spl_object_id($declaration)] = $key;
             }
         }
-        foreach ((new NodeFinder())->find($nodes, static fn (Node $node): bool => $node instanceof Stmt\Class_ || $node instanceof Stmt\Trait_ || self::isAlias($node)) as $node) {
+        foreach ((new NodeFinder())->find($nodes, static fn (Node $node): bool => $node instanceof Stmt\Class_ || $node instanceof Stmt\Trait_) as $node) {
             if ($node instanceof Stmt\Trait_) {
                 $trait = $node->namespacedName?->toLowerString() ?? '';
                 $this->traits[$trait] = array_key_exists($trait, $this->traits) ? null : $node;
-            } elseif ($node instanceof Expr\FuncCall) {
-                $this->recordAlias($node);
             } elseif ($node instanceof Stmt\Class_ && $node->extends !== null) {
                 $parent = $node->extends->toLowerString();
                 $child = $known[spl_object_id($node)] ?? null;
@@ -56,6 +54,13 @@ final class ClassHierarchy
                 } else {
                     $this->children[$parent][] = $child;
                 }
+            }
+        }
+        foreach ((new ClassAliasReader())->in($nodes) as $alias) {
+            if ($alias->class === null) {
+                $this->aliasesAny = true;
+            } else {
+                $this->unseen[$alias->class] ??= 'class_alias() gives it another name to extend';
             }
         }
     }
@@ -69,15 +74,19 @@ final class ClassHierarchy
     public static function extendedIn(array $nodes): ?array
     {
         $names = [];
-        foreach ((new NodeFinder())->find($nodes, static fn (Node $node): bool => $node instanceof Stmt\Class_ || self::isAlias($node)) as $node) {
-            $name = $node instanceof Expr\FuncCall ? self::aliased($node) : ($node instanceof Stmt\Class_ ? $node->extends?->toLowerString() ?? '' : '');
-            if ($name === null) {
+        foreach ((new ClassAliasReader())->in($nodes) as $alias) {
+            if ($alias->class === null) {
                 return null;
             }
-            $names[$name] = $name;
+            $names[$alias->class] = true;
+        }
+        foreach ((new NodeFinder())->findInstanceOf($nodes, Stmt\Class_::class) as $class) {
+            if ($class->extends !== null) {
+                $names[$class->extends->toLowerString()] = true;
+            }
         }
 
-        return array_values($names);
+        return array_map(strval(...), array_keys($names));
     }
 
     /**
@@ -209,60 +218,5 @@ final class ClassHierarchy
         }
 
         return array_values($traits);
-    }
-
-    /**
-     * Records that a class gets another name, under which it may be extended.
-     *
-     * @param Expr\FuncCall $call Function call.
-     */
-    private function recordAlias(Expr\FuncCall $call): void
-    {
-        $name = self::aliased($call);
-        if ($name === null) {
-            $this->aliasesAny = true;
-        } else {
-            $this->unseen[$name] ??= 'class_alias() gives it another name to extend';
-        }
-    }
-
-    /**
-     * Tells whether code may give a class another name.
-     *
-     * @param list<Node> $nodes Name-resolved nodes.
-     * @return bool True when it mentions class_alias().
-     */
-    public static function renamesIn(array $nodes): bool
-    {
-        return (new NodeFinder())->findFirst($nodes, static fn (Node $node): bool => self::isAlias($node) || ($node instanceof Node\Scalar\String_ && strtolower(ltrim($node->value, '\\')) === 'class_alias')) !== null;
-    }
-
-    /**
-     * Tells whether a node is a call giving a class another name.
-     *
-     * @param Node $node Any node.
-     * @return bool True for a call of class_alias().
-     */
-    private static function isAlias(Node $node): bool
-    {
-        return $node instanceof Expr\FuncCall && $node->name instanceof Node\Name && strtolower($node->name->getLast()) === 'class_alias';
-    }
-
-    /**
-     * Returns the class that gets another name.
-     *
-     * @param Expr\FuncCall $call Call of class_alias().
-     * @return string|null Lower-case fully qualified name, or null when it is computed.
-     */
-    private static function aliased(Expr\FuncCall $call): ?string
-    {
-        $class = $call->isFirstClassCallable() ? null : ($call->getArgs()[0] ?? null);
-
-        return match (true) {
-            $class?->name !== null || $class?->unpack === true => null,
-            $class?->value instanceof Node\Scalar\String_ => strtolower(ltrim($class->value->value, '\\')),
-            $class?->value instanceof Expr\ClassConstFetch && $class->value->class instanceof Node\Name && !$class->value->class->isSpecialClassName() => $class->value->class->toLowerString(),
-            default => null,
-        };
     }
 }

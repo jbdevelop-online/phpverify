@@ -218,9 +218,9 @@ See [Exit statuses](#exit-statuses). An excluded, unreadable or unparsable file 
 
 Every selected file is read, since code anywhere may change the objects a contract is about, but only the syntax trees of files that a declaration with a contract may depend on stay in memory: those that declare something named in it, in what this names in turn, or in subclasses. Selecting code without contracts costs time, about a second for 1,000 files, and little memory.
 
-A run that reaches PHP's `memory_limit` or `max_execution_time` ends with a problem and exit status 2, in the JSON report too. While PHP splits a large file into tokens it does not check the limit; unless `memory_hard_limit_percent` is set, the commands let it use up to four times `memory_limit` there instead of being killed at twice the limit without a report.
+A run that reaches PHP's `memory_limit` or `max_execution_time` ends with a problem and exit status 2, in the JSON report too. PHP does not check the limit while it splits a file into tokens, and kills the process without a report at twice the limit. The commands therefore estimate first what this takes, up to 160 bytes for each token, and change no setting. A selected file that does not fit ends the run with a problem that names it; other files are then searched by their text.
 
-Most time is spent in the solver. `"cache": "var/phpverify"` in `phpverify.json` keeps its answers in this directory, so that a run asks only what a change of the code, of the contracts or of a dependency makes new; `generate-tests --check` after `generate-tests` asks nothing again. An answer is used only for exactly the same query, Z3 version and time limit, and undecided queries are always asked again. Proofs rest on these answers: do not commit the directory, and restore it in continuous integration only from runs that you trust as much as the code. It can be deleted at any time and is not cleaned up.
+Most time is spent in the solver. `"cache": "var/phpverify"` in `phpverify.json` keeps its answers in this directory, so that a run asks only what a change of the code, of the contracts or of a dependency makes new; `generate-tests --check` after `generate-tests` asks nothing again. An answer is used only for exactly the same query, Z3 version and time limit, and undecided queries are always asked again. An answer that is incomplete, damaged or belongs to another query is asked for again, and several runs may use the directory at once. Proofs rest on these answers, and whoever can write to the directory can forge one: do not commit the directory, and restore it in continuous integration only from runs that you trust as much as the code. It can be deleted at any time and is not cleaned up.
 
 ### Several files
 
@@ -238,7 +238,8 @@ The result assumes that the declarations found are the ones the application load
 Whether `min($a, $b)` in the namespace `App` is PHP's `min()` depends on every file that may declare `App\min()`, also on those a run does not select. Likewise, whether a class has further subclasses depends on every file that may extend it (see [Inheritance](#inheritance)). The commands therefore search the project for functions in the namespaces of the selected files and for classes that extend theirs. They read the files and run none of them.
 
 - **The project** is the nearest directory with a `composer.json`, from the working directory upwards, or else the directory of the configuration file. All its files are searched whatever their extension, also excluded ones, installed packages and what `composer.json` loads from elsewhere. Links are followed; `.git` directories are left out. Selecting one file is therefore enough: the others need not be selected or be supported.
-- **A function found** makes the call unknown, and the message names the file. Every name in a file counts, whatever it stands for, if the file is not valid PHP, is longer than 1 MiB or has short opening tags (`<?`) outside its PHP code, which start code or are text depending on the setting `short_open_tag`. Such a file also makes calls unknown if it only calls the function. It counts as extending every selected class that is not `final` and whose name it uses after `extends`, in an import or beside `class_alias()`. The same rules hold for selected files that are not valid PHP.
+- **A function found** makes the call unknown, and the message names the file. Every name in a file counts, whatever it stands for, if the file is not valid PHP, is longer than 1 MiB or has short opening tags (`<?`) outside its PHP code, which start code or are text depending on the setting `short_open_tag`. Such a file also makes calls unknown if it only calls the function. It counts as extending every selected class that is not `final` and whose name it uses after `extends`, in an import or as the first argument of `class_alias()`. The same rules hold for selected files that are not valid PHP.
+- **Another name.** `class_alias()` allows a class to be extended under a name that does not show it. A call that names the class, as `'App\Order'` or `Order::class`, concerns only this class. Any other call, with a variable, a constant or `static::class`, may mean every class, and so does `class_alias` in a string that may be a callback. One such call anywhere in the project, installed packages included, makes every selected class that is not `final` count as possibly extended. Laravel's facade aliases and Mockery contain one, so declare classes with contracts `final` there. `acceptAssumptions` does not change this.
 - **A search with a gap** makes such calls unknown too, and the message names the gap: no project directory, a selected file outside it, a file that cannot be read, or packages that are not installed.
 
 Where a gap cannot be closed, as in an application whose code lies in several places, the project can accept it in `phpverify.json`:
@@ -252,7 +253,7 @@ Where a gap cannot be closed, as in an application whose code lies in several pl
 
 Functions the search did not find are then assumed not to be declared. The text report names them in the line `Assumed that no code outside the analysed files declares: App\min().` before the last one, and `assumedUndeclared` in the JSON reports lists them for each declaration, also those that the contracts, constructors and methods it relies on assume. This applies to the whole project and changes nothing else: a function that was found, or a selected file that cannot be read or parsed, still gives unknown.
 
-Functions declared by code run with `eval`, by files the application generates later or loads from outside the project without naming them in `composer.json`, inside archives such as `.phar`, in files that PHP reads in another encoding through `zend.multibyte`, or by extensions are not found.
+Functions declared by code run with `eval`, by files the application generates later or loads from outside the project without naming them in `composer.json`, inside archives other than `.phar` files, in files that PHP reads in another encoding through `zend.multibyte`, or by extensions are not found.
 
 ### Generated tests
 
@@ -648,13 +649,14 @@ Both methods verify. `deposit()` may read `$this->balance` in its precondition o
 - fetch database rows into a class that is analysed or not named: `fetchObject()`, `mysqli_fetch_object()`, `pg_fetch_object()` and the modes `PDO::FETCH_CLASS` and, with a callable that is not written in place, `PDO::FETCH_FUNC`. The same holds for the `classmap` of `SoapClient`. PHP sets the properties before the constructor runs, or without one;
 - run code with `eval`;
 - bind a closure with `Closure::bind()`, `bindTo()` or `call()`, if any closure of the analysed code may write a property;
-- give a class another name with `class_alias()`, if the source does not name the class or it is one of PHP's mentioned here.
+- give a class another name with `class_alias()`, if the call does not name the class as a string or with `::class`, or it is one of PHP's mentioned here.
 
 Creating objects without their constructor, restoring them, fetching them and `eval` concern every class. The other uses need to be given an object, so they concern only classes whose objects can get there: those whose objects *escape*.
 
 **Objects that escape.** An object is kept while every place it is in declares its class, a parent, a subclass or an interface of it as type: parameters, results and properties, besides local variables. It escapes where the analysed code puts it anywhere else, for example
 
-- into an array, a property or parameter without such a type or typed `object` or `mixed`, or a variadic or by-reference parameter;
+- into an array, a property or parameter without such a type or typed `object` or `mixed`, or a by-reference parameter;
+- in the array that a variadic parameter such as `Order ...$orders` holds, where this array is passed on, even to `count()`, returned or stored outside a local variable. Reading its elements with `$orders[0]` or `foreach` keeps them;
 - into a function or class the analysed source does not declare, or out of a closure, a generator or a function without such a result type;
 - into a variable that is global, bound by reference or read by name, as with `compact()`;
 - together with an object that has it in a property and escapes itself.
@@ -824,7 +826,7 @@ Class names end with their role (`…Rule`, `…Handler`, `…Data`, `…Enum`, 
 | Path | Contents |
 | --- | --- |
 | `src/` | Public entry points: `SourceVerifier`, `FunctionVerifier`, `VerificationResult`, `VerificationStatus`, the `Requires`, `Ensures`, `Throws`, `Modifies`, `Invariant` and `Transition` attributes. |
-| `src/Project/` | The files of a project: `SourceReader` parses one, `SourceSummarizer` lists what other files may need to know of it, and `ProjectSource` keeps the syntax trees that contracts may depend on, while `TreeCache` bounds the others. `DeclarationIndex` combines the kept files. Results of a project. |
+| `src/Project/` | The files of a project: `SourceReader` parses one, `SourceSummarizer` lists what other files may need to know of it, and `ProjectSource` keeps the syntax trees that contracts may depend on, while `TreeCache` bounds the others and `MemoryBudget` refuses files too large for the memory there is. `DeclarationIndex` combines the kept files. Results of a project. |
 | `src/Runner/` | `VerificationRunner` and `GenerationRunner`, which every entry point uses: configuration, source discovery, generated files (`TestFileStore`), limits of PHP (`ResourceGuard`), and the reports in `Report/`. `StandaloneApplication` is the `phpverify` executable with its help. |
 | `src/Generation/` | Test generation without PHPUnit: `TestPlanner`, inputs (`InputGenerator`, `InputSelection`, `WitnessFinder`, `ValueProposer`, `ObjectBuilder`), object states (`StateEstablisher`, `SequenceExplorer`, `StateSearcher`), what is observed after a call (`StateProber`), their `Value/`s and established outcomes (`Expectation/`). `PhpUnit/` renders the plans. |
 | `src/Bridge/` | Optional console commands shared by the Laravel service provider and the Symfony bundle. |

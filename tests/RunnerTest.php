@@ -148,6 +148,27 @@ final class RunnerTest extends TestCase
         yield 'installed package' => [['vendor/acme/a.php' => '<?php class Step extends App\Counter {}'], 'vendor/acme/a.php'];
         yield 'alias' => [['lib/a.php' => '<?php class_alias("App\\\\Counter", "Base");'], 'lib/a.php'];
         yield 'alias of another class' => [['lib/a.php' => '<?php class_alias("App\\\\Other", "Counter");'], null];
+        yield 'alias of a computed class' => [['lib/a.php' => '<?php class_alias($argv[1], "Base");'], 'lib/a.php'];
+        yield 'alias of a class named by parts' => [['lib/a.php' => '<?php class_alias("App\\\\Coun" . "ter", "Base");'], 'lib/a.php'];
+        yield 'alias of a class named by a constant' => [['lib/a.php' => '<?php final class Names { const BASE = "App\\\\Coun" . "ter"; } class_alias(Names::BASE, "Base");'], 'lib/a.php'];
+        yield 'alias of a class named by a constant of another file' => [['lib/a.php' => '<?php class_alias(\Lib\Names::BASE, "Base");', 'lib/b.php' => '<?php namespace Lib; final class Names { const BASE = "App\\\\Coun" . "ter"; }'], 'lib/a.php'];
+        yield 'alias made by an imported function' => [['lib/a.php' => '<?php use function class_alias as rename_class; rename_class($argv[1], "Base");'], 'lib/a.php'];
+        yield 'alias made by a callback' => [['lib/a.php' => '<?php call_user_func("class_alias", $argv[1], "Base");'], 'lib/a.php'];
+        yield 'alias made by a first-class callable' => [['lib/a.php' => '<?php $f = class_alias(...); $f($argv[1], "Base");'], 'lib/a.php'];
+        yield 'alias with named arguments' => [['lib/a.php' => '<?php class_alias(alias: "Base", class: App\Counter::class);'], 'lib/a.php'];
+        yield 'alias of another class with named arguments' => [['lib/a.php' => '<?php class_alias(alias: "Base", class: App\Other::class);'], null];
+        yield 'alias of another class by its name' => [['lib/a.php' => '<?php namespace App; class_alias(Other::class, "Counter");'], null];
+        yield 'function named by a string that is no callback' => [['lib/a.php' => '<?php $f = [\'class_alias\' => 1]; if ($argv[0] === "class_alias") { echo 1; }'], null];
+        yield 'comment on aliases' => [['lib/a.php' => '<?php /* class_alias($a, $b) of Counter */ class Step extends Other {}'], null];
+        yield 'documentation with code and short tags' => [['lib/a.md' => "The tag `<?` starts code.\n```php\n<?php\nclass_alias(\\App\\Other::class, 'Base'); class_alias('App\\Other', 'Base'); class_alias(\"App\\\\Other\", 'Base');\n```\nSee `class_alias()`."], null];
+        yield 'documentation of an alias' => [['lib/a.md' => "```php\n<?php\nclass_alias(\\App\\Counter::class, 'Base');\n```"], 'lib/a.md'];
+        yield 'escaped name in a file that does not parse' => [['lib/a.php' => '<?php class_alias("App\x5cCounter", "Base"); function {'], 'lib/a.php'];
+        yield 'own class in a file that does not parse' => [['lib/a.php' => '<?php class_alias(static::class, "Base"); function {'], 'lib/a.php'];
+        yield 'name in parts in a file that does not parse' => [['lib/a.php' => '<?php class_alias("App" . $x, "Base"); function {'], 'lib/a.php'];
+        yield 'computed alias in an installed package' => [['vendor/acme/a.php' => '<?php class_alias($argv[1], "Base");'], 'vendor/acme/a.php'];
+        yield 'computed alias in a file that does not parse' => [['lib/a.php' => '<?php class_alias($argv[1], "Base"); function {'], 'lib/a.php'];
+        yield 'computed alias in a large file' => [['lib/a.php' => "<?php\n{$filler}class_alias(\$argv[1], 'Base');"], 'lib/a.php'];
+        yield 'computed alias in a large template' => [['lib/a.phtml' => "<p>\n{$filler}<?php class_alias(\$argv[1], 'Base');"], 'lib/a.phtml'];
         yield 'alias of a computed class naming it' => [['lib/a.php' => '<?php $class = "Counter"; class_alias("App\\\\$class", "Base");'], 'lib/a.php'];
         yield 'file that does not parse' => [['lib/a.php' => '<?php class Step extends Counter { function {'], 'lib/a.php'];
         yield 'file that does not parse and extends another class' => [['lib/a.php' => '<?php class Step extends Other { function { Counter'], null];
@@ -156,6 +177,41 @@ final class RunnerTest extends TestCase
         yield 'large file' => [['lib/a.php' => "<?php\n{$filler}class Step extends \\App\\Counter {}"], 'lib/a.php'];
         yield 'large template' => [['lib/a.phtml' => "<p>\n{$filler}<?php class Step extends \\App\\Counter {}"], 'lib/a.phtml'];
         yield 'large template without code' => [['lib/a.txt' => "<p>\n{$filler}class Step extends Counter"], null];
+    }
+
+    #[DataProvider('archives')]
+    public function testFilesInAnArchiveAreSearched(string $source, bool $extends, string $name = 'tool.phar'): void
+    {
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, 'pack.php' => '<?php $p = new Phar("tool.phar"); $p["lib/a.php"] = $argv[1]; $p["lib/b.php"] = "<?php // class_alias(\$a, \$b) " . str_repeat(" ", 1 << 20); $p->setStub("<?php echo 1; __HALT_COMPILER();");']);
+        $process = proc_open([PHP_BINARY, '-d', 'phar.readonly=0', 'pack.php', $source], [], $pipes, $this->directory);
+        self::assertSame(0, proc_close($process));
+        unlink("{$this->directory}/pack.php");
+        rename("{$this->directory}/tool.phar", "{$this->directory}/{$name}");
+
+        [$exit, $output] = $this->execute(['src/Counter.php']);
+
+        self::assertSame($extends ? 2 : 0, $exit, $output);
+        self::assertStringContainsString($extends ? "{$name}, which is not analysed, may extend it" : '1 verified', $output);
+    }
+
+    /** @return iterable<string, array{0: string, 1: bool, 2?: string}> */
+    public static function archives(): iterable
+    {
+        yield 'subclass' => ['<?php class Step extends App\Counter {}', true];
+        yield 'alias of a computed class' => ['<?php class_alias($argv[1], "Base");', true];
+        yield 'archive under another name' => ['<?php class_alias($argv[1], "Base");', true, 'tool.bin'];
+    }
+
+    public function testArchiveThatConcernsOtherClassesLeavesTheHierarchyKnown(): void
+    {
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, 'pack.php' => '<?php $p = new Phar("tool.phar"); for ($i = 0; $i < 3; $i++) { $p["lib/{$i}.php"] = "<?php class_alias(App\\\\Other::class, \'Counter\'); /* Counter */ class Step extends Other {} //" . bin2hex(random_bytes(1 << 18)); } $p->setStub("<?php echo 1; __HALT_COMPILER();");']);
+        $process = proc_open([PHP_BINARY, '-d', 'phar.readonly=0', 'pack.php'], [], $pipes, $this->directory);
+        self::assertSame(0, proc_close($process));
+        self::assertGreaterThan(1 << 20, filesize("{$this->directory}/tool.phar"));
+
+        [$exit, $output] = $this->execute(['src/Counter.php']);
+
+        self::assertSame(0, $exit, $output);
     }
 
     public function testSelectedFileThatCannotBeParsedConcernsOnlyWhatItMayDeclare(): void

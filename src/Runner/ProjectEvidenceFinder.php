@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Runner;
 
+use Phar;
 use PhpParser\Error;
 use PHPVerify\Contract\ClassHierarchy;
 use PHPVerify\Contract\Data\ProjectEvidenceData;
@@ -11,19 +12,24 @@ use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\Project\Data\OpenNamesData;
 use PHPVerify\Project\Data\ParsedSourceData;
 use PHPVerify\Project\DeclarationText;
+use PHPVerify\Project\MemoryBudget;
+use PHPVerify\Project\MemoryLimitException;
 use PHPVerify\Project\ProjectSource;
 use PHPVerify\Project\SourceFile;
 use PHPVerify\Project\SourceReader;
 use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\ProblemData;
+use RecursiveIteratorIterator;
+use UnexpectedValueException;
 
 /**
  * Searches a project for the functions that files outside a selection declare in its namespaces and for the classes of
  * the selection that they extend, without running any code.
  *
  * The project is the nearest directory from the working directory upwards with a `composer.json`, or else the one of the
- * configuration file. All its files are searched whatever their extension, excluded ones and installed packages included,
- * and so is what its `composer.json` loads from elsewhere. Links are followed; `.git` directories are left out.
+ * configuration file. All its files are searched whatever their extension, excluded ones, installed packages and the files
+ * in `.phar` archives included, and so is what its `composer.json` loads from elsewhere. Links are followed; `.git`
+ * directories are left out.
  */
 final readonly class ProjectEvidenceFinder
 {
@@ -35,8 +41,9 @@ final readonly class ProjectEvidenceFinder
 
     /**
      * @param SourceReader $reader Parses files.
+     * @param MemoryBudget $memory Tells which files are too large to read.
      */
-    public function __construct(private SourceReader $reader = new SourceReader()) {}
+    public function __construct(private SourceReader $reader = new SourceReader(), private MemoryBudget $memory = new MemoryBudget()) {}
 
     /**
      * Searches the project around a selection.
@@ -182,49 +189,107 @@ final readonly class ProjectEvidenceFinder
     /**
      * Lists the functions a file may declare in some namespaces, at any depth and under conditions, and the classes it may extend.
      *
+     * An archive of PHP is a directory of files, besides the code that opens it.
+     *
      * @param string $file File.
      * @param OpenNamesData $open Names of the selected files.
-     * @return array{list<string>, list<string>}|null Lower-case fully qualified function and class names; null when the file cannot be read. Of a file that is too long, cannot be parsed or can be read in two ways, every name counts.
+     * @return array{list<string>, list<string>}|null Lower-case fully qualified function and class names; null when the file cannot be read.
      */
     private function search(string $file, OpenNamesData $open): ?array
     {
-        $start = is_readable($file) ? file_get_contents($file, length: 5) : false;
-        $declares = $start !== false && preg_match(self::START, $start) !== 0;
-        if ($start !== false && !$declares && ($open->classes === [] || filesize($file) > self::LONGEST)) {
-            return [[], $open->classes === [] ? [] : $this->mentioned($file, $open->classes)];
+        $archive = str_ends_with(strtolower($file), '.phar') ? $this->archive($file) : null;
+        if ($archive === null) {
+            return $this->searchFile($file, $open);
         }
-        $source = $start === false ? false : file_get_contents($file);
-        if ($source === false) {
+        [$functions, $classes] = $this->declarations($archive->getStub(), $open);
+        foreach (new RecursiveIteratorIterator($archive) as $entry) {
+            $found = $this->searchFile($entry->getPathname(), $open);
+            if ($found === null) {
+                return null;
+            }
+            $functions = [...$functions, ...$found[0]];
+            $classes = [...$classes, ...$found[1]];
+        }
+
+        return [$functions, $classes];
+    }
+
+    /**
+     * Opens an archive of PHP, which runs none of its code.
+     *
+     * @param string $file File.
+     * @return Phar|null Archive, or null when it cannot be opened as one.
+     */
+    private function archive(string $file): ?Phar
+    {
+        try {
+            return class_exists(Phar::class) ? new Phar($file) : null;
+        } catch (UnexpectedValueException) {
             return null;
         }
+    }
+
+    /**
+     * Lists what a file that is no archive may declare and extend.
+     *
+     * @param string $file File.
+     * @param OpenNamesData $open Names of the selected files.
+     * @return array{list<string>, list<string>}|null Functions and classes; null when the file cannot be read.
+     */
+    private function searchFile(string $file, OpenNamesData $open): ?array
+    {
+        $start = is_readable($file) ? file_get_contents($file, length: 5) : false;
+        if ($start !== false && preg_match(self::START, $start) === 0 && ($open->classes === [] || filesize($file) > self::LONGEST)) {
+            return [[], $open->classes === [] ? [] : $this->mentioned($file, $open)];
+        }
+        $source = $start === false || !$this->memory->holds((int) filesize($file)) ? false : file_get_contents($file);
+
+        return $source === false ? null : $this->declarations($source, $open);
+    }
+
+    /**
+     * Lists what a source may declare and extend.
+     *
+     * Its text only tells whether it must be parsed. It decides on its own about a source that is too long, cannot be parsed or
+     * can be read in two ways, where every name counts.
+     *
+     * @param string $source Contents of a file.
+     * @param OpenNamesData $open Names of the selected files.
+     * @return array{list<string>, list<string>} Functions and classes.
+     */
+    private function declarations(string $source, OpenNamesData $open): array
+    {
         $text = new DeclarationText($source);
+        $declares = preg_match(self::START, $source) !== 0;
+        $isCode = str_contains($source, '<?');
         $shared = $declares ? $text->functionNamespaces($open) : [];
-        $parents = str_contains($source, '<?') ? $text->extendedClasses($open) : [];
-        if ($shared === [] && $parents === []) {
+        $parents = $isCode ? $text->extendedClasses($open) : [];
+        if ($shared === [] && $parents === [] && !($isCode && $open->classes !== [] && $text->mentionsAlias())) {
             return [[], []];
         }
 
         $parsed = strlen($source) > self::LONGEST ? null : $this->parsed($source);
-        if ($parsed !== null && !$parsed->isAmbiguous) {
-            return [
-                $shared === [] ? [] : array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($parsed->nodes))),
-                array_values(array_intersect($parents, ClassHierarchy::extendedIn($parsed->nodes) ?? $parents)),
-            ];
+        if ($parsed === null || $parsed->isAmbiguous) {
+            return [$declares ? $text->functions($open) : [], $parents];
         }
+        $extended = ClassHierarchy::extendedIn($parsed->nodes);
 
-        return [$declares ? $text->functions($open) : [], $parents];
+        return [
+            $shared === [] ? [] : array_map(strval(...), array_keys(FunctionNameResolver::declaredIn($parsed->nodes))),
+            $extended === null ? $open->classNames() : array_values(array_intersect($open->classNames(), $extended)),
+        ];
     }
 
     /**
-     * Lists the classes that a file too long to be parsed may extend: those it mentions, if it has PHP code extending one.
+     * Lists the classes that a file too long to be read at once may extend: those it mentions, if it has PHP code extending one, and all if it may give classes another name.
      *
      * @param string $file Readable file.
-     * @param array<string, list<string>> $classes Lower-case fully qualified class names by their last part.
+     * @param OpenNamesData $open Names of the selected files.
      * @return list<string> Lower-case fully qualified class names.
      */
-    private function mentioned(string $file, array $classes): array
+    private function mentioned(string $file, OpenNamesData $open): array
     {
-        $sought = array_fill_keys(['<?', 'extends', 'class_alias', ...array_map(strval(...), array_keys($classes))], false);
+        $sought = array_fill_keys(['<?', 'extends', 'class_alias', ...array_map(strval(...), array_keys($open->classes))], false);
         $overlap = max(array_map(strlen(...), array_map(strval(...), array_keys($sought))));
         $size = filesize($file);
         for ($offset = 0; $offset < $size; $offset += self::LONGEST) {
@@ -234,20 +299,25 @@ final readonly class ProjectEvidenceFinder
             }
         }
 
-        return $sought['<?'] && ($sought['extends'] || $sought['class_alias']) ? array_merge(...array_values(array_intersect_key($classes, array_filter($sought)))) : [];
+        return match (true) {
+            !$sought['<?'] => [],
+            $sought['class_alias'] => $open->classNames(),
+            $sought['extends'] => array_merge(...array_values(array_intersect_key($open->classes, array_filter($sought)))),
+            default => [],
+        };
     }
 
     /**
      * Parses a source.
      *
      * @param string $source PHP source.
-     * @return ParsedSourceData|null Syntax tree, or null when the source is not valid.
+     * @return ParsedSourceData|null Syntax tree, or null when the source is not valid or too large for the memory there is.
      */
     private function parsed(string $source): ?ParsedSourceData
     {
         try {
             return $this->reader->read($source);
-        } catch (Error) {
+        } catch (Error|MemoryLimitException) {
             return null;
         }
     }

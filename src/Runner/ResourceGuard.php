@@ -16,17 +16,6 @@ final class ResourceGuard
     /** Memory added to the limit for writing the report, in bytes. */
     private const int RESERVE = 16 * 1024 * 1024;
 
-    /**
-     * Share of memory_limit at which PHP may kill the process, in percent.
-     *
-     * PHP raises its error only between calls, so while it splits a large file into tokens it may reach twice the limit,
-     * its default share, and then ends the process without a report.
-     */
-    private const string KILLED_AT = '400';
-
-    /** Setting of that share, which PHP leaves empty unless the host chooses one. */
-    private const string KILL_SETTING = 'memory_hard_limit_percent';
-
     /** @var Closure(ProblemData): void|null */
     private ?Closure $report = null;
 
@@ -44,10 +33,6 @@ final class ResourceGuard
         if (PHP_SAPI === 'cli' && in_array(strtolower((string) $display), ['1', 'on', 'stdout'], true)) {
             ini_set('display_errors', 'stderr');
         }
-        $isDefault = ini_get(self::KILL_SETTING) === '';
-        if ($isDefault) {
-            ini_set(self::KILL_SETTING, self::KILLED_AT);
-        }
         $this->report = $report;
         register_shutdown_function($this->end(...));
         try {
@@ -55,9 +40,6 @@ final class ResourceGuard
         } finally {
             $this->report = null;
             ini_set('display_errors', (string) $display);
-            if ($isDefault) {
-                ini_restore(self::KILL_SETTING);
-            }
         }
     }
 
