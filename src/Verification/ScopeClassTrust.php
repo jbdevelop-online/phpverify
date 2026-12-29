@@ -7,6 +7,7 @@ namespace PHPVerify\Verification;
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\PropertyModelData;
+use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Heap\ClassTrustInterface;
 use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\Contract\ContractReader;
@@ -17,9 +18,9 @@ use PHPVerify\VerificationStatus;
  *
  * A class is trusted when its constructor is verified, or when it has none and every property has a default
  * without a refinement, and every other method of the class that may write properties declares a contract that is
- * verified. No class is trusted when code of the source may write private properties from anywhere, as
- * ForeignWriteScanner finds it. While a source is being verified, a writer not yet verified is presumed verified; SourceVerifier settles the
- * presumption once every result is known.
+ * verified. No class is trusted when code of the source may write private properties from anywhere
+ * or create objects without their constructor, as ForeignWriteScanner finds it. While a source is being verified, a
+ * writer not yet verified is presumed verified; SourceVerifier settles the presumption once every result is known.
  */
 class ScopeClassTrust implements ClassTrustInterface
 {
@@ -99,7 +100,13 @@ class ScopeClassTrust implements ClassTrustInterface
         $others = false;
         if ($this->scope->foreignWrites() !== []) {
             $others = true;
-            yield 'code of the analysed source may change its properties through array_walk(), mb_convert_variables(), an ArrayObject, a closure bound to it or a callable the source does not name, at ' . implode(', ', $this->scope->foreignWrites());
+            yield 'code of the analysed source may change its properties, or create objects without its constructor, through array_walk(), mb_convert_variables(), an ArrayObject, reflection, unserialization, a database fetch, eval, a closure bound to it or a callable the source does not name, at ' . implode(', ', $this->scope->foreignWrites());
+        }
+        foreach ($class->properties as $property) {
+            if ($property->readonly && $property->setVisibility === VisibilityEnum::Public && ($class->invariants !== [] || $property->refinements !== [])) {
+                $others = true;
+                yield "any code may clone an object with another value of its public(set) property \${$property->name}";
+            }
         }
         foreach ($class->methods as $method) {
             if ($method !== $constructor && $this->writes->writes($method) && $this->unverified($method)) {

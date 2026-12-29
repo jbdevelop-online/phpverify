@@ -11,9 +11,9 @@ use PHPVerify\VerificationStatus;
 require_once __DIR__ . '/ProjectTestCase.php';
 
 /**
- * Trust in classes beside code that breaks an invariant through a callable or closure, which PHP itself confirms.
+ * Trust in classes beside code that breaks an invariant from outside the class, which PHP itself confirms.
  */
-final class CallableTrustTest extends ProjectTestCase
+final class ClassTrustBoundaryTest extends ProjectTestCase
 {
     private const string PURSE = <<<'PHP'
         #[\PHPVerify\Invariant('$this->n >= 0')]
@@ -104,6 +104,81 @@ final class CallableTrustTest extends ProjectTestCase
         yield 'rebinding by a computed method' => [$attack('$m = "bi" . "nd"; \Closure::$m(function () use ($p) { $p->n = -1; }, null, Purse::class)();')];
         yield 'rebinding by a computed class' => [$attack('$c = "Clo" . "sure"; $c::bind(function () use ($p) { $p->n = -1; }, null, Purse::class)();')];
         yield 'closure of the rebinding method' => [$attack('pass((function () { $this->n = -1; })->call(...), $p);')];
+
+        yield 'reflection' => [$attack('(new \ReflectionProperty($p, "n"))->setValue($p, -1);')];
+        yield 'reflection with named arguments' => [$attack('(new \ReflectionProperty($p, "n"))->setValue(value: -1, objectOrValue: $p);')];
+        yield 'reflection passed on' => [$attack('foreach ((new \ReflectionObject($p))->getProperties() as $r) { write($r, $p); }', 'function write($r, object $o): void { $r->setValue($o, -1); }')];
+        yield 'reflection by an array callable' => [$attack('\call_user_func([new \ReflectionProperty($p, "n"), "setValue"], $p, -1);')];
+        yield 'reflection of a computed class' => [$attack('$c = "Reflec" . "tionProperty"; (new $c("Purse", "n"))->setValue($p, -1);')];
+        yield 'alias of a reflection class' => [$attack('(new Property("Purse", "n"))->setValue($p, -1);', '\class_alias("ReflectionProperty", "Property");')];
+        yield 'reflection without a constructor' => [$attack('$r = new \ReflectionClass("Purse"); $f = [$r, "newInstance" . "WithoutConstructor"]; $GLOBALS["p"] = $f(); (new \ReflectionProperty("Purse", "n"))->{"set" . "Value"}($GLOBALS["p"], -1);')];
+        yield 'reflection of a function' => [$attack("(new \\ReflectionFunction({$walk}))->invoke(\$p, 'smash');")];
+        yield 'reflection of a function with an array' => [$attack("(new \\ReflectionFunction({$walk}))->invokeArgs([\$p, 'smash']);")];
+        yield 'reflection creating a wrapper' => [$attack('spill((new \ReflectionClass("Array" . "Object"))->newInstance($p));')];
+        yield 'reflection creating a wrapper with an array' => [$attack('spill((new \ReflectionClass("Array" . "Object"))->newInstanceArgs([$p]));')];
+        yield 'raw value' => [$attack('(new \ReflectionProperty($p, "n"))->setRawValue($p, -1);'), 80400];
+        yield 'lazy object' => [$attack('$GLOBALS["p"] = (new \ReflectionClass("Purse"))->newLazyGhost(function (Purse $g): void { (new \ReflectionProperty("Purse", "n"))->setRawValue($g, -1); });'), 80400];
+
+        $data = "'O:5:\"Purse\":1:{s:8:\"' . \"\\0\" . 'Purse' . \"\\0\" . 'n\";i:-1;}'";
+        $literal = '"O:5:\"Purse\":1:{s:8:\"\0Purse\0n\";i:-1;}"';
+        yield 'unserialize' => [$attack("\$GLOBALS['p'] = \\unserialize({$data});")];
+        yield 'unserialize permitting the class' => [$attack("\$GLOBALS['p'] = \\unserialize({$data}, ['allowed_classes' => [Purse::class]]);")];
+        yield 'unserialize permitting an alias' => [$attack("\$GLOBALS['p'] = \\unserialize({$data}, ['allowed_classes' => ['Wallet', 'purse']]);", '\class_alias("Purse", "Wallet");')];
+        yield 'unserialize with a misspelled option' => [$attack("\$GLOBALS['p'] = \\unserialize({$data}, ['Allowed_classes' => false]);")];
+        yield 'unserialize as a callback' => [$attack("\$GLOBALS['p'] = \\array_map('unserialize', [{$data}])[0];")];
+        yield 'unserialize as a closure' => [$attack("\$GLOBALS['p'] = restore(\\unserialize(...), {$data});", 'function restore(\Closure $c, string $s): mixed { return $c($s); }')];
+        yield 'computed function given a serialized object' => [$attack("\$f = 'unser' . 'ialize'; \$GLOBALS['p'] = \$f({$literal});")];
+        yield 'unserialization of an ArrayObject' => [$attack("\$a = new \\ArrayObject(); \$a->unserialize('x:i:0;a:1:{i:0;' . {$data} . '};m:a:0:{}'); \$GLOBALS['p'] = \$a[0];")];
+        yield 'session data' => [$attack("\\session_start(); \\session_decode('k|' . {$data}); \$GLOBALS['p'] = \$_SESSION['k'];")];
+
+        $fetch = static fn (string $body): string => $attack("\$s = (new \\PDO('sqlite::memory:'))->query('select -1 as n'); {$body}");
+        yield 'rows fetched into a class' => [$fetch('$s->setFetchMode(\PDO::FETCH_CLASS | \PDO::FETCH_PROPS_LATE, "Purse", [5]); $GLOBALS["p"] = $s->fetch();')];
+        yield 'rows fetched by a mode in a variable' => [$fetch('$m = 8 | \PDO::FETCH_PROPS_LATE; $s->setFetchMode($m, "Purse", [5]); $GLOBALS["p"] = $s->fetch();')];
+        yield 'rows fetched by a mode named in a string' => [$fetch('$m = \constant("PDO::FETCH_CLASS"); $GLOBALS["p"] = $s->fetchAll($m | \PDO::FETCH_PROPS_LATE, "Purse", [5])[0];')];
+        yield 'rows passed to a computed function' => [$attack("\$f = 'unser' . 'ialize'; \$q = \"select 'O:5:\\\"Purse\\\":1:{s:8:\\\"' || char(0) || 'Purse' || char(0) || 'n\\\";i:-1;}'\"; \$GLOBALS['p'] = (new \\PDO('sqlite::memory:'))->query(\$q)->fetchAll(\\PDO::FETCH_FUNC, \$f)[0];")];
+
+        yield 'eval' => [$attack('eval(\'\array_\' . \'walk($p, "smash");\');')];
+        yield 'clone with properties in a bound closure' => [$attack('$GLOBALS["p"] = (function () { return clone($this, ["n" => -1]); })->call($p);'), 80500];
+        yield 'clone as a callback in a bound closure' => [$attack('$GLOBALS["p"] = (function () { return \array_map("clone", [$this], [["n" => -1]])[0]; })->call($p);'), 80500];
+        yield 'clone as a closure in a bound closure' => [$attack('$GLOBALS["p"] = (function () { $c = clone(...); return $c($this, ["n" => -1]); })->call($p);'), 80500];
+    }
+
+    #[DataProvider('hydrations')]
+    public function testDatabaseRowsFetchedIntoAClassCostTrust(string $code): void
+    {
+        $class = '#[\PHPVerify\Invariant("\$this->n >= 0")] final class Row { private int $n = 0; #[\PHPVerify\Ensures("\$this->n === 0")] public function __construct() {} #[\PHPVerify\Ensures("\$result >= 0")] public function n(): int { return $this->n; } }';
+        $code = "function load(\\PDOStatement \$s): Row { {$code} }";
+
+        self::assertSame('-1', $this->outputOf("{$class} {$code} echo load((new \\PDO('sqlite::memory:'))->query('select -1 as n'))->n();"));
+        self::assertSame(VerificationStatus::Unknown, $this->resultsOf(['a' => "<?php {$class}", 'b' => "<?php {$code}"])['Row::n']->status);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function hydrations(): iterable
+    {
+        yield 'fetchObject' => ['return $s->fetchObject(Row::class);'];
+        yield 'fetchObject by a computed method' => ['$m = "fetch" . "Object"; return $s->$m("Row");'];
+        yield 'fetchObject by an array callable' => ['return \call_user_func([$s, "fetchObject"], "Row");'];
+        yield 'fetchAll' => ['return $s->fetchAll(\PDO::FETCH_CLASS, "Row")[0];'];
+        yield 'fetch mode as a number' => ['$s->setFetchMode(8, "Row"); return $s->fetch();'];
+    }
+
+    #[DataProvider('copies')]
+    public function testCopyWithOtherValuesCostsTrust(string $property, string $method): void
+    {
+        $source = "<?php #[\\PHPVerify\\Invariant('\$this->n >= 0')] final class Cell { #[\\PHPVerify\\Requires('\$n >= 0')] #[\\PHPVerify\\Ensures('\$this->n === \$n')] public function __construct({$property} int \$n) {} {$method} #[\\PHPVerify\\Ensures('\$result >= 0')] public function n(): int { return \$this->n; } }";
+
+        self::assertSame(VerificationStatus::Unknown, $this->resultsOf(['a' => $source])['Cell::n']->status);
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function copies(): iterable
+    {
+        yield 'clone with properties in the class' => ['private', 'public function with(int $n): self { return clone($this, ["n" => $n]); }'];
+        yield 'clone with computed properties in the class' => ['private', 'public function with(array $values): self { return clone(...[$this, $values]); }'];
+        if (PHP_VERSION_ID >= 80400) {
+            yield 'readonly property any code may set in a clone' => ['public public(set) readonly', ''];
+        }
     }
 
     #[DataProvider('harmless')]
@@ -134,6 +209,13 @@ final class CallableTrustTest extends ProjectTestCase
         yield 'functions of a namespace' => ['namespace App; function usort(array $a, callable $c): void {} function array_walk(object $o): void {} function f(array $a, callable $c, object $o): void { \App\usort($a, $c); \App\array_walk($o); }'];
         yield 'alias of a named class' => ['\class_alias("App\Old", "New_"); \class_alias(Purse::class, "Wallet");'];
         yield 'bound closure that writes no property' => ['function f(object $o): \Closure { return (function () { return $this->n; })->bindTo($o, $o::class); }'];
+        yield 'clone' => ['function f(object $o): object { return clone $o; }'];
+        yield 'clone with properties outside the class' => ['function f(object $o): object { return clone($o, ["n" => 1]); }'];
+        yield 'reflection that only reads' => ['function f(object $o): array { $r = new \ReflectionObject($o); return [$r->getAttributes()[0]->newInstance(), $r->getProperty("n")->getValue($o)]; }'];
+        yield 'methods named as those of reflection' => ['function f(object $sheet, object $command, object $o): void { $sheet->setValue($o, 1); $command->invoke($o); }'];
+        yield 'unserialize without classes' => ['function f(string $s): array { return [\unserialize($s, ["allowed_classes" => false]), \unserialize($s, ["max_depth" => 5, "allowed_classes" => [\DateTimeImmutable::class]])]; }'];
+        yield 'rows fetched as arrays and other objects' => ['function f(\PDO $d, string $q): array { $s = $d->query($q); $s->setFetchMode(\PDO::FETCH_ASSOC); return [$s->fetchObject(), $s->fetchObject(\stdClass::class), $s->fetchAll(\PDO::FETCH_COLUMN, 0), $s->fetchAll(\PDO::FETCH_CLASS, "stdClass"), $s->fetchAll(\PDO::FETCH_FUNC, fn ($x) => $x)]; }'];
+        yield 'methods named as those of PDO' => ['function f(object $db, string $sql, array $values): array { return [$db->fetchAll($sql, $values), $db->query($sql, $values, $values)]; }'];
         yield 'method named call' => ['final class C { public int $n = 0; public function f(object $kernel): void { $kernel->call("migrate", ["--force" => true]); $this->call($kernel); $g = function () { $this->n = 1; }; $g(); } private function call(object $o): void {} }'];
     }
 
@@ -173,12 +255,19 @@ final class CallableTrustTest extends ProjectTestCase
     {
         yield 'call_user_func' => ['\call_user_func([$c, "__con" . "struct"], 0);'];
         yield 'array_map' => ['\array_map([$c, "__con" . "struct"], [0]);'];
+        yield 'reflection' => ['(new \ReflectionClass($c))->getConstructor()->invoke($c, 0);'];
+        yield 'reflection of a property' => ['(new \ReflectionProperty($c, "n"))->setValue($c, 0);'];
     }
 
     private function stateAfter(string $code): string
     {
+        return $this->outputOf(self::PURSE . self::SUPPORT . "{$code}\n\$p = new Purse(5);\ntry { attack(\$p); } catch (\\Throwable) {}\necho \$p->n();");
+    }
+
+    private function outputOf(string $code): string
+    {
         $script = tempnam(sys_get_temp_dir(), 'phpverify');
-        file_put_contents($script, '<?php error_reporting(0); ' . self::PURSE . self::SUPPORT . "{$code}\n\$p = new Purse(5);\ntry { attack(\$p); } catch (\\Throwable) {}\necho \$p->n();");
+        file_put_contents($script, "<?php error_reporting(0); {$code}");
         try {
             return (string) shell_exec(PHP_BINARY . ' ' . escapeshellarg($script));
         } finally {

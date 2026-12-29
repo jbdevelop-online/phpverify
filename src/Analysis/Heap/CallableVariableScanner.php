@@ -89,7 +89,7 @@ final class CallableVariableScanner
             }
 
             return array_key_exists($name, $parameters)
-                ? $parameters[$name] && $trustsClosures && $invocation->arguments !== null && count($invocation->arguments) === 1
+                ? $parameters[$name] && $trustsClosures && $invocation->arguments !== null && count($invocation->arguments) <= 1
                 : isset($assigned[$name]) && !$function instanceof Expr\ArrowFunction;
         };
         $harmless = array_filter($calls, static fn (array $call): bool => array_filter($call[1], static fn (InvocationData $invocation): bool => !$isHarmless($invocation)) === []);

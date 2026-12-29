@@ -120,7 +120,7 @@ class PropertyWriteScanner
      * Override to recognise further writing constructs.
      *
      * @param Node $node Node of the body.
-     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may walk or convert an object, closures, eval, include and require.
+     * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may walk or convert an object, clones given other values, closures, eval, include and require.
      */
     protected function isWrite(Node $node): bool
     {
@@ -129,13 +129,26 @@ class PropertyWriteScanner
             $node instanceof Expr\PreInc, $node instanceof Expr\PostInc, $node instanceof Expr\PreDec, $node instanceof Expr\PostDec => $this->targetsProperty($node->var),
             $node instanceof Stmt\Unset_ => array_filter($node->vars, $this->targetsProperty(...)) !== [],
             $node instanceof Stmt\Foreach_ => $this->targetsProperty($node->valueVar) || ($node->keyVar !== null && $this->targetsProperty($node->keyVar)) || $node->byRef || $this->bindsReference($node->valueVar),
-            $this->walks($node) => true,
+            $this->walks($node), $this->clonesWithProperties($node) => true,
             $node instanceof Expr\CallLike => !$node->isFirstClassCallable() && array_filter($node->getArgs(), fn (Node\Arg $argument): bool => $this->targetsProperty($argument->value)) !== [],
             $node instanceof Node\ArrayItem => $node->byRef && $this->targetsProperty($node->value),
             $node instanceof Expr\Closure, $node instanceof Expr\ArrowFunction, $node instanceof Expr\Eval_, $node instanceof Expr\Include_ => true,
             $node instanceof Node\FunctionLike => $node->returnsByRef() && $this->exposesProperty($node),
             default => false,
         };
+    }
+
+    /**
+     * Tells whether a node may give a copy of an object other values, as `clone($this, ['balance' => 0])` does since PHP 8.5.
+     *
+     * @param Node $node Any node.
+     * @return bool True for clone() with more than the object, for a closure of it and for a string naming it.
+     */
+    private function clonesWithProperties(Node $node): bool
+    {
+        return $node instanceof Node\Scalar\String_ ? strtolower(ltrim($node->value, '\\')) === 'clone'
+            : $node instanceof Expr\FuncCall && InvocationReader::functionName($node) === 'clone'
+                && ($node->isFirstClassCallable() || count($node->getArgs()) !== 1 || $node->getArgs()[0]->unpack);
     }
 
     /**

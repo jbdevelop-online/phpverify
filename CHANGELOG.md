@@ -26,6 +26,7 @@ Findings of the first use in a real Laravel application. More code is supported,
 - All places and methods for which objects are not assumed well-formed are named, not only the first. Messages of failed operations are longer. Migration: read `status`, `causeLine` and `inputs` of the JSON report instead of matching messages.
 - The repository has moved to `https://github.com/jbdevelop-online/phpverify`. The package keeps the name `jbumaniss/phpverify`. Migration: change the repository URL in `composer.json`; GitHub redirects the old one.
 - Objects are no longer assumed well-formed beside code that gives PHP a callback the source does not name, as `\array_map($callback, $objects)` and `\usort($objects, $compare)`, binds a closure that writes properties with `bind()`, `bindTo()` or `call()`, or gives a class it does not name an alias. Results that were verified can become unknown; the message names the places. Migration: name the callback, write it in place, declare a callback given one value as `\Closure`, or exclude the file. See [Objects](README.md#objects).
+- The same holds beside code that uses reflection to write or create objects, restores them with `unserialize()`, fetches database rows into an analysed class or uses `eval`, which were documented as outside the model. Migration: pass `['allowed_classes' => false]` or a list of other classes to `unserialize()`, or exclude the file.
 - A call `$next($object)` of a by-value `\Closure` parameter that is only called, as in a middleware, no longer makes the classes of all objects untrusted. Neither do callbacks in local variables that only hold closures written in place or named callables, nor an unresolved call whose arguments are cast to numbers.
 - A parameter or result without a native type is reported as such instead of as an unsupported type.
 - For extensions: `EnumScope` is `NameScope` and `EnumCaseRule` is `ClassConstantRule`, since both also handle class constants. `ExpressionCompiler::enums()` and `ExecutionEngine::enums()` are `names()`, the argument `enums:` of `ExpressionCompiler` and `ContractCallResolver` is `names:`, and `EnumScope::named()` is `NameScope::enum()`. Migration: use the new names.
@@ -35,7 +36,8 @@ Findings of the first use in a real Laravel application. More code is supported,
 ### Fixed
 
 - A method could be verified although analysed code changed the private state it relies on through a callback of a PHP function, such as `\array_map('array_' . 'walk', $objects, $callbacks)`, through a rebound closure or through an alias of `ArrayObject`.
-- A static method of a class with transitions could run a constructor again through a computed callback without being reported.
+- A method could be verified although analysed code broke the invariant it relies on by reflection, unserialization, a database fetch or `eval`, or, on PHP 8.5, by `clone($this, [...])`.
+- A static method of a class with transitions could run a constructor again through a computed callback or reflection without being reported.
 - On PHP 8.5, a contract on a function without a return type printed a deprecation into the report, which made the JSON invalid.
 - A Z3 that answers the trivial query and fails on a later one is reported as a problem, with exit status 2, by `verify`, `generate-tests` and `generate-tests --check`. The last two could exit with 0 before.
 - An array callable with explicit keys, such as `[1 => $method, 0 => $class]`, counts as one whose method is computed. Such a method could be taken for a literal one before.
@@ -46,7 +48,7 @@ Findings of the first use in a real Laravel application. More code is supported,
 - Loops and the results of calls are not divided into outcomes.
 - The value of an enum case cannot use constants.
 - Arrays that hold PHP references, which only code outside verified declarations can create, must not reach verified code. See [Arrays](README.md#arrays).
-- Reflection, unserialization, cloning and drivers that fetch rows into objects can still change private state unnoticed. See [Objects](README.md#objects).
+- Objects from sessions and caches are taken to be as they were stored. See [Objects](README.md#objects).
 - An unresolved callable that is given an object, other than the closures described under [Objects](README.md#objects), still leaves every class untrusted.
 - The limitations of 0.12.0 still apply, except those about a Z3 that fails on real queries and about naming only the first place.
 
