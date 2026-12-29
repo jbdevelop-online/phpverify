@@ -17,12 +17,12 @@ use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\OpaqueType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\UnionType;
+use PHPVerify\Analysis\Value\EnumCaseValue;
+use PHPVerify\Analysis\Value\ScalarValue;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Data\MaterialData;
 use PHPVerify\Generation\Value\ArrayValue;
-use PHPVerify\Generation\Value\EnumCaseValue;
 use PHPVerify\Generation\Value\ObjectValue;
-use PHPVerify\Generation\Value\ScalarValue;
-use PHPVerify\Generation\Value\ValueInterface;
 
 /**
  * Decides which concrete values are tried for a parameter, in which order; override to try others.

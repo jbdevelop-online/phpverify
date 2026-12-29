@@ -21,6 +21,7 @@ use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Generation\Value\ObjectValue;
 use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedProjectData;
+use PHPVerify\Solver\SolverStatus;
 use PHPVerify\SourceVerifier;
 use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\VerificationStatus;
@@ -211,6 +212,35 @@ final readonly class ObjectBuilder
         }
 
         return new MaterialData($material->literals, $objects, $material->obstacles, [...$material->notes, ...$notes], $material->complete);
+    }
+
+    /**
+     * Adds objects for which a function may do something, unless there is one among those there are.
+     *
+     * @param MaterialData $material Objects there are.
+     * @param ExplorationData $exploration Explored code that calls the function with its parameters.
+     * @param string $purpose Description of what it is to do.
+     * @param string $condition Boolean SMT condition of it.
+     * @param VerifiedProjectData $project Verified project.
+     * @param Stmt\Function_|Stmt\ClassMethod $function The function.
+     * @return MaterialData The same material if there is such an object, or none is possible.
+     */
+    public function ensure(MaterialData $material, ExplorationData $exploration, string $purpose, string $condition, VerifiedProjectData $project, Stmt\Function_|Stmt\ClassMethod $function): MaterialData
+    {
+        try {
+            foreach ($exploration->signature->parameters as $name => $parameter) {
+                if ($this->isAllowed($exploration, $condition, $name, $material->objects[ObjectType::of($parameter->sort)->key ?? ''] ?? [])) {
+                    return $material;
+                }
+            }
+            if ($this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition))->status === SolverStatus::Unsatisfiable) {
+                return $material;
+            }
+        } catch (GenerationLimitException) {
+            return $material;
+        }
+
+        return $this->extend($material, $exploration, [$purpose => $condition], $project, $function);
     }
 
     /**

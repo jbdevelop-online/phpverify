@@ -36,6 +36,7 @@ final class Refinement
                 ? new ExpressionData($type, SmtBuilder::select($from->nullness($value->term), SmtBuilder::null($type->smtSort()), SmtBuilder::some(self::as($from->withoutNull($value), $type->inner)->term, $type->smtSort())), $value->safe)
                 : self::as($from->withoutNull($value), $type),
             $from instanceof AbstractIntStringType => $from->alternatives($value)[$type === SortEnum::Int ? 0 : 1]->requireSort($type),
+            $from instanceof ArrayType && $type instanceof ArrayType && $type->value instanceof NeverType => new ExpressionData($type, PhpArraySmt::emptyAs($value->term, $type->value->smtSort()), $value->safe),
             $from instanceof ArrayType && $type instanceof ArrayType => new ExpressionData($type, PhpArraySmt::mapped($value->term, static fn (string $element): string => self::as(new ExpressionData($from->value, $element), $type->value)->term, $type->value->smtSort()), $value->safe),
             $from instanceof UnionType => new ExpressionData($type, self::fromUnion($value, $type), $value->safe),
             default => $value->convertTo($type),
@@ -60,6 +61,7 @@ final class Refinement
             $type instanceof NullableType => SmtBuilder::or($from->nullness($value->term), self::test($from instanceof NullableType ? $from->withoutNull($value) : $value, $type->inner)),
             $from instanceof NullableType => SmtBuilder::and(SmtBuilder::not($from->nullness($value->term)), self::test($from->withoutNull($value), $type)),
             $from instanceof AbstractIntStringType => $type === SortEnum::Int ? PhpArraySmt::isIntKey($value->term) : SmtBuilder::not(PhpArraySmt::isIntKey($value->term)),
+            $from instanceof ArrayType && $type instanceof ArrayType && $type->value instanceof NeverType => $from->falsy($value->term),
             $from instanceof ArrayType && $type instanceof ArrayType => SmtBuilder::and(
                 PhpArraySmt::allValues($value->term, static fn (string $element): string => self::test(new ExpressionData($from->value, $element), $type->value)),
                 $from->haveFieldsOf($value->term, $type),

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace PHPVerify\Generation;
+namespace PHPVerify\Analysis\Value;
 
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Semantics\FloatSemantics;
@@ -11,9 +11,6 @@ use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\EnumType;
 use PHPVerify\Analysis\Type\FloatType;
 use PHPVerify\Analysis\Type\TypeInterface;
-use PHPVerify\Generation\Value\EnumCaseValue;
-use PHPVerify\Generation\Value\ScalarValue;
-use PHPVerify\Generation\Value\ValueInterface;
 
 /**
  * Reads the value of one constant from the `get-value` answer of a solver.

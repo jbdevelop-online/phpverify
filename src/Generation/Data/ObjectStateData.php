@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Generation\Data;
 
 use PHPVerify\Analysis\Type\ObjectType;
-use PHPVerify\Generation\Value\ValueInterface;
+use PHPVerify\Analysis\Value\ValueInterface;
 
 /**
  * Established state of one object among those reachable from a value.

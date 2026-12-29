@@ -7,13 +7,13 @@ namespace PHPVerify\Generation;
 use PhpParser\Node;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\Value\ScalarValue;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Data\ObjectStateData;
 use PHPVerify\Generation\Exception\UnestablishedException;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Generation\Value\ArrayValue;
 use PHPVerify\Generation\Value\ObjectValue;
-use PHPVerify\Generation\Value\ScalarValue;
-use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Verification\VerificationScope;
 

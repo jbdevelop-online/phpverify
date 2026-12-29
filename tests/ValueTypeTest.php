@@ -105,6 +105,25 @@ final class ValueTypeTest extends PhpComparisonTestCase
         yield 'float addition is not associative' => [$disproved, '#[Ensures(\'$result\')] function f(float $a, float $b, float $c): bool { return ($a + $b) + $c === $a + ($b + $c); }'];
         yield 'a float may be NAN' => [$disproved, '#[Ensures(\'$result\')] function f(float $a): bool { return $a === $a; }'];
         yield 'NAN passes no comparison' => [$verified, '#[Ensures(\'!is_nan($a) || $result === 2\')] function f(float $a): int { return $a < 1.0 ? 1 : 2; }'];
+        foreach ([
+            'if' => 'if ($a) { return 1; } return 2;',
+            'while' => 'while ($a) { return 1; } return 2;',
+            'conditional' => 'return $a ? 1 : 2;',
+            'conjunction' => 'return $a && true ? 1 : 2;',
+            'negation' => 'return !$a === true ? 1 : 2;',
+            'cast' => 'return (bool) $a === true ? 1 : 2;',
+            'empty' => 'return empty($a) === true ? 1 : 2;',
+            'switch' => 'switch (true) { case $a: return 1; } return 2;',
+        ] as $name => $body) {
+            yield "PHP warns when NAN is tested: {$name}" => [$unknown, "#[Ensures('true')] function f(?float \$a): int { {$body} }", '$a'];
+            yield "a float that is not NAN is tested: {$name}" => [$verified, "#[Requires('!is_nan(\$a)')] #[Ensures('true')] function f(float \$a): int { {$body} }"];
+        }
+        yield 'NAN of a union is tested' => [$unknown, '#[Ensures(\'true\')] function f(int|float|null $a): bool { return !$a; }', '`!$a`'];
+        yield 'a union tested after its NAN is excluded' => [$verified, '#[Ensures(\'true\')] function f(int|float|null $a): bool { return is_float($a) || !$a; }'];
+        yield 'a comparison with null does not warn about NAN' => [$verified, '#[Ensures(\'$result === ($a === 0.0)\')] function f(float $a): bool { return $a == null; }'];
+        yield 'an empty array beside another value' => [$verified, '#[Ensures(\'$result === []\')] function f(int $a) { return [[], $a][0]; }'];
+        yield 'an empty array of a local array is no number' => [$unknown, '#[Ensures(\'true\')] function f(int $a): int { return [[], $a][0] - 1; }'];
+        yield 'an empty array beside another is falsy' => [$verified, '#[Ensures(\'!$result\')] function f(string $a): bool { return (bool) [$a, []][1]; }'];
         yield 'digits of a float are not modelled' => [$unknown, '#[Ensures(\'true\')] function f(float $a): string { return "" . $a; }', 'Unsupported conversion of a float to a string'];
         yield 'an infinite float is no int' => [$unknown, '#[Ensures(\'true\')] function f(float $a): int { return (int) $a; }', 'Cannot establish operation safety'];
         yield 'inexact division stays unsafe' => [$unknown, '#[Ensures(\'true\')] function f(int $a): int|float { return $a / 2; }'];

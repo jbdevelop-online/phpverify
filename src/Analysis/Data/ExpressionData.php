@@ -7,6 +7,7 @@ namespace PHPVerify\Analysis\Data;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\FloatSemantics;
+use PHPVerify\Analysis\Semantics\TruthTest;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\FloatType;
@@ -129,11 +130,11 @@ final readonly class ExpressionData
     /**
      * Returns the value as PHP tests it in a condition.
      *
-     * @return self Boolean with the same safety.
+     * @return self Boolean, safe where the value is and PHP converts it without a warning.
      */
     public function asCondition(): self
     {
-        return new self(SortEnum::Bool, $this->truth(), $this->safe);
+        return new self(SortEnum::Bool, $this->truth(), SmtBuilder::and($this->safe, TruthTest::isSilent($this)));
     }
 
     /**

@@ -71,7 +71,7 @@ final class ConditionalFolder
             }
         }
 
-        $test = $compiler->compile($decision->test, $variables);
+        $test = $compiler->compile($decision->test, $variables)->asCondition();
         $safe = SmtBuilder::and($safe, $test->safe);
         $truth = $test->truth();
         $whenTrue = $truth === SmtBuilder::false() ? null : $compiler->evaluation()->assuming($truth, static function () use ($decision, &$variables, $compiler): ?ExpressionData {

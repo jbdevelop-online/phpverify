@@ -12,6 +12,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\CounterexampleKind;
@@ -23,7 +24,6 @@ use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Generation\Value\ArrayValue;
 use PHPVerify\Generation\Value\ObjectValue;
-use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Project\Data\VerifiedProjectData;
@@ -215,7 +215,7 @@ final readonly class ReachableViolationFinder
         if ($receiver === null) {
             return $this->witnesses->find($exploration, $violation, $material);
         }
-        foreach ($material->objects[ObjectType::of($receiver->sort)?->key] ?? [] as $object) {
+        foreach ($material->objects[ObjectType::of($receiver->sort)->key ?? ''] ?? [] as $object) {
             $inputs = $this->witnesses->find($exploration, $violation, $material, ['this' => $object]);
             if ($inputs !== null) {
                 return $inputs;

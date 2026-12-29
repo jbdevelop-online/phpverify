@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Generation\Data;
 
 use PhpParser\Node\Expr;
-use PHPVerify\Generation\Value\ValueInterface;
+use PHPVerify\Analysis\Value\ValueInterface;
 
 /**
  * Value an expression is established to have after a call.

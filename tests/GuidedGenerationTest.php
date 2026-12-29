@@ -82,7 +82,7 @@ final class GuidedGenerationTest extends GeneratedTestsTestCase
             yield "capacity of {$capacity}" => [sprintf(self::BATCH, $capacity), ['$size > self::CAPACITY - $this->bytes) {' => '$size >= self::CAPACITY - $this->bytes) {', '$size > self::CAPACITY - $this->bytes) { return false; }' => '$size > self::CAPACITY) { return false; }']];
         }
         yield 'late steps of a workflow' => [self::ORDER, ['Step::Agreed => Step::Paid, Step::Paid' => 'Step::Agreed => Step::Closed, Step::Paid', 'Step::Paid => Step::Closed, Step::Closed => throw' => 'Step::Paid => Step::Draft, Step::Closed => throw', 'Step::Closed => throw new Finished()' => 'Step::Closed => Step::Closed']];
-        yield 'counter with a warning and a limit' => [self::LOCK, ['>= self::MAX) {' => '> self::MAX) {', 'return $this->tries >= self::WARNING' => 'return $this->tries > self::WARNING']];
+        yield 'counter with a warning and a limit' => [self::LOCK, ['>= self::MAX) {' => '> self::MAX) {', 'return $this->tries >= self::WARNING' => 'return $this->tries > self::WARNING', '{ $this->tries = 0; }' => '{ }']];
 
         $rate = "/** @param array<%s> \$rates */ #[Ensures('\$result === (\$rates[\$code] ?? \$default)')] function rate(array \$rates, %s \$code, int \$default): int { return \$rates[\$code] ?? \$default; }";
         yield 'string key that exists or not' => [sprintf($rate, 'string, int', 'string'), ['return $rates[$code] ?? $default' => 'return $default', '?? $default;' => '?? 0;']];

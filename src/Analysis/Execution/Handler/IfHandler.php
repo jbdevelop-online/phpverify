@@ -42,12 +42,11 @@ class IfHandler implements StatementHandlerInterface, VariableEffectsInterface
         foreach ([$statement, ...$statement->elseifs] as $branch) {
             $failed = [];
             foreach ($remaining as $before) {
-                foreach ($context->evaluations($branch->cond, $before) as $evaluation) {
-                    $condition = $evaluation->value->asCondition();
-                    $evaluated = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
-                    $context->size()->reserve(...($states === [] ? [] : [$evaluated->path, $condition->term]));
-                    $states = [...$states, ...$context->walk($branch->stmts, [$evaluated->assuming($condition->term)])];
-                    $failed[] = $evaluated->assuming(SmtBuilder::not($condition->term));
+                foreach ($context->conditions($branch->cond, $before) as $evaluation) {
+                    $condition = $evaluation->value->term;
+                    $context->size()->reserve(...($states === [] ? [] : [$evaluation->state->path, $condition]));
+                    $states = [...$states, ...$context->walk($branch->stmts, [$evaluation->state->assuming($condition)])];
+                    $failed[] = $evaluation->state->assuming(SmtBuilder::not($condition));
                 }
             }
             $remaining = $failed;

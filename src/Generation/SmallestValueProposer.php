@@ -7,8 +7,8 @@ namespace PHPVerify\Generation;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Value\ScalarValue;
 use PHPVerify\Generation\Exception\UnestablishedException;
-use PHPVerify\Generation\Value\ScalarValue;
 
 /**
  * Proposes the smallest value a term may have: integers nearest to zero, and strings and arrays of the least length.

@@ -12,13 +12,13 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Value\ScalarValue;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Data\MaterialData;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Exception\UnestablishedException;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Value\ArrayValue;
-use PHPVerify\Generation\Value\ScalarValue;
-use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Verification\Data\ExplorationData;
 
 /**

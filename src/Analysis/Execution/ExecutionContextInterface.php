@@ -58,6 +58,16 @@ interface ExecutionContextInterface
     public function evaluations(Expr $expression, SymbolicStateData $state): array;
 
     /**
+     * Evaluates an expression as evaluations() does and tests its value, as the condition of a statement.
+     *
+     * @param Expr $expression Condition.
+     * @param SymbolicStateData $state State before evaluation.
+     * @return list<EvaluationData> Boolean value of each path that completes, and the state in which testing it was safe.
+     * @throws UnsupportedException When evaluations() does, or when the value has no supported truth value.
+     */
+    public function conditions(Expr $expression, SymbolicStateData $state): array;
+
+    /**
      * Evaluates an expression as evaluations() does, for callers that continue on one path only.
      *
      * @param Expr $expression Expression to evaluate.

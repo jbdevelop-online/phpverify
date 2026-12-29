@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace PHPVerify\Generation\Expectation;
 
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Data\ObservedValueData;
-use PHPVerify\Generation\Value\ValueInterface;
 
 /**
  * The call returns, and its contract admits no other value than this one.

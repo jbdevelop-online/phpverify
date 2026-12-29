@@ -44,9 +44,15 @@ class SwitchDispatchRule extends AbstractSelectionRule
         return $this->selection($node->cond, $choices, new OutcomeData(new Scalar\Int_($fallback)));
     }
 
-    /** @inheritDoc */
+    /**
+     * PHP converts each case of `switch (true)` and `switch (false)` to a Boolean, while `==` compares by truth without converting.
+     *
+     * @inheritDoc
+     */
     protected function comparison(Expr $subject, Expr $condition): Expr
     {
-        return new BinaryOp\Equal($subject, $condition);
+        $isTest = $subject instanceof Expr\ConstFetch && in_array($subject->name->toLowerString(), ['true', 'false'], true);
+
+        return new BinaryOp\Equal($subject, $isTest ? new Expr\Cast\Bool_($condition, $condition->getAttributes()) : $condition);
     }
 }

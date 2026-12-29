@@ -142,6 +142,12 @@ final class ControlFlowExecutor implements ExecutionContextInterface
     }
 
     /** @inheritDoc */
+    public function conditions(Expr $expression, SymbolicStateData $state): array
+    {
+        return $this->effects->conditions($expression, $state, $this->obligations);
+    }
+
+    /** @inheritDoc */
     public function modifiedBy(array $nodes): array
     {
         $names = [];

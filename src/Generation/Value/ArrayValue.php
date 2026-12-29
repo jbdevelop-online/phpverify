@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace PHPVerify\Generation\Value;
 
 use PHPVerify\Analysis\Data\ExpressionData;
-use PHPVerify\Analysis\Enum\TypeKindEnum;
 use PHPVerify\Analysis\Data\HeapData;
+use PHPVerify\Analysis\Enum\TypeKindEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
@@ -14,6 +14,9 @@ use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\UnionType;
+use PHPVerify\Analysis\Value\ScalarValue;
+use PHPVerify\Analysis\Value\TermValueInterface;
+use PHPVerify\Analysis\Value\ValueInterface;
 
 /**
  * An array with its elements in order.

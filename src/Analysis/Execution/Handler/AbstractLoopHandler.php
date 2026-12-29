@@ -130,10 +130,9 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface, Variabl
 
         $branches = [];
         foreach ($states as $before) {
-            foreach ($context->evaluations($deciding, $before) as $evaluation) {
-                $condition = $evaluation->value->asCondition();
-                $evaluated = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
-                $branches[] = new ConditionBranchData($evaluated->assuming($condition->term), $evaluated->assuming(SmtBuilder::not($condition->term)));
+            foreach ($context->conditions($deciding, $before) as $evaluation) {
+                $condition = $evaluation->value->term;
+                $branches[] = new ConditionBranchData($evaluation->state->assuming($condition), $evaluation->state->assuming(SmtBuilder::not($condition)));
             }
         }
 

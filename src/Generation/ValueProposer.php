@@ -16,13 +16,14 @@ use PHPVerify\Analysis\Type\FloatType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\UnionType;
+use PHPVerify\Analysis\Value\ModelReader;
+use PHPVerify\Analysis\Value\ScalarValue;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Exception\UndecidedException;
 use PHPVerify\Generation\Exception\UnestablishedException;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Generation\Value\ArrayValue;
-use PHPVerify\Generation\Value\ScalarValue;
-use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Solver\SolverStatus;
 
 /**

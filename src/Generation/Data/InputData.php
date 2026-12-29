@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace PHPVerify\Generation\Data;
 
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Value\ObjectValue;
-use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Verification\Data\ExplorationData;
 
 /**

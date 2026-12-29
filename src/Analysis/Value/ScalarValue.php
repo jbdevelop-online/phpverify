@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace PHPVerify\Generation\Value;
+namespace PHPVerify\Analysis\Value;
 
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;

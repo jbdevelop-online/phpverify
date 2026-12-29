@@ -8,9 +8,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Type\ArrayType;
+use PHPVerify\Analysis\Value\ScalarValue;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Generation\Value\ArrayValue;
-use PHPVerify\Generation\Value\ScalarValue;
 
 require_once __DIR__ . '/GeneratedTestsTestCase.php';
 

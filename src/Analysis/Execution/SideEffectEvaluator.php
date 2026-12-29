@@ -110,6 +110,27 @@ final class SideEffectEvaluator
     }
 
     /**
+     * Evaluates an expression as evaluations() does and tests its value.
+     *
+     * @param Expr $expression Condition.
+     * @param SymbolicStateData $state State before evaluation.
+     * @param ProofObligationCollector $obligations Collector receiving safety and initialization obligations.
+     * @return list<EvaluationData> Boolean value of each path that completes, and the state in which testing it was safe.
+     * @throws UnsupportedException When evaluations() does, or when the value has no supported truth value.
+     */
+    public function conditions(Expr $expression, SymbolicStateData $state, ProofObligationCollector $obligations): array
+    {
+        return array_map(function (EvaluationData $evaluation) use ($expression, $obligations): EvaluationData {
+            $condition = $evaluation->value->asCondition();
+            if ($condition->safe !== $evaluation->value->safe) {
+                $this->compiler->inScope($evaluation->state, fn () => $this->compiler->evaluation()->record($expression, $condition));
+            }
+
+            return new EvaluationData($evaluation->state->withPath($obligations->assumeSafe($evaluation->state->path, $condition)), $condition->withoutSafety());
+        }, $this->evaluations($expression, $state, $obligations));
+    }
+
+    /**
      * Finds the conditional expressions an unassigned variable makes necessary to follow path by path, although they
      * have no effects: PHP reads the variable only where its operand is evaluated.
      *
@@ -368,7 +389,7 @@ final class SideEffectEvaluator
         }
 
         return self::forEach($states, function (SymbolicStateData $state) use ($decision, $name, $scan, &$results, $obligations): array {
-            $test = $this->compileScanned($decision->test, $state, $obligations);
+            $test = $this->compileScanned($decision->test, $state, $obligations)?->asCondition();
             if ($test === null) {
                 return [];
             }

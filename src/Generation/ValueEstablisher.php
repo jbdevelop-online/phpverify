@@ -6,10 +6,10 @@ namespace PHPVerify\Generation;
 
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Exception\UndecidedException;
 use PHPVerify\Generation\Exception\UnestablishedException;
-use PHPVerify\Generation\Value\ValueInterface;
 
 /**
  * Establishes the one value a term has under a condition.

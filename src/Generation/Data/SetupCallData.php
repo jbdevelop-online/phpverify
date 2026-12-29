@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Generation\Data;
 
-use PHPVerify\Generation\Value\ValueInterface;
+use PHPVerify\Analysis\Value\ValueInterface;
 
 /**
  * One method call that brings an object into its state.

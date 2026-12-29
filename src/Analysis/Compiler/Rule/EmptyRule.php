@@ -37,12 +37,12 @@ class EmptyRule extends AbstractPresenceRule
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
         $tested = $this->presence($node->expr, $variables, $compiler);
-        $value = $tested->value;
+        $condition = $tested->value?->asCondition();
 
         return new ExpressionData(
             SortEnum::Bool,
-            $value === null ? SmtBuilder::true() : SmtBuilder::or(SmtBuilder::not($tested->exists), $value->sort->falsy($value->term)),
-            $tested->safe,
+            $condition === null ? SmtBuilder::true() : SmtBuilder::or(SmtBuilder::not($tested->exists), SmtBuilder::not($condition->term)),
+            $condition === null ? $tested->safe : SmtBuilder::and($tested->safe, SmtBuilder::implies($tested->exists, $condition->safe)),
         );
     }
 }
