@@ -229,7 +229,7 @@ The result assumes that the declarations found are the ones the application load
 Whether `min($a, $b)` in the namespace `App` is PHP's `min()` depends on every file that may declare `App\min()`, also on those a run does not select. The commands therefore search the project for functions in the namespaces of the selected files. They read the files and run none of them.
 
 - **The project** is the nearest directory with a `composer.json`, from the working directory upwards, or else the directory of the configuration file. All its files are searched whatever their extension, also excluded ones, installed packages and what `composer.json` loads from elsewhere. Links are followed; `.git` directories are left out. Selecting one file is therefore enough: the others need not be selected or be supported.
-- **A function found** makes the call unknown, and the message names the file. In a file that is not valid PHP, or is longer than 1 MiB, every function named in it counts.
+- **A function found** makes the call unknown, and the message names the file. In a file that is not valid PHP, every function named in it counts; in one longer than 1 MiB, every name in it. Short opening tags (`<?`) count as PHP whatever the setting `short_open_tag` is.
 - **A search with a gap** makes such calls unknown too, and the message names the gap: no project directory, a selected file outside it, a file that cannot be read, or packages that are not installed.
 
 Where a gap cannot be closed, as in an application whose code lies in several places, the project can accept it in `phpverify.json`:
@@ -243,7 +243,7 @@ Where a gap cannot be closed, as in an application whose code lies in several pl
 
 Functions the search did not find are then assumed not to be declared. The text report names them in the line `Assumed that no code outside the analysed files declares: App\min().` before the last one, and `assumedUndeclared` in the JSON reports lists them for each declaration, also those that the contracts, constructors and methods it relies on assume. This applies to the whole project and changes nothing else: a function that was found, or a selected file that cannot be read or parsed, still gives unknown.
 
-Functions declared by code run with `eval`, by files the application generates later or loads from outside the project without naming them in `composer.json`, inside archives such as `.phar`, or by extensions are not found.
+Functions declared by code run with `eval`, by files the application generates later or loads from outside the project without naming them in `composer.json`, inside archives such as `.phar`, in files that PHP reads in another encoding through `zend.multibyte`, or by extensions are not found.
 
 ### Generated tests
 

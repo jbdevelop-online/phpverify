@@ -9,11 +9,13 @@ use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\NameResolver;
 use PhpParser\Parser;
 use PhpParser\ParserFactory;
+use PhpToken;
 use PHPVerify\Contract\Data\FunctionEvidenceData;
 use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Runner\Data\ConfigurationData;
 use PHPVerify\Runner\Data\ProblemData;
+use RuntimeException;
 
 /**
  * Searches a project for the functions that files outside a selection declare in its namespaces, without running any code.
@@ -24,20 +26,17 @@ use PHPVerify\Runner\Data\ProblemData;
  */
 final readonly class FunctionDeclarationFinder
 {
-    /** Bytes read at once; a longer file is not parsed, so every function named in it counts as declared. */
-    private const int CHUNK = 1 << 20;
+    /** Bytes of the longest file that is parsed; every name in a longer one counts as a declared function. */
+    private const int LONGEST = 1 << 20;
 
-    /** Bytes of a chunk searched again with the next one, longer than a declaration up to its name. */
-    private const int OVERLAP = 4096;
+    /** First bytes of a file that can declare a namespace, which PHP allows only as the first statement. */
+    private const string START = '~^(?:<\?(?!xml)|#!)~i';
 
-    /** White space and comments between a keyword and a name. */
-    private const string GAP = '(?:\s|/\*.*?\*/|(?:\#|//)[^\r\n]*[\r\n])';
+    /** An opening tag PHP recognises only where `short_open_tag` is set. */
+    private const string SHORT_TAG = '~<\?(?!=|php(?:\s|$))~i';
 
-    private const string NAMESPACES = '~\bnamespace' . self::GAP . '++([\w\\\\\x80-\xff]+)~is';
-
-    private const string FUNCTIONS = '~\bfunction(?:' . self::GAP . '|&)++([\w\x80-\xff]+)~is';
-
-    private const string OPENING_TAGS = '~(<\?)~';
+    /** A name, which PHP never divides by white space or comments. */
+    private const string NAME = '[\w\x80-\xff]+';
 
     private Parser $parser;
 
@@ -52,7 +51,7 @@ final readonly class FunctionDeclarationFinder
     /**
      * Searches the project around a selection.
      *
-     * @param list<SourceFileData> $files Selected files, which are not searched themselves.
+     * @param list<SourceFileData> $files Selected files.
      * @param ConfigurationData $configuration Configuration of the run.
      * @param string $workingDirectory Absolute directory that relative paths start from.
      * @return FunctionEvidenceData Functions that may be declared, and the first reason why others may be too.
@@ -62,11 +61,7 @@ final readonly class FunctionDeclarationFinder
         $paths = new PathResolver($workingDirectory);
         $namespaces = [];
         foreach ($files as $file) {
-            $found = $this->matchesIn($file->source, self::NAMESPACES);
-            if ($found === null) {
-                return new FunctionEvidenceData(gap: "the namespaces of {$file->path} cannot be determined", accepted: $configuration->acceptsAssumptions);
-            }
-            $namespaces += $found;
+            $namespaces += array_fill_keys($this->namesAfter(T_NAMESPACE, $this->withLongTags($file->source)), true);
         }
         if ($namespaces === []) {
             return new FunctionEvidenceData();
@@ -81,10 +76,7 @@ final readonly class FunctionDeclarationFinder
         $declared = $visited = [];
         foreach ($roots as $root) {
             foreach ($this->search($root, $paths, $visited) as $candidate) {
-                if (is_string($candidate) && isset($selected[(string) realpath($paths->absolute($candidate))])) {
-                    continue;
-                }
-                $names = $candidate instanceof ProblemData ? null : $this->declaredIn($paths->absolute($candidate), $namespaces);
+                $names = $candidate instanceof ProblemData ? null : $this->declaredIn($paths->absolute($candidate), array_map(strval(...), array_keys($namespaces)));
                 if ($names === null) {
                     $gaps[] = ($candidate instanceof ProblemData ? $candidate->path : $candidate) . ' cannot be read';
                 } else {
@@ -198,87 +190,94 @@ final readonly class FunctionDeclarationFinder
     /**
      * Lists the functions a file may declare in given namespaces.
      *
+     * Only files containing the name of such a namespace where a declaration can have it are parsed.
+     *
      * @param string $file Absolute path.
-     * @param array<string, true> $namespaces Lower-case names of the namespaces.
+     * @param non-empty-list<string> $namespaces Lower-case names of the namespaces.
      * @return list<string>|null Lower-case fully qualified names, or null when the file cannot be read.
      */
     private function declaredIn(string $file, array $namespaces): ?array
     {
-        $found = $this->matches($file, self::NAMESPACES);
-        $shared = $found === null ? [] : array_keys(array_intersect_key($found, $namespaces));
-        $functions = $shared === [] ? [] : $this->matches($file, self::FUNCTIONS);
-        $tags = $functions === [] ? [] : $this->matches($file, self::OPENING_TAGS);
-        if ($found === null || $functions === null || $tags === null) {
+        $start = is_readable($file) ? file_get_contents($file, length: 5) : false;
+        $source = $start !== false && preg_match(self::START, $start) !== 0 ? file_get_contents($file) : $start;
+        if ($source === false) {
             return null;
         }
-        if ($functions === [] || $tags === []) {
+        if ($source === $start || stripos($source, 'function') === false) {
             return [];
         }
-
-        return $this->parsed($file) ?? array_merge(...array_map(static fn (string $namespace): array => array_map(static fn (int|string $function): string => "{$namespace}\\{$function}", array_keys($functions)), $shared));
-    }
-
-    /**
-     * Lists the functions a file declares according to its syntax.
-     *
-     * @param string $file Absolute path of a readable file.
-     * @return list<string>|null Lower-case fully qualified names, or null when the file is too long or not valid PHP.
-     */
-    private function parsed(string $file): ?array
-    {
-        if (filesize($file) > self::CHUNK) {
-            return null;
+        $shared = array_values(array_filter($namespaces, static fn (string $namespace): bool => preg_match('~(?<=[\s/])' . preg_quote($namespace, '~') . '(?=[\s;{/#?])~i', $source) !== 0));
+        if ($shared === []) {
+            return [];
         }
-        try {
-            $nodes = (new NodeTraverser(new NameResolver()))->traverse($this->parser->parse((string) file_get_contents($file)) ?? []);
-        } catch (Error) {
-            return null;
-        }
+        $source = $this->withLongTags($source);
+        if (strlen($source) > self::LONGEST) {
+            $functions = $this->names($source);
+        } else {
+            try {
+                $nodes = (new NodeTraverser(new NameResolver()))->traverse($this->parser->parse($source) ?? []);
 
-        return array_map(strval(...), array_keys(FunctionNameResolver::declaredIn(array_values($nodes))));
-    }
-
-    /**
-     * Collects what the first group of a pattern matches anywhere in a file.
-     *
-     * @param string $file Absolute path.
-     * @param string $pattern Regular expression matching at most as many bytes as chunks overlap.
-     * @return array<string, true>|null Lower-case matches as keys, or null when the file cannot be searched.
-     */
-    private function matches(string $file, string $pattern): ?array
-    {
-        $stream = is_readable($file) ? fopen($file, 'rb') : false;
-        if ($stream === false) {
-            return null;
-        }
-        $found = [];
-        $rest = '';
-        try {
-            while (!feof($stream)) {
-                $chunk = fread($stream, self::CHUNK);
-                $matches = $chunk === false ? null : $this->matchesIn($rest . $chunk, $pattern);
-                if ($matches === null) {
-                    return null;
-                }
-                $found += $matches;
-                $rest = substr($rest . $chunk, -self::OVERLAP);
+                return array_map(strval(...), array_keys(FunctionNameResolver::declaredIn(array_values($nodes))));
+            } catch (Error) {
+                $functions = $this->namesAfter(T_FUNCTION, $source);
             }
-        } finally {
-            fclose($stream);
         }
 
-        return $found;
+        return array_merge(...array_map(static fn (string $namespace): array => array_map(static fn (string $function): string => "{$namespace}\\{$function}", $functions), $shared));
     }
 
     /**
-     * Collects what the first group of a pattern matches in a text.
+     * Writes the short opening tags of a source in full, so that finding its code does not depend on the host's settings.
      *
-     * @param string $text Text.
-     * @param string $pattern Regular expression.
-     * @return array<string, true>|null Lower-case matches as keys, or null when matching fails.
+     * @param string $source PHP source.
+     * @return string Source with the same declarations.
+     * @throws RuntimeException When the tags cannot be determined.
      */
-    private function matchesIn(string $text, string $pattern): ?array
+    private function withLongTags(string $source): string
     {
-        return preg_match_all($pattern, $text, $matches) === false ? null : array_fill_keys(array_map(strtolower(...), $matches[1]), true);
+        return preg_replace(self::SHORT_TAG, '<?php ', $source) ?? throw new RuntimeException('Cannot determine the opening tags of a file.');
+    }
+
+    /**
+     * Lists the names that follow a keyword of a source, valid or not, whatever white space and comments divide them.
+     *
+     * @param int $keyword Token of the keyword.
+     * @param string $source PHP source.
+     * @return list<string> Lower-case names.
+     */
+    private function namesAfter(int $keyword, string $source): array
+    {
+        $names = [];
+        $isNext = false;
+        foreach (PhpToken::tokenize($source) as $token) {
+            if ($token->is($keyword)) {
+                $isNext = true;
+            } elseif ($isNext && !$token->isIgnorable() && $token->text !== '&') {
+                $names[] = strtolower($token->text);
+                $isNext = false;
+            }
+        }
+
+        return preg_grep('~^' . self::NAME . '(?:\\\\' . self::NAME . ')*$~D', $names) ?: [];
+    }
+
+    /**
+     * Lists all names in a source, among them those of the functions it declares.
+     *
+     * @param string $source PHP source.
+     * @return list<string> Distinct lower-case names.
+     * @throws RuntimeException When the names cannot be determined.
+     */
+    private function names(string $source): array
+    {
+        $names = [];
+        for ($offset = 0; ($found = preg_match('~' . self::NAME . '~', $source, $match, PREG_OFFSET_CAPTURE, $offset)) === 1; $offset = $match[0][1] + strlen($match[0][0])) {
+            $names[strtolower($match[0][0])] = true;
+        }
+        if ($found === false) {
+            throw new RuntimeException('Cannot determine the names in a file.');
+        }
+
+        return array_map(strval(...), array_keys($names));
     }
 }

@@ -95,6 +95,36 @@ final class RunnerTest extends TestCase
         yield 'autoloaded directory outside the project' => [['app/composer.json' => '{"autoload-dev": {"psr-4": {"App\\\\": ["src", "../shared"]}}}', 'shared/a/functions.php' => $min], '../shared/a/functions.php'];
         yield 'vendor directory outside the project' => [['app/composer.json' => '{"config": {"vendor-dir": "../packages"}}', 'packages/acme/functions.php' => $min], '../packages/acme/functions.php'];
         yield 'large file' => [['app/lib/a.php' => "<?php\n" . str_repeat("// filler\n", 900_000) . substr($min, 6)], 'lib/a.php'];
+        $filler = static fn (string $start, int $length): string => $start . str_repeat(' ', $length - strlen($start));
+        $comment = '/*' . str_repeat('x', 12_000) . '*/';
+        yield 'long comment before the name of the function' => [['app/lib/a.php' => $filler("<?php\nnamespace App;", 1_042_576) . "function{$comment}min() {}"], 'lib/a.php'];
+        yield 'long comment before the name of the namespace' => [['app/lib/a.php' => $filler('<?php', 1_042_576) . "namespace{$comment}App; function min() {}"], 'lib/a.php'];
+        yield 'long white space before both names' => [['app/lib/a.php' => $filler('<?php namespace', 1_100_000) . $filler('App; function', 2_200_000) . 'min() {}'], 'lib/a.php'];
+        yield 'long comment in a file that does not parse' => [['app/lib/a.php' => "<?php namespace{$comment}App; function{$comment}&{$comment}min() {} function {"], 'lib/a.php'];
+        yield 'executable file' => [['app/tool' => "#!/usr/bin/env php\n{$min}"], 'tool'];
+    }
+
+    #[DataProvider('shortTagSettings')]
+    public function testFunctionInAFileWithShortOpeningTagsIsFoundWhateverTheSettingOfTheHost(string $setting): void
+    {
+        $this->files(['composer.json' => '{}', 'src/half.php' => self::SMALLER]);
+
+        foreach (['lib/a.php', 'src/a.php'] as $declaring) {
+            $this->files([$declaring => '<? namespace App; ?>text<? function min() {}']);
+            $process = proc_open([PHP_BINARY, '-d', "short_open_tag={$setting}", __DIR__ . '/../bin/phpverify', 'verify', 'src'], [1 => ['pipe', 'w']], $pipes, $this->directory);
+            $output = stream_get_contents($pipes[1]);
+
+            self::assertSame(2, proc_close($process), "{$declaring}: {$output}");
+            self::assertStringStartsWith('src/half.php:3 App\smaller [unknown] Unsupported call to min()', $output);
+            unlink("{$this->directory}/{$declaring}");
+        }
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function shortTagSettings(): iterable
+    {
+        yield 'short tags enabled' => ['1'];
+        yield 'short tags disabled' => ['0'];
     }
 
     public function testSearchedProjectThatDoesNotDeclareTheFunctionEstablishesTheGlobalOne(): void
@@ -105,6 +135,10 @@ final class RunnerTest extends TestCase
             'src/Other.php' => "<?php\nnamespace App;\nfinal class Other { public function min(): void { \$f = function () {}; } }\n// function min() {}\n",
             'src/other.php' => "<?php\nnamespace App\\Sub;\nfunction min(): void {}\n",
             'README.md' => "namespace App;\nfunction min() {}\n",
+            'lib/page.html' => "<p>Example</p>\n<?php namespace App; function min() {}\n",
+            'lib/feed.xml' => "<?xml version=\"1.0\"?>\n<code>namespace App; function min() {}</code>\n",
+            'lib/legacy.php' => "<?php\nnamespace App;\nfunction first(\$a) { return min(\$a{0}, 1); }\n",
+            'lib/large.php' => "<?php\nnamespace App;\nfunction other() {}\n" . str_repeat("// filler\n", 200_000),
         ]);
         mkdir("{$this->directory}/sub");
 
