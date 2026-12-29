@@ -95,7 +95,7 @@ final readonly class VerificationRunner
 
         $this->solver?->begin();
         try {
-            $project = $this->verifier->verifiedProject($selection->files);
+            $project = $this->verifier->verifiedProject($selection->files, $selection->problems === []);
         } catch (Throwable $exception) {
             return new ProjectRunData(null, [...$selection->problems, new ProblemData("Verification failed: {$exception->getMessage()}")]);
         }

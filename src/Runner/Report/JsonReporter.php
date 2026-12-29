@@ -42,7 +42,7 @@ final readonly class JsonReporter implements ReporterInterface
      * Describes the results of one file.
      *
      * @param FileResultData $file Analysed file.
-     * @return list<array<string, string|int|object|null>> One entry per declaration.
+     * @return list<array<string, string|int|object|list<string>|null>> One entry per declaration.
      */
     private function results(FileResultData $file): array
     {
@@ -58,6 +58,7 @@ final readonly class JsonReporter implements ReporterInterface
             'counterexample' => $result->counterexample,
             'counterexampleKind' => $result->kind?->value,
             'inputs' => (object) $result->inputs,
+            'assumedUndeclared' => $result->assumedUndeclared,
         ], $file->results);
     }
 }

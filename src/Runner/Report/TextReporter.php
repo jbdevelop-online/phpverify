@@ -27,6 +27,10 @@ final readonly class TextReporter implements ReporterInterface
         foreach ($report->problems as $problem) {
             $output->writeError(($problem->path === null ? '' : "{$problem->path}: ") . "{$problem->message}\n");
         }
+        $assumed = $report->assumedUndeclared();
+        if ($assumed !== []) {
+            $output->write('Assumed that no code outside the analysed files declares: ' . implode('(), ', $assumed) . "().\n");
+        }
         if ($report->results() !== []) {
             $output->write($this->summary($report));
         }

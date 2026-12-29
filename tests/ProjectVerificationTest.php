@@ -291,6 +291,32 @@ final class ProjectVerificationTest extends TestCase
         self::assertSame([4, 10], [$results['first']->causeLine, $results['second']->causeLine]);
     }
 
+    public function testResultsNameTheFunctionsAssumedNotToBeDeclaredElsewhere(): void
+    {
+        $results = self::declarations(['a' => <<<'PHP'
+            <?php
+            namespace Lib;
+            use function Other\max;
+            #[\PHPVerify\Invariant('min($this->n, 0) === 0')]
+            final class Box { public readonly int $n; #[\PHPVerify\Requires('$n >= 0')] #[\PHPVerify\Ensures('$this->n === $n')] public function __construct(int $n) { $this->n = $n; } }
+            #[\PHPVerify\Requires('$a > 0')] #[\PHPVerify\Ensures('$result === abs($a)')] function body(int $a): int { return MIN($a, $a); }
+            #[\PHPVerify\Ensures('$result === $a')] function qualified(int $a): int { return \min($a, $a); }
+            #[\PHPVerify\Ensures('$result >= 0')] function held(Box $box): int { return $box->n; }
+            #[\PHPVerify\Ensures('$result === 3')] function loop(): int { $i = 0; /** @invariant 0 <= $i && abs($i) <= 3 @variant 3 - $i */ while ($i < 3) { $i++; } return $i; }
+            interface Rate { #[\PHPVerify\Ensures('$result >= min(0, 1)')] public function rate(): int; }
+            final class Fixed implements Rate { #[\PHPVerify\Ensures('$result === 3')] public function rate(): int { return 3; } }
+            #[\PHPVerify\Ensures('$result === one()')] function odd(): int { return 1; }
+            PHP]);
+
+        self::assertSame(
+            ['Lib\body' => ['Lib\abs', 'Lib\MIN'], 'Lib\qualified' => [], 'Lib\held' => ['Lib\min'], 'Lib\loop' => ['Lib\abs'], 'Lib\Fixed::rate' => ['Lib\min']],
+            array_map(static fn (VerificationResult $result): array => $result->assumedUndeclared, array_intersect_key($results, array_flip(['Lib\body', 'Lib\qualified', 'Lib\held', 'Lib\loop', 'Lib\Fixed::rate']))),
+        );
+        foreach (['body', 'qualified', 'held', 'loop', 'Fixed::rate'] as $function) {
+            self::assertSame(VerificationStatus::Verified, $results["Lib\\{$function}"]->status, $results["Lib\\{$function}"]->message);
+        }
+    }
+
     public function testFunctionsLoadedByTheRunningProcessDoNotChangeResults(): void
     {
         if (!\function_exists('phpverify_loaded_helper')) {

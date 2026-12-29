@@ -7,6 +7,7 @@ namespace PHPVerify;
 use PhpParser\Error;
 use PhpParser\Node;
 use PhpParser\Node\Stmt;
+use PhpParser\NodeFinder;
 use PhpParser\Parser;
 use PHPVerify\Analysis\Compiler\ContractExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
@@ -34,9 +35,11 @@ use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\Data\ContractExpressionData;
-use PHPVerify\Contract\LoopContractReader;
 use PHPVerify\Contract\Data\ContractsData;
+use PHPVerify\Contract\Data\LexicalScopeData;
 use PHPVerify\Contract\Data\SignatureData;
+use PHPVerify\Contract\FunctionNameResolver;
+use PHPVerify\Contract\LoopContractReader;
 use PHPVerify\Contract\PhpDoc\PhpDocVariableTypes;
 use PHPVerify\Contract\SignatureReader;
 use PHPVerify\Contract\ThrowableRegistry;
@@ -131,6 +134,48 @@ readonly class FunctionVerifier
     public function hasContract(Stmt\Function_|Stmt\ClassMethod $function): bool
     {
         return $this->contracts->hasContract($function);
+    }
+
+    /**
+     * Lists the functions whose absence outside the analysed source a declaration's outcome rests on, because of unqualified
+     * calls in its body, its contracts and loop annotations, those of the interface methods it implements, and the contracts
+     * of the classes whose objects it may use.
+     *
+     * The declarations it calls have results of their own.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param VerificationScope $scope Source declarations.
+     * @return list<string> Distinct fully qualified names in alphabetical order.
+     */
+    public function assumedUndeclared(Stmt\Function_|Stmt\ClassMethod $function, VerificationScope $scope): array
+    {
+        $loops = array_values((new NodeFinder())->find($function->stmts ?? [], static fn (Node $node): bool => $node instanceof Stmt && LexicalScopeData::of($node) !== null));
+        try {
+            $implemented = $function instanceof Stmt\ClassMethod ? $scope->classes()->implemented($function) : [];
+        } catch (UnsupportedException) {
+            $implemented = [];
+        }
+        $classes = array_map(static fn (ClassModelData $class): Stmt\ClassLike => $class->declaration, $scope->classes()->classesUsedBy($function));
+        $contracts = array_map($this->contracts->expressions(...), [$function, ...$implemented, ...$classes]);
+
+        return FunctionNameResolver::assumedUndeclaredIn([$function, ...array_merge(...$contracts), ...array_merge(...array_map($this->annotations(...), $loops))]);
+    }
+
+    /**
+     * Lists the expressions annotating a loop.
+     *
+     * @param Stmt $loop Loop statement.
+     * @return list<Node\Expr> Expressions; empty when an annotation is malformed, which verifying the function reports.
+     */
+    private function annotations(Stmt $loop): array
+    {
+        try {
+            $annotations = $this->loopContracts()->read($loop);
+
+            return array_map($this->contracts->parse(...), [...$annotations->invariants, ...$annotations->variant === null ? [] : [$annotations->variant]]);
+        } catch (UnsupportedException | Error) {
+            return [];
+        }
     }
 
     /**
@@ -309,7 +354,7 @@ readonly class FunctionVerifier
     /**
      * Searches an execution that violates the contract although other inputs leave the function unverified, as an overflow does.
      *
-     * A contract that may be undefined for some input is itself in question, so nothing is concluded from it.
+     * Nothing is concluded from a contract that may be undefined.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Annotated function declaration.
      * @param ExplorationData $exploration Explored function, some obligation of which is not established.
@@ -320,8 +365,8 @@ readonly class FunctionVerifier
         if ($exploration->abstractions !== []) {
             return null;
         }
-        $undefined = $exploration->obligations->conditions(ObligationEnum::ContractDefinedness);
-        if ($undefined !== [] && $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, SmtBuilder::or(...$undefined)))->status !== SolverStatus::Unsatisfiable) {
+        $undefined = $exploration->undefinedContract();
+        if ($undefined !== SmtBuilder::false() && $this->solver->check($exploration->symbols, $undefined)->status !== SolverStatus::Unsatisfiable) {
             return null;
         }
         $modelled = $exploration->modelled();
@@ -718,13 +763,23 @@ readonly class FunctionVerifier
     }
 
     /**
+     * Creates the reader of loop annotations; override to accept other tags.
+     *
+     * @return LoopContractReader Reader.
+     */
+    protected function loopContracts(): LoopContractReader
+    {
+        return new LoopContractReader();
+    }
+
+    /**
      * Creates the resolver abstracting the loops of one function body by their invariants and measures.
      *
      * @return ContractLoopResolver Resolver sharing this verifier's symbol naming and contract compiler.
      */
     protected function loopResolver(): ContractLoopResolver
     {
-        return new ContractLoopResolver(new LoopContractReader(), $this->signatures->naming(), $this->clauses->all(...), $this->clauses->expression(...), $this->invariants());
+        return new ContractLoopResolver($this->loopContracts(), $this->signatures->naming(), $this->clauses->all(...), $this->clauses->expression(...), $this->invariants());
     }
 
     /**

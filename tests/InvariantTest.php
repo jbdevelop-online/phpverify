@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PHPVerify\Tests;
 
+use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -16,6 +17,7 @@ use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Solver\Z3Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\Verification\InvariantChecker;
+use PHPVerify\Verification\VerificationScope;
 use PHPVerify\VerificationResult;
 use PHPVerify\VerificationStatus;
 
@@ -24,6 +26,41 @@ use PHPVerify\VerificationStatus;
  */
 final class InvariantTest extends TestCase
 {
+    public function testRevokedResultsAlsoRevokeTheDefaultsRelyingOnThem(): void
+    {
+        $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
+        $functions = new readonly class((new ParserFactory())->createForHostVersion(), $solver) extends FunctionVerifier {
+            public function verify(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope = null): VerificationResult
+            {
+                $read = $scope?->classes()->model('box')->method('read');
+                if ($read !== null && $scope->isImplicit($function)) {
+                    $scope->depend($function, $read);
+                }
+
+                return parent::verify($function, $scope);
+            }
+        };
+        $source = <<<'PHP'
+            <?php
+            #[\PHPVerify\Invariant('$this->n >= 0')]
+            final class Box
+            {
+                #[\PHPVerify\Requires('$n >= 0')] #[\PHPVerify\Ensures('$this->n === $n')] public function __construct(private int $n) {}
+                #[\PHPVerify\Ensures('$result >= 0')] public function read(): int { return $this->n; }
+                #[\PHPVerify\Modifies('$this')] #[\PHPVerify\Ensures('true')] public function write(int $n): void { $this->n = $n; }
+            }
+            #[\PHPVerify\Invariant('$this->n >= 0')]
+            final class Plain { private int $n = 0; #[\PHPVerify\Ensures('$result >= 0')] public function n(): int { return $this->n; } }
+            #[\PHPVerify\Ensures('$result >= 0')] function rely(Plain $plain): int { return $plain->n(); }
+            PHP;
+        $results = array_column((new SourceVerifier($solver, functions: $functions))->verify($source), null, 'name');
+
+        self::assertSame(VerificationStatus::Unknown, $results['read']->status, $results['read']->message);
+        self::assertSame(VerificationStatus::Unknown, $results['n']->status, $results['n']->message);
+        self::assertSame(VerificationStatus::Unknown, $results['rely']->status, $results['rely']->message);
+        self::assertSame(['__construct', 'read', 'write', 'n', 'rely'], array_keys($results), 'The constructor of the defaults is not reported.');
+    }
+
     private const string RANGE = <<<'PHP'
         #[\PHPVerify\Invariant('$this->low <= $this->high')]
         final class Range

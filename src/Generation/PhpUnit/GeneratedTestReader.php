@@ -51,7 +51,7 @@ final readonly class GeneratedTestReader
         $finder = new NodeFinder();
         $methods = [];
         foreach ($finder->findInstanceOf($nodes, ClassMethod::class) as $method) {
-            $method->name = new Identifier(TestClassNamer::snake($method->name->toString()));
+            $method->name = new Identifier(preg_replace_callback('/^(test|provide)_?(.+)$/s', static fn (array $parts): string => "{$parts[1]}_" . TestClassNamer::snake($parts[2]), $method->name->toString()) ?? $method->name->toString());
             $methods[$method->name->toString()] = $method;
         }
         $tests = [];

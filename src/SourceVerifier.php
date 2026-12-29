@@ -76,9 +76,10 @@ readonly class SourceVerifier
      * Verifies several files like {@see verifyProject()} and keeps their declarations, so that verified ones can be explored.
      *
      * @param iterable<SourceFileData> $files Files of the project.
+     * @param bool $complete Whether these are all files of the project; false when some could not be read, whose declarations are then unknown.
      * @return VerifiedProjectData Declarations and results per file, in the given order.
      */
-    public function verifiedProject(iterable $files): VerifiedProjectData
+    public function verifiedProject(iterable $files, bool $complete = true): VerifiedProjectData
     {
         $parsed = [];
         $outcomes = [];
@@ -92,7 +93,7 @@ readonly class SourceVerifier
                 $outcomes[] = [$file->path, null, $error->getMessage()];
             }
         }
-        $scope = $this->verifyNodes((new DeclarationIndex($parsed))->nodes());
+        $scope = $this->verifyNodes((new DeclarationIndex($parsed, $complete && count($parsed) === count($outcomes)))->nodes());
 
         return new VerifiedProjectData(array_map(
             fn (array $outcome): VerifiedFileData => new VerifiedFileData($outcome[0], $outcome[1] === null ? [] : $this->declarationsOf($parsed[$outcome[1]], $scope), $outcome[2]),
@@ -148,7 +149,9 @@ readonly class SourceVerifier
     }
 
     /**
-     * Verifies the annotated declarations among nodes that may use each other's contracts.
+     * Verifies the annotated declarations among nodes that may use each other's contracts, and the implicit constructors they rely on.
+     *
+     * All of them are verified, repeated and settled alike, so that no result outlives one it relies on.
      *
      * @param list<Node> $nodes Name-resolved top-level nodes.
      * @return VerificationScope Scope holding the settled results.
@@ -156,15 +159,15 @@ readonly class SourceVerifier
     private function verifyNodes(array $nodes): VerificationScope
     {
         $scope = $this->functions->scope($nodes);
-        $annotated = $this->annotated($nodes, $scope);
-        $pending = $this->calleesFirst($annotated, $scope);
+        $obligations = $this->calleesFirst($this->annotated($nodes, $scope), $scope);
+        $pending = $obligations;
         while ($pending !== []) {
             foreach ($pending as $function) {
                 $scope->record($function, $scope->verifying($function, fn (): VerificationResult => $this->functions->verify($function, $scope)));
             }
             $pending = $scope->unblocked();
         }
-        $this->functions->settle($scope, $annotated);
+        $this->functions->settle($scope, $obligations);
 
         return $scope;
     }
@@ -192,11 +195,12 @@ readonly class SourceVerifier
         }
 
         return array_map(
-            static fn (Stmt\Function_|Stmt\ClassMethod $function): VerifiedDeclarationData => new VerifiedDeclarationData(
+            fn (Stmt\Function_|Stmt\ClassMethod $function): VerifiedDeclarationData => new VerifiedDeclarationData(
                 $function,
                 $classes[spl_object_id($function)] ?? null,
                 ($scope->result($function) ?? throw new \LogicException('Declaration was not verified.'))
-                    ->inClass(($classes[spl_object_id($function)] ?? null)?->namespacedName?->toString()),
+                    ->inClass(($classes[spl_object_id($function)] ?? null)?->namespacedName?->toString())
+                    ->assuming($this->functions->assumedUndeclared($function, $scope)),
                 isset($nested[spl_object_id($function)]),
             ),
             $this->annotated($nodes, $scope),
@@ -222,7 +226,7 @@ readonly class SourceVerifier
      *
      * @param list<Stmt\Function_|Stmt\ClassMethod> $annotated Annotated declarations in source order.
      * @param VerificationScope $scope Scope resolving calls.
-     * @return list<Stmt\Function_|Stmt\ClassMethod> Declarations in verification order.
+     * @return list<Stmt\Function_|Stmt\ClassMethod> Declarations in verification order, implicit constructors included.
      */
     protected function calleesFirst(array $annotated, VerificationScope $scope): array
     {

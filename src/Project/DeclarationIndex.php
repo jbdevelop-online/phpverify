@@ -26,8 +26,9 @@ final class DeclarationIndex
 
     /**
      * @param list<list<Node>> $files Name-resolved top-level nodes of each file.
+     * @param bool $complete Whether these are all files of the project; false when some could not be read or parsed.
      */
-    public function __construct(array $files)
+    public function __construct(array $files, bool $complete = true)
     {
         $declared = array_map($this->declaredNames(...), $files);
         $counts = array_count_values(array_merge(...array_map(array_keys(...), $declared)));
@@ -35,7 +36,7 @@ final class DeclarationIndex
         $functions = array_map(FunctionNameResolver::declaredIn(...), $files);
         $all = array_merge(...$functions);
         foreach ($files as $index => $nodes) {
-            $this->resolveFunctions($nodes, new FunctionNameResolver($functions[$index], $all));
+            $this->resolveFunctions($nodes, new FunctionNameResolver($functions[$index], $all, $complete));
         }
 
         $nodes = array_merge(...$files);

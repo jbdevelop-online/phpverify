@@ -21,6 +21,7 @@ final class RunnerTest extends TestCase
     private const string MONEY = "<?php\nnamespace Shop;\nuse PHPVerify\\{Requires, Ensures};\nfinal class Money {\n    #[Requires('\$amount >= 0')]\n    #[Ensures('\$this->amount === \$amount')]\n    public function __construct(public readonly int \$amount) {}\n}\n";
     private const string WALLET = "<?php\nnamespace Shop;\nuse PHPVerify\\{Requires, Ensures};\n#[Requires('\$amount >= 0')]\n#[Ensures('\$result === \$amount')]\nfunction worth(int \$amount): int { return (new Money(\$amount))->amount; }\n";
     private const string WRONG = "<?php\n#[PHPVerify\\Ensures('\$result > \$x')]\nfunction wrong(int \$x): int { return \$x; }\n";
+    private const string SMALLER = "<?php\nnamespace App;\n#[\\PHPVerify\\Requires('\$a < 5')]\n#[\\PHPVerify\\Ensures('\$result === \$a')]\nfunction smaller(int \$a): int { return min(\$a, 5); }\n";
     private const string UNSUPPORTED = "<?php\n#[PHPVerify\\Ensures('\$result === 1')]\nfunction odd(int \$x): int\n{\n    if (\$x > 0) {\n        echo \$x;\n    }\n\n    return 1;\n}\n";
 
     private string $directory;
@@ -61,6 +62,34 @@ final class RunnerTest extends TestCase
 
         self::assertSame(2, $exit);
         self::assertStringStartsWith('src/wallet.php:4 Shop\worth [unknown] ', $output);
+    }
+
+    public function testReportsNameTheFunctionsAssumedNotToBeDeclaredElsewhere(): void
+    {
+        $this->files(['src/half.php' => self::SMALLER, 'src/functions.php' => "<?php\nnamespace App;\nfunction min(int \$a, int \$b): int { return -1; }\n"]);
+
+        [$exit, $output] = $this->execute(['src/half.php']);
+        self::assertSame(0, $exit);
+        self::assertStringContainsString("Assumed that no code outside the analysed files declares: App\\min().\nDeclarations: 1 ", $output);
+        self::assertSame(['App\min'], json_decode($this->execute(['src/half.php'], format: 'json')[1], true)['results'][0]['assumedUndeclared']);
+
+        [$exit, $output] = $this->execute(['src']);
+        self::assertSame(2, $exit, 'The selected file declares the function.');
+        self::assertStringNotContainsString('Assumed', $output);
+    }
+
+    public function testFunctionsOfAnUnparsableFileAreNotAssumedUndeclared(): void
+    {
+        $this->files(['src/half.php' => self::SMALLER, 'src/functions.php' => "<?php\nnamespace App;\nfunction min(int \$a, int \$b): int { return -1; }\nfunction {\n"]);
+
+        self::assertStringStartsWith('src/half.php:3 App\smaller [unknown] Unsupported call to min()', $this->execute(['src'])[1]);
+    }
+
+    public function testFunctionsOfAMissingPathAreNotAssumedUndeclared(): void
+    {
+        $this->files(['src/half.php' => self::SMALLER]);
+
+        self::assertStringStartsWith('src/half.php:3 App\smaller [unknown] Unsupported call to min()', $this->execute(['src', 'lib'])[1]);
     }
 
     /**
@@ -191,7 +220,7 @@ final class RunnerTest extends TestCase
         self::assertSame(['files' => 4, 'declarations' => 3, 'verified' => 1, 'disproved' => 1, 'unknown' => 1], $report['summary']);
         self::assertSame([
             'file' => 'src/Money.php', 'line' => 5, 'declaration' => 'Shop\Money::__construct', 'class' => 'Shop\Money', 'name' => '__construct',
-            'status' => 'verified', 'message' => 'All postconditions hold within the supported model.', 'causeLine' => null, 'counterexample' => null, 'counterexampleKind' => null, 'inputs' => [],
+            'status' => 'verified', 'message' => 'All postconditions hold within the supported model.', 'causeLine' => null, 'counterexample' => null, 'counterexampleKind' => null, 'inputs' => [], 'assumedUndeclared' => [],
         ], $report['results'][0]);
         self::assertSame([6, 'unknown', null], [$report['results'][1]['causeLine'], $report['results'][1]['status'], $report['results'][1]['class']]);
         self::assertNotNull($report['results'][2]['counterexample']);

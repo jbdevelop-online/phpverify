@@ -41,6 +41,23 @@ final readonly class ReportData
     }
 
     /**
+     * Lists the functions that verified and disproved declarations assume no code outside the analysed files declares.
+     *
+     * @return list<string> Distinct fully qualified names in alphabetical order.
+     */
+    public function assumedUndeclared(): array
+    {
+        $decided = array_filter($this->results(), static fn (VerificationResult $result): bool => $result->status !== VerificationStatus::Unknown);
+        $names = [];
+        foreach (array_merge(...array_map(static fn (VerificationResult $result): array => $result->assumedUndeclared, array_values($decided))) as $name) {
+            $names[strtolower($name)] ??= $name;
+        }
+        ksort($names);
+
+        return array_values($names);
+    }
+
+    /**
      * Returns the outcome of the run: the one with the highest exit code, where every problem counts as unknown.
      *
      * @return VerificationStatus Outcome of the run.

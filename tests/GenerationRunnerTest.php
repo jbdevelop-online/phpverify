@@ -172,6 +172,28 @@ final class GenerationRunnerTest extends TestCase
         self::assertSame($current, $this->read(self::STOCK_TEST));
     }
 
+    #[DataProvider('unusualNames')]
+    public function testTestsOfUnusuallyNamedMethodsAreRecognisedInFormerFiles(string $method, string $former, string $name): void
+    {
+        $this->files(['src/Stock.php' => "<?php\nnamespace Shop;\nfinal class Stock {\n    #[\\PHPVerify\\Ensures('\$result === \$x')]\n    public static function {$method}(int \$x): int { return \$x; }\n}\n"]);
+        $this->generate();
+        $current = $this->read(self::STOCK_TEST);
+        self::assertStringContainsString("function {$name}(", $current);
+        $code = str_replace($name, $former, substr($current, (int) strpos($current, 'declare(')));
+        $this->files([self::STOCK_TEST => (new GeneratedFileMarker())->mark($code, 'src/Stock.php', 'Generated')]);
+
+        self::assertSame('retained', $this->states($this->generate(undecided: '3'))[self::STOCK_TEST]);
+    }
+
+    /** @return iterable<string, array{string, string, string}> */
+    public static function unusualNames(): iterable
+    {
+        yield 'abbreviation' => ['parseURL', 'testParseURLReturns', 'test_parse_url_returns'];
+        yield 'underscores' => ['parse_url', 'testParseUrlReturns', 'test_parse_url_returns'];
+        yield 'digit after an underscore' => ['_1st', 'test1stReturns', 'test_1st_returns'];
+        yield 'letter outside ASCII' => ['état', 'testétatReturns', 'test_état_returns'];
+    }
+
     public function testFilesNeedApprovalWhereAnUpdateWouldAlsoRemoveUndecidedTests(): void
     {
         $source = "<?php\nnamespace Shop;\nfinal class Stock {\n    #[\\PHPVerify\\Ensures('\$result === 1')]\n    public static function one(): int { return 1; }\n    #[\\PHPVerify\\Ensures('\$result === \$x')]\n    public static function same(int \$x): int { return \$x; }\n}\n";

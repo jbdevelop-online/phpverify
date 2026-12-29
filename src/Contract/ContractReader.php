@@ -81,20 +81,29 @@ class ContractReader
      */
     public function methodCalls(Stmt\Function_|Stmt\ClassMethod $function): array
     {
-        $finder = new NodeFinder();
-        $contracts = array_values(array_filter($this->attributes($function), fn (Node\Attribute $attribute): bool => $this->kindOf($attribute) !== null));
-        $calls = [];
-        foreach ($contracts as $contract) {
-            foreach ($finder->findInstanceOf([$contract], Node\Scalar\String_::class) as $expression) {
+        return array_values((new NodeFinder())->findInstanceOf($this->expressions($function), Expr\MethodCall::class));
+    }
+
+    /**
+     * Lists the expressions of all contracts of a declaration.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $declaration Declaration.
+     * @return list<Expr> Expressions that can be parsed; reading the contract reports the others.
+     */
+    public function expressions(Stmt\Function_|Stmt\ClassMethod|Stmt\ClassLike $declaration): array
+    {
+        $expressions = [];
+        foreach (array_filter($this->attributes($declaration), fn (Node\Attribute $attribute): bool => $this->kindOf($attribute) !== null) as $contract) {
+            foreach ((new NodeFinder())->findInstanceOf([$contract], Node\Scalar\String_::class) as $expression) {
                 try {
-                    $calls = [...$calls, ...$finder->findInstanceOf([$this->parse(new ContractExpressionData($expression->value, LexicalScopeData::of($contract)))], Expr\MethodCall::class)];
+                    $expressions[] = $this->parse(new ContractExpressionData($expression->value, LexicalScopeData::of($contract)));
                 } catch (UnsupportedException | Error) {
                     continue;
                 }
             }
         }
 
-        return $calls;
+        return $expressions;
     }
 
     /**

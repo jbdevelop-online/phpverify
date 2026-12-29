@@ -213,6 +213,7 @@ final class CounterexampleTest extends ProjectTestCase
     /** @return iterable<string, array{string}> */
     public static function unreached(): iterable
     {
+        yield 'contract that may be undefined for other objects' => ["final class C { #[\\PHPVerify\\Ensures('\$this->n === \$n')] public function __construct(private int \$n) {} #[\\PHPVerify\\Ensures('\$result === \\intdiv(10, \$this->n)')] public function f(): int { return 7; } }"];
         yield 'state no execution reaches' => ["final class C { private int \$n; #[\\PHPVerify\\Ensures('\$this->n === 1')] public function __construct() { \$this->n = 1; } #[\\PHPVerify\\Ensures('\$result === 1')] public function f(): int { return \$this->n; } }"];
         yield 'constructor that is not verified' => ["final class C { private int \$n; #[\\PHPVerify\\Ensures('\$this->n === 1')] public function __construct() { \$this->n = 2; } #[\\PHPVerify\\Ensures('\$result === 1')] public function f(): int { return \$this->n > 0 ? \$this->n : 1; } }"];
         yield 'callee that allows more than it does' => ["#[\\PHPVerify\\Ensures('\$result >= 0')] function zero(): int { return 0; } final class C { #[\\PHPVerify\\Ensures('\$this->n === \$n')] public function __construct(private int \$n) {} #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function f(): int { return \$this->n - zero() + zero(); } }"];

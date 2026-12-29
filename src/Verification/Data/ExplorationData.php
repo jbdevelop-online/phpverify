@@ -84,6 +84,20 @@ final readonly class ExplorationData
     }
 
     /**
+     * States for which inputs the contract is undefined, as where it divides by zero.
+     *
+     * While such an input is possible the contract itself is in question, so no violation of it is concluded.
+     *
+     * @return string Boolean SMT condition; false when the contract is defined for all inputs.
+     */
+    public function undefinedContract(): string
+    {
+        $undefined = SmtBuilder::or(...$this->obligations->conditions(ObligationEnum::ContractDefinedness));
+
+        return $undefined === SmtBuilder::false() ? $undefined : SmtBuilder::and($this->precondition, $undefined);
+    }
+
+    /**
      * Restricts the paths to executions that PHP performs as modelled.
      *
      * Where an operation may overflow, for example, the model goes on with a value PHP does not compute.

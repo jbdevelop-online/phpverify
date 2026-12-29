@@ -24,6 +24,7 @@ use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Solver\Solver;
+use PHPVerify\Solver\SolverStatus;
 use PHPVerify\SourceVerifier;
 use PHPVerify\Verification\AbstractionEnum;
 use PHPVerify\Verification\Data\ExplorationData;
@@ -114,6 +115,10 @@ final readonly class ReachableViolationFinder
             if ($exploration->abstractions !== [AbstractionEnum::SuppliedObjects]) {
                 return $result;
             }
+            $undefined = $exploration->undefinedContract();
+            $violations = $undefined === SmtBuilder::false() || $this->solver->check($exploration->symbols, $undefined)->status === SolverStatus::Unsatisfiable
+                ? $exploration->contractViolations()
+                : [];
             $material = $this->objects->build(
                 array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
                 $this->literals->read($declaration->function, $project->scope->classes()),
@@ -121,15 +126,15 @@ final readonly class ReachableViolationFinder
                 $declaration,
             );
             $this->solver->proceed();
-            $found = $this->reachable($result, $exploration, $material);
+            $found = $this->reachable($result, $exploration, $violations, $material);
             if ($found?->status === VerificationStatus::Disproved) {
                 return $found;
             }
             $result = $found ?? $result;
-            $extended = $this->objects->extend($material, $exploration->modelled(), array_values($exploration->contractViolations()), $project);
+            $extended = $this->objects->extend($material, $exploration->modelled(), array_values($violations), $project);
             if ($extended !== $material) {
                 $this->solver->proceed();
-                $found = $this->reachable($result, $exploration, $extended);
+                $found = $this->reachable($result, $exploration, $violations, $extended);
             }
         } catch (UnsupportedException|UnestablishedException|GenerationLimitException) {
             return $result;
@@ -143,15 +148,16 @@ final readonly class ReachableViolationFinder
      *
      * @param VerificationResult $result Present result.
      * @param ExplorationData $exploration Explored declaration whose paths are exact for given objects.
+     * @param array<string, string> $violations Boolean SMT condition of each violation to search, by description.
      * @param MaterialData $material Literals and objects to use.
      * @return VerificationResult|null Disproved result, or unknown one naming an operation that fails; null when no object was found.
      * @throws UnsupportedException When a parameter's type has no candidates.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function reachable(VerificationResult $result, ExplorationData $exploration, MaterialData $material): ?VerificationResult
+    private function reachable(VerificationResult $result, ExplorationData $exploration, array $violations, MaterialData $material): ?VerificationResult
     {
         $modelled = $exploration->modelled();
-        foreach ($exploration->contractViolations() as $violated => $condition) {
+        foreach ($violations as $violated => $condition) {
             $inputs = $this->inputs($modelled, $condition, $material);
             if ($inputs !== null) {
                 return self::reached($result, VerificationStatus::Disproved, ucfirst($violated) . ' violated for an object that its constructor and methods build.', null, $inputs);
@@ -226,7 +232,7 @@ final readonly class ReachableViolationFinder
     {
         $input = new InputData($inputs, $message);
 
-        return (new VerificationResult($result->name, $result->line, $status, $message, class: $result->class, causeLine: $line))
+        return (new VerificationResult($result->name, $result->line, $status, $message, class: $result->class, causeLine: $line, assumedUndeclared: $result->assumedUndeclared))
             ->withCounterexample($input->describe(), $input->expressions(), CounterexampleKind::Reachable);
     }
 }
