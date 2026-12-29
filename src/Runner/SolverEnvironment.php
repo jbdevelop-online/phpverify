@@ -9,6 +9,7 @@ use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Runner\Data\ProblemData;
+use PHPVerify\Solver\MemoizingSolver;
 use PHPVerify\Solver\RecordingSolver;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverFailureLog;
@@ -39,7 +40,7 @@ final readonly class SolverEnvironment
      */
     public function solver(int $timeoutSeconds = 10): Solver
     {
-        return new RecordingSolver(new Z3Solver($this->binary, $timeoutSeconds), $this->failures);
+        return new MemoizingSolver(new RecordingSolver(new Z3Solver($this->binary, $timeoutSeconds), $this->failures));
     }
 
     /**

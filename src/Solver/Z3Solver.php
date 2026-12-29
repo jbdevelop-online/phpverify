@@ -18,6 +18,9 @@ readonly class Z3Solver implements Solver
     /** Answers of a working Z3 that did not decide a query in time. */
     private const array UNDECIDED = ['unknown', 'timeout'];
 
+    /** Whole output for an answered query whose values Z3 then refused with an error, which sets the exit code. */
+    private const string WITHOUT_MODEL = '/\A(sat|unsat|unknown|timeout)\R\(error "line \d+ column \d+: [^"]*(?:model is not available|canceled|timeout)[^"]*"\)\z/';
+
     /**
      * @param string $binary Z3 executable name or path.
      * @param int $timeoutSeconds Per-query timeout within the bounds of minimumTimeout() and maximumTimeout().
@@ -114,7 +117,7 @@ readonly class Z3Solver implements Solver
     }
 
     /**
-     * Runs the script and interprets the satisfiability answer.
+     * Runs the script, asking for the values of the declared constants in the same process, and interprets the answer.
      *
      * @param string $script SMT-LIB2 script ending with check-sat.
      * @param array<string, string> $variables Declared constants, used for the counterexample.
@@ -123,42 +126,33 @@ readonly class Z3Solver implements Solver
      */
     private function decide(string $script, array $variables): SolverResult
     {
-        $output = $this->run($script);
-        $status = SolverStatus::tryFrom($output) ?? SolverStatus::Unknown;
+        $query = $variables === [] ? '' : '(get-value (' . implode(' ', array_keys($variables)) . "))\n";
+        $output = $this->run($script . $query);
+        [$answer, $rest] = [...explode("\n", $output, 2), ''];
+        $answered = $rest === '' || preg_match(self::WITHOUT_MODEL, $output) === 1;
 
         return match (true) {
-            $status === SolverStatus::Unknown => new SolverResult(SolverStatus::Unknown, diagnostic: $output, failed: !in_array($output, self::UNDECIDED, true)),
-            $status !== SolverStatus::Satisfiable || $variables === [] => new SolverResult($status),
-            default => $this->counterexample($script, $variables),
+            $query !== '' && $answer === SolverStatus::Satisfiable->value => $this->counterexample($rest),
+            $answered && in_array($answer, [SolverStatus::Satisfiable->value, SolverStatus::Unsatisfiable->value], true) => new SolverResult(SolverStatus::from($answer)),
+            default => new SolverResult(SolverStatus::Unknown, diagnostic: $answered ? $answer : $output, failed: !$answered || !in_array($answer, self::UNDECIDED, true)),
         };
     }
 
     /**
-     * Asks Z3 for the values of the declared constants in a satisfying model.
+     * Reads the values Z3 wrote after answering that the query is satisfiable.
      *
-     * @param string $script SMT-LIB2 script known to be satisfiable.
-     * @param array<string, string> $variables Declared constants.
+     * @param string $model Output after the answer.
      * @return SolverResult Satisfiable result with the model, or a diagnostic when unavailable or cut off by the timeout.
-     * @throws RuntimeException When Z3 fails.
      */
-    private function counterexample(string $script, array $variables): SolverResult
+    private function counterexample(string $model): SolverResult
     {
-        try {
-            $model = $this->run($script . '(get-value (' . implode(' ', array_keys($variables)) . "))\n");
-        } catch (RuntimeException $exception) {
-            $model = $exception->getMessage();
-            if (!$this->isCutOff($model)) {
-                throw $exception;
-            }
-        }
-
-        return str_starts_with($model, "sat\n") && str_ends_with($model, '))')
-            ? new SolverResult(SolverStatus::Satisfiable, trim(substr($model, 4)))
+        return str_starts_with($model, '((') && str_ends_with($model, '))')
+            ? new SolverResult(SolverStatus::Satisfiable, $model)
             : new SolverResult(SolverStatus::Satisfiable, diagnostic: 'Counterexample model unavailable.', failed: !$this->isCutOff($model));
     }
 
     /**
-     * Tells whether a missing model is explained by the timeout, which a working Z3 may reach on the second attempt only.
+     * Tells whether a missing model is explained by the timeout, which a working Z3 may reach while writing it.
      *
      * @param string $output What Z3 reported instead of the model.
      * @return bool False when Z3 failed.
@@ -224,7 +218,7 @@ readonly class Z3Solver implements Solver
      * @param mixed $output Output stream resource.
      * @param mixed $error Error stream resource.
      * @return string Trimmed standard output.
-     * @throws RuntimeException When Z3 cannot start, exits with an error or writes to standard error.
+     * @throws RuntimeException When Z3 cannot start, writes to standard error or exits with an error other than a refused model.
      */
     private function execute(mixed $input, mixed $output, mixed $error): string
     {
@@ -236,7 +230,7 @@ readonly class Z3Solver implements Solver
 
         $stdout = $this->contents($output);
         $stderr = $this->contents($error);
-        if ($exitCode !== 0 || $stderr !== '') {
+        if ($stderr !== '' || ($exitCode !== 0 && preg_match(self::WITHOUT_MODEL, $stdout) !== 1)) {
             throw new RuntimeException('Z3 failed: ' . ($stderr !== '' ? $stderr : $stdout));
         }
 
