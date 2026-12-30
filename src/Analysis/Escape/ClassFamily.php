@@ -19,6 +19,9 @@ final readonly class ClassFamily
     /** Types that admit objects without naming their class. */
     private const array OPEN = ['mixed', 'object', 'iterable', 'callable'];
 
+    /** Types of generators and fibers, which give a value that no type names. */
+    private const array GENERATED = ['traversable', 'iterator', 'generator', 'fiber'];
+
     /** @var array<string, true> Names of the class and its known subclasses. */
     private array $created;
 
@@ -146,6 +149,18 @@ final readonly class ClassFamily
     }
 
     /**
+     * Tells whether a type admits arrays, objects of any class, generators or fibers.
+     *
+     * @param Node $type Declared type.
+     * @return bool False when it names only scalars and other classes.
+     */
+    public static function isOpen(Node $type): bool
+    {
+        return array_filter(self::parts($type), static fn (Node $part): bool => ($part instanceof Node\Identifier && in_array($part->toLowerString(), [...self::OPEN, 'array'], true))
+            || ($part instanceof Name && in_array($part->toLowerString(), self::GENERATED, true))) !== [];
+    }
+
+    /**
      * Tells whether code uses a name of the class.
      *
      * @param array<string, true> $names Lower-case names as keys.
@@ -203,7 +218,7 @@ final readonly class ClassFamily
      * @param Node|null $type Declared type.
      * @return list<Node> Names and identifiers.
      */
-    private static function parts(?Node $type): array
+    public static function parts(?Node $type): array
     {
         return match (true) {
             $type === null => [],

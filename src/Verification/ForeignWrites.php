@@ -70,7 +70,7 @@ final class ForeignWrites
         return $escape === null ? null : 'code of the analysed source may change its properties through array_walk(), mb_convert_variables(), an ArrayObject, reflection, a closure bound to it or a callable the source does not name, at '
             . self::nearest($given, $declaration) . ', since ' . ($revealing === null
                 ? 'an object, its class name or an object holding it is used where no declared type names the class, at '
-                : 'any object may be taken from a call stack, an exception holding one or a closure, whose content is not only counted or read as text, at ') . SourcePlace::of($escape);
+                : 'any object may be taken from a call stack, an exception holding one, a closure or the result of a callable the source does not name, which is not only counted or read as text, at ') . SourcePlace::of($escape);
     }
 
     /**

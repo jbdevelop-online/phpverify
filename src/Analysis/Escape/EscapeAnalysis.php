@@ -7,8 +7,8 @@ namespace PHPVerify\Analysis\Escape;
 use PhpParser\Node\Stmt;
 use PhpParser\Node;
 use PhpParser\NodeFinder;
-use PHPVerify\Analysis\Escape\Data\CodeUnitData;
-use PHPVerify\Analysis\Heap\InvocationReader;
+use PHPVerify\Analysis\Heap\Data\SourceFactsData;
+use PHPVerify\Analysis\SourceTreeInterface;
 
 /**
  * Finds the classes whose objects can be in values of the source whose type does not tell so.
@@ -19,6 +19,8 @@ final class EscapeAnalysis
 {
     /** Functions and methods that yield objects from places the analysis does not follow. */
     private const array REVEALING = [...TraceFlow::SOURCES, 'getclosurethis', 'getclosureusedvariables', 'getstaticvariables', 'getthis'];
+
+    private const string EXCEPTIONS = 'throwable';
 
     /** @var array<string, Node|null> First escape of the objects of a class, not counting those holding them. */
     private array $escapes = [];
@@ -41,9 +43,17 @@ final class EscapeAnalysis
      */
     public function escape(string $class): ?Node
     {
-        if ($this->revealing() !== null) {
-            return $this->revealing();
-        }
+        return $this->revealing() ?? $this->follow($class);
+    }
+
+    /**
+     * Follows the objects of a class and those that hold them.
+     *
+     * @param string $class Lower-case class name; that of the interface of all exceptions stands for them together.
+     * @return Node|null Place where one escapes, or null.
+     */
+    private function follow(string $class): ?Node
+    {
         $pending = [$class];
         $seen = [];
         while ($pending !== []) {
@@ -52,9 +62,9 @@ final class EscapeAnalysis
                 continue;
             }
             $seen[$current] = true;
-            $family = new ClassFamily($this->source, $current);
+            $family = $current === self::EXCEPTIONS ? ClassFamily::ofExceptions($this->source) : new ClassFamily($this->source, $current);
             if (!array_key_exists($current, $this->escapes)) {
-                $this->escapes[$current] = (new ObjectFlow($this->source, $family))->escape();
+                $this->escapes[$current] = (new ObjectFlow($this->source, $family, $current === self::EXCEPTIONS ? new ExceptionUse($this->source, $family) : null))->escape();
             }
             if ($this->escapes[$current] !== null) {
                 return $this->escapes[$current];
@@ -67,7 +77,8 @@ final class EscapeAnalysis
                     if ($property->class === '') {
                         return $property->type;
                     }
-                    array_push($pending, $property->class, ...$this->users($property->class));
+                    $holders = [$property->class, ...$this->users($property->class)];
+                    array_push($pending, ...($current === self::EXCEPTIONS ? array_filter($holders, static fn (string $holder): bool => !$family->runs($holder)) : $holders));
                 }
             }
         }
@@ -89,7 +100,7 @@ final class EscapeAnalysis
     }
 
     /**
-     * Finds code that may obtain objects of any class from call stacks, exceptions and closures.
+     * Finds code that may obtain objects of any class from call stacks, exceptions, closures and callables it does not name.
      *
      * An exception holds the arguments of the calls that ran when it was made. It is followed like any other holder.
      *
@@ -114,65 +125,25 @@ final class EscapeAnalysis
                 return $this->source->strings()[$name];
             }
         }
-        $family = ClassFamily::ofExceptions($this->source);
-        $exception = (new ObjectFlow($this->source, $family, new ExceptionUse($this->source, $family)))->escape();
+        $exception = $this->follow(self::EXCEPTIONS);
         if ($exception !== null) {
             return $exception;
         }
         $direct = array_values(array_diff(self::REVEALING, TraceFlow::SOURCES));
         $reveals = static fn (Node $node): bool => TraceFlow::calls($node, $direct);
-        $candidates = array_fill_keys([...self::REVEALING, ...array_keys($this->source->calledValues()->parameters()), ...array_map(strtolower(...), array_keys($this->source->calledValues()->properties())), 'fromcallable', 'reflectionfunction', ''], true);
+        $candidates = array_fill_keys([...self::REVEALING, 'invoke', 'invokeargs', 'getclosure', 'fromcallable', ''], true);
+        $reflects = SourceFactsData::merged(array_map(static fn (SourceTreeInterface $tree): SourceFactsData => $tree->facts(), $this->source->trees()))->providesReflection;
         foreach ($this->source->units() as $unit) {
             if (array_intersect_key($unit->members, $candidates) === []) {
                 continue;
             }
-            $names = new ComputedName($unit->nodes(), $this->source);
-            $found = (new NodeFinder())->findFirst($unit->nodes(), $reveals) ?? $this->traces->reveals($unit, $names) ?? $this->givesComputedName($unit, $names);
+            $calls = new UnnamedCalls($unit, $this->source, self::REVEALING, $reflects);
+            $found = (new NodeFinder())->findFirst($unit->nodes(), static fn (Node $node): bool => $reveals($node) || $calls->makesClosure($node)) ?? $this->traces->reveals($unit, $calls);
             if ($found !== null) {
                 return $found;
             }
         }
 
         return null;
-    }
-
-    /**
-     * Finds where a unit makes the name of a function returning a call stack and lets other code call it.
-     *
-     * A name that the unit itself calls is no such place, since what the call returns is followed.
-     *
-     * @param CodeUnitData $unit Code.
-     * @param ComputedName $names Tells which names the code puts together.
-     * @return Node|null Place, or null.
-     */
-    private function givesComputedName(CodeUnitData $unit, ComputedName $names): ?Node
-    {
-        $invocations = new InvocationReader();
-        $called = $this->source->calledValues();
-
-        return (new NodeFinder())->findFirst($unit->nodes(), static function (Node $node) use ($names, $invocations, $called): bool {
-            $given = [];
-            foreach ($invocations->read($node) as $invocation) {
-                $given[] = TraceFlow::isFollowed($node) ? null : $invocation->callable;
-                $arguments = $invocation->arguments ?? ($node instanceof Node\Expr\CallLike ? array_map(static fn (Node\Arg $argument): Node\Expr => $argument->value, $node->getArgs()) : []);
-                foreach (isset($called->parameters()[CalledValues::CLOSURE]) ? $arguments : [] as $position => $argument) {
-                    $given[] = $invocation->arguments === null || isset($called->parameters()[CalledValues::CLOSURE][$position]) ? $argument : null;
-                }
-            }
-            if ($node instanceof Node\Expr\FuncCall && $node->isFirstClassCallable()) {
-                $given[] = $node->name;
-            }
-            if ($node instanceof Node\Expr\Assign || $node instanceof Node\Expr\AssignOp) {
-                $isCalled = array_filter(CalledValues::names($node->var), static fn (string $name): bool => str_starts_with($name, '$') && isset($called->properties()[substr($name, 1)])) !== [];
-                $given[] = $isCalled ? ($node instanceof Node\Expr\AssignOp ? $node : $node->expr) : null;
-            }
-            $function = CalledValues::called($node);
-            $makesCallable = $function === 'fromcallable' || ($node instanceof Node\Expr\New_ && $node->class instanceof Node\Name && $node->class->toLowerString() === 'reflectionfunction');
-            foreach ($function === '' ? [] : array_values($node->getArgs()) as $position => $argument) {
-                $given[] = $makesCallable || $called->receives($function, $position, $argument) ? $argument->value : null;
-            }
-
-            return array_filter($given, static fn (?Node $callable): bool => $callable instanceof Node\Expr && $names->mayBe($callable, TraceFlow::SOURCES)) !== [];
-        });
     }
 }

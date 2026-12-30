@@ -347,7 +347,7 @@ final class ObjectFlow
             default => null,
         };
 
-        return $receiver !== null && ComputedName::mayCall($node->name, [...TraceFlow::SOURCES, 'getprevious'])
+        return $receiver !== null && UnnamedCalls::mayCall($node->name, [...TraceFlow::SOURCES, 'getprevious'])
             && ($receiver instanceof Expr ? $this->mayHold($receiver, $class) : $this->family->runs($class) && $this->family->isNamedBy($receiver, $class));
     }
 
@@ -499,7 +499,7 @@ final class ObjectFlow
     private function isKept(Expr $value, array $parents, string $class): bool
     {
         $parent = $parents[0] ?? null;
-        if ($this->exceptions?->isKept($value, $parents, fn (Expr $receiver): ?string => $this->classOf($receiver, $class), $class) === true) {
+        if ($this->exceptions?->isKept($value, $parents, $class) === true) {
             return true;
         }
 

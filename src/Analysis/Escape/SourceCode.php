@@ -12,6 +12,7 @@ use PHPVerify\Analysis\Data\InvocationData;
 use PHPVerify\Analysis\Escape\Data\CodeUnitData;
 use PHPVerify\Analysis\Escape\Data\MemberData;
 use PHPVerify\Analysis\Heap\CallableEnum;
+use PHPVerify\Analysis\Heap\CallbackTable;
 use PHPVerify\Analysis\Heap\InvocationReader;
 use PHPVerify\Analysis\SourceTreeInterface;
 
@@ -41,8 +42,6 @@ final class SourceCode
     /** @var array<string, true> Lower-case names of the classes the source catches or throws. */
     private array $thrown = [];
 
-    private readonly CalledValues $calledValues;
-
     private bool $callsComputed = false;
 
     private bool $isIndexed = false;
@@ -51,10 +50,7 @@ final class SourceCode
      * @param list<SourceTreeInterface> $source The whole source.
      * @param InvocationReader $invocations Reader of calls through callables.
      */
-    public function __construct(private readonly array $source, private readonly InvocationReader $invocations = new InvocationReader())
-    {
-        $this->calledValues = new CalledValues();
-    }
+    public function __construct(private readonly array $source, private readonly InvocationReader $invocations = new InvocationReader()) {}
 
     /** @return list<SourceTreeInterface> The files. */
     public function trees(): array
@@ -121,12 +117,6 @@ final class SourceCode
         return $this->indexed()->thrown;
     }
 
-    /** @return CalledValues Parameters and properties whose values the source calls. */
-    public function calledValues(): CalledValues
-    {
-        return $this->indexed()->calledValues;
-    }
-
     /** @return bool Whether PHP or the code calls something the code does not name. */
     public function callsComputed(): bool
     {
@@ -181,15 +171,13 @@ final class SourceCode
         $finder = new NodeFinder();
         $contracts = array_filter($finder->findInstanceOf($nodes, Node\Attribute::class), static fn (Node\Attribute $attribute): bool => str_starts_with($attribute->name->toLowerString(), 'phpverify\\'));
         $ignored = array_fill_keys(array_map(spl_object_id(...), $finder->findInstanceOf($contracts, Node\Scalar\String_::class)), true);
-        $names = $members = $called = [];
-        $all = array_values($finder->findInstanceOf($nodes, Node::class));
-        foreach ($all as $node) {
+        $names = $members = [];
+        foreach ($finder->findInstanceOf($nodes, Node::class) as $node) {
             $invocations = $this->invocations->read($node);
             $this->callsComputed = $this->callsComputed || array_filter($invocations, static fn (InvocationData $invocation): bool => $invocation->kind() === CallableEnum::Computed) !== [];
-            array_push($called, ...$invocations);
             $this->thrown += self::thrownBy($node);
             $members += $node instanceof Expr\New_ ? ['__construct' => true] : [];
-            $members += $invocations !== [] || ($node instanceof Expr\FuncCall && !$node->name instanceof Node\Name) ? ['' => true] : [];
+            $members += $invocations !== [] || ($node instanceof Expr\FuncCall && (!$node->name instanceof Node\Name || CallbackTable::ofFunction($node->name->toString()) !== null)) ? ['' => true] : [];
             if ($node instanceof Node\Name) {
                 $names[$node->toLowerString()] = true;
                 $members[strtolower($node->getLast())] = true;
@@ -207,8 +195,6 @@ final class SourceCode
                 $this->index($node, $isFunction && $node === $nodes[0]);
             }
         }
-        $isFunctionUnit = $isFunction && $nodes[0] instanceof Node\FunctionLike;
-        $this->calledValues->add($isFunctionUnit ? substr((string) strrchr('\\' . self::functionKey($nodes[0]), '\\'), 1) : '', $isFunctionUnit ? array_values($nodes[0]->getParams()) : [], $all, $called);
         $this->units[] = new CodeUnitData(static fn (): array => self::divided($tree->nodes())[$position][0], $class, $isFunction, $names, $members, $nodes === [] ? '' : self::functionKey($nodes[0]));
     }
 

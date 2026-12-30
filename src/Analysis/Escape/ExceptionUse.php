@@ -7,16 +7,14 @@ namespace PHPVerify\Analysis\Escape;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
-use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Escape\Data\MemberData;
 
 /**
  * What code does with exceptions that it does with no other object, so that ObjectFlow can follow them.
  *
  * An exception holds the arguments of the calls that ran when it was made, as a property would. Only PHP's own methods
- * and what they return are known to tell nothing about these. Code outside the source may be given an exception, as a
- * logger is, unless the source uses what it returns: like any code there, it must not hand the exception back in a
- * value whose type does not tell so.
+ * and what they return are known to tell nothing about these. Code outside the source that is given an exception, as a
+ * logger is, may keep it, whatever it returns, so it lets an exception escape like any other object.
  */
 final readonly class ExceptionUse
 {
@@ -25,9 +23,6 @@ final readonly class ExceptionUse
         'get_class', 'get_parent_class', 'get_debug_type', 'gettype', 'is_a', 'is_subclass_of', 'is_object', 'is_array', 'is_string', 'is_null', 'is_scalar', 'is_callable',
         'method_exists', 'property_exists', 'class_implements', 'class_parents', 'class_uses', 'spl_object_id', 'spl_object_hash', 'strval', 'sprintf', 'printf', 'error_log', 'print_r', 'var_dump', 'var_export', 'json_encode',
     ];
-
-    /** Types of results that admit an exception, or an array with one. */
-    private const array OPEN = ['mixed', 'object', 'iterable', 'callable', 'array'];
 
     /**
      * @param SourceCode $source Analysed source.
@@ -60,37 +55,24 @@ final readonly class ExceptionUse
     }
 
     /**
-     * Tells whether the place of an exception throws it, describes it or gives it to code outside the source for good.
+     * Tells whether the place of an exception throws it, or gives it to code of PHP that keeps it at most as the previous one.
      *
      * @param Expr $value Exception.
      * @param list<Node> $parents Nodes it is in, the closest first.
-     * @param \Closure(Expr): (string|null) $classOf Returns the class that the receiver of a call certainly has.
      * @param string $class Class-like whose code this is.
      * @return bool False when another rule has to tell.
      */
-    public function isKept(Expr $value, array $parents, \Closure $classOf, string $class): bool
+    public function isKept(Expr $value, array $parents, string $class): bool
     {
-        if (($parents[0] ?? null) instanceof Expr\Throw_ || (($parents[0] ?? null) instanceof Stmt\Return_ && $this->isUnused($parents, $class))) {
+        [$parent, $call] = [...$parents, null, null];
+        if ($parent instanceof Expr\Throw_ || ($parent instanceof Stmt\Return_ && $this->isExcluded($parents, $class))) {
             return true;
         }
-        $inArray = false;
-        while (($parents[0] ?? null) instanceof Node\ArrayItem && !$parents[0]->byRef && $parents[0]->value === $value && ($parents[1] ?? null) instanceof Expr\Array_) {
-            $value = $parents[1];
-            $parents = array_slice($parents, 2);
-            $inArray = true;
-        }
-        $call = $parents[1] ?? null;
-        if (!($parents[0] ?? null) instanceof Node\Arg || $parents[0]->unpack || !$call instanceof Expr\CallLike) {
+        if (!$parent instanceof Node\Arg || $parent->unpack || !$call instanceof Expr\CallLike) {
             return false;
         }
-        if ($call instanceof Expr\FuncCall && !$inArray && in_array($this->undeclared($call), self::DESCRIBING, true)) {
-            return true;
-        }
-        if ($this->constructsException($call, $class)) {
-            return !$inArray;
-        }
 
-        return $this->isOutside($call, $classOf, $class) && $this->isUnused(array_slice($parents, 2), $class);
+        return $call instanceof Expr\FuncCall ? in_array($this->undeclared($call), self::DESCRIBING, true) : $this->isPrevious($parent, $call, $class);
     }
 
     /**
@@ -142,42 +124,25 @@ final readonly class ExceptionUse
     }
 
     /**
-     * Tells whether a call runs a constructor of an exception that the source does not declare, which keeps the previous one.
+     * Tells whether an argument becomes the previous exception of one that PHP declares.
      *
+     * @param Node\Arg $argument Argument.
      * @param Expr\CallLike $call Call.
      * @param string $class Class-like whose code this is.
-     * @return bool True for such a class, also as the parent.
+     * @return bool True when the constructor, also called as that of the parent, declares an exception for it.
      */
-    private function constructsException(Expr\CallLike $call, string $class): bool
+    private function isPrevious(Node\Arg $argument, Expr\CallLike $call, string $class): bool
     {
         $isConstructor = $call instanceof Expr\New_ || ($call instanceof Expr\StaticCall && $call->name instanceof Node\Identifier && $call->name->toLowerString() === '__construct');
-        $name = $isConstructor && $call->class instanceof Node\Name ? $this->resolved($call->class, $class) : null;
-
-        return $name !== null && !isset($this->source->classes()[$name]) && $this->family->creates(new Node\Name($name), '');
-    }
-
-    /**
-     * Tells whether a call certainly runs code that neither the source nor PHP declares.
-     *
-     * @param Expr\CallLike $call Call.
-     * @param \Closure(Expr): (string|null) $classOf Returns the class that the receiver of a call certainly has.
-     * @param string $class Class-like whose code this is.
-     * @return bool True for a function that is not known, and for a class in a namespace, where PHP has none that keep objects.
-     */
-    private function isOutside(Expr\CallLike $call, \Closure $classOf, string $class): bool
-    {
-        if ($call instanceof Expr\FuncCall) {
-            $name = $this->undeclared($call);
-
-            return $name !== null && !(function_exists($name) && (new \ReflectionFunction($name))->isInternal());
+        $name = $isConstructor && $call->class instanceof Node\Name ? $this->constructing($this->resolved($call->class, $class)) : null;
+        if ($name === null || !class_exists($name, false) || !(new \ReflectionClass($name))->isInternal() || !is_subclass_of($name, \Throwable::class, true)) {
+            return false;
         }
-        $receiver = match (true) {
-            $call instanceof Expr\StaticCall && $call->class instanceof Node\Name => $this->resolved($call->class, $class),
-            $call instanceof Expr\MethodCall, $call instanceof Expr\NullsafeMethodCall => $classOf($call->var),
-            default => null,
-        };
+        $isPositional = array_filter($call->getArgs(), static fn (Node\Arg $other): bool => $other->unpack) === [];
+        $position = $argument->name?->toString() ?? array_search($argument, $call->getArgs(), true);
 
-        return $receiver !== null && str_contains($receiver, '\\') && !isset($this->source->classes()[$receiver]);
+        return $isPositional && array_filter((new \ReflectionMethod($name, '__construct'))->getParameters(), static fn (\ReflectionParameter $parameter): bool => in_array($position, [$parameter->getPosition(), $parameter->getName()], true)
+            && ltrim((string) $parameter->getType(), '?') === \Throwable::class) !== [];
     }
 
     /**
@@ -197,22 +162,40 @@ final readonly class ExceptionUse
     }
 
     /**
-     * Tells whether nothing can come back from a call.
+     * Tells whether a function returns no exception, so that an expression it returns is none.
      *
-     * @param list<Node> $parents Nodes the call is in.
+     * @param list<Node> $parents Nodes the expression is in.
      * @param string $class Class-like whose code this is.
-     * @return bool True when its result is dropped or returned as a type that is no exception and no array.
+     * @return bool True when every type it declares is a scalar, or a class of the source or of PHP that no exception is.
      */
-    private function isUnused(array $parents, string $class): bool
+    private function isExcluded(array $parents, string $class): bool
     {
-        if (($parents[0] ?? null) instanceof Stmt\Expression) {
-            return true;
-        }
-        $function = ($parents[0] ?? null) instanceof Stmt\Return_ ? current(array_filter($parents, static fn (Node $parent): bool => $parent instanceof Node\FunctionLike)) : false;
+        $function = current(array_filter($parents, static fn (Node $parent): bool => $parent instanceof Node\FunctionLike));
         $type = $function === false ? null : $function->getReturnType();
+        $isUnknown = fn (Node $part): bool => $part instanceof Node\Name && !$part->isSpecialClassName() && !isset($this->source->classes()[$part->toLowerString()])
+            && !(class_exists($part->toString(), false) && (new \ReflectionClass($part->toString()))->isInternal());
 
-        return $type !== null && !$this->family->isNamedBy($type, $class)
-            && (new NodeFinder())->findFirst([$type], static fn (Node $part): bool => ($part instanceof Node\Identifier && in_array($part->toLowerString(), self::OPEN, true)) || ($part instanceof Node\Name && in_array($part->toLowerString(), ['traversable', 'iterator', 'generator', 'arrayaccess'], true))) === null;
+        return $type !== null && !$this->family->isNamedBy($type, $class) && !ClassFamily::isOpen($type) && array_filter(ClassFamily::parts($type), $isUnknown) === [];
+    }
+
+    /**
+     * Finds the class outside the source whose constructor a class inherits.
+     *
+     * @param string|null $name Lower-case class name.
+     * @return string|null That class, or null when the source declares the constructor or does not tell.
+     */
+    private function constructing(?string $name): ?string
+    {
+        $seen = [];
+        while ($name !== null && isset($this->source->classes()[$name])) {
+            $declarations = $this->source->classes()[$name];
+            $own = array_filter($this->source->methods()['__construct'] ?? [], static fn (MemberData $member): bool => $member->class === $name);
+            $isInherited = !isset($seen[$name]) && count($declarations) === 1 && $declarations[0] instanceof Stmt\Class_ && $declarations[0]->getTraitUses() === [] && $own === [];
+            $seen[$name] = true;
+            $name = $isInherited ? $declarations[0]->extends?->toLowerString() : null;
+        }
+
+        return $name;
     }
 
     /**

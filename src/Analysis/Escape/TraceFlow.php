@@ -38,21 +38,21 @@ final class TraceFlow
 
     private bool $isFunction = true;
 
-    private ComputedName $names;
+    private UnnamedCalls $calls;
 
     /**
      * Finds where an object may be taken from a stack.
      *
      * @param CodeUnitData $unit Code obtaining stacks.
-     * @param ComputedName $names Tells which names the code puts together.
+     * @param UnnamedCalls $calls Tells which calls of the code may return a stack, or something with one.
      * @return Node|null Expression obtaining the stack that is used so, or null when none is.
      */
-    public function reveals(CodeUnitData $unit, ComputedName $names): ?Node
+    public function reveals(CodeUnitData $unit, UnnamedCalls $calls): ?Node
     {
         $finder = new NodeFinder();
         $nodes = $unit->nodes();
-        $this->names = $names;
-        $source = $finder->findFirst($nodes, $this->isSource(...));
+        $this->calls = $calls;
+        $source = $finder->findFirst($nodes, fn (Node $node): bool => self::calls($node, self::SOURCES) || $calls->mayReturnAnything($node));
         if ($source === null) {
             return null;
         }
@@ -81,40 +81,12 @@ final class TraceFlow
             return $source;
         }
         foreach ($nodes as $node) {
-            if ($this->isRevealed($node, null, null)) {
+            if ($this->isRevealed($node, [])) {
                 return $source;
             }
         }
 
         return null;
-    }
-
-    /**
-     * Tells whether a node may return a stack.
-     *
-     * @param Node $node Any node.
-     * @return bool True for a call of a function or method doing so, also by a name that the code puts together.
-     */
-    private function isSource(Node $node): bool
-    {
-        if (self::calls($node, self::SOURCES)) {
-            return true;
-        }
-        $called = self::isFollowed($node) ? ($node->name instanceof Expr ? $node->name : ($node->getArgs()[0] ?? null)?->value) : null;
-
-        return $called !== null && $this->names->mayBe($called, self::SOURCES);
-    }
-
-    /**
-     * Tells whether a node calls a function by a value and returns what this function returns.
-     *
-     * @param Node $node Any node.
-     * @return bool True for `$function()` and `call_user_func($function)`.
-     */
-    public static function isFollowed(Node $node): bool
-    {
-        return $node instanceof Expr\FuncCall && !$node->isFirstClassCallable()
-            && ($node->name instanceof Expr || in_array(self::functionOfPhp($node), ['call_user_func', 'call_user_func_array'], true));
     }
 
     /**
@@ -155,7 +127,8 @@ final class TraceFlow
     private function parts(Expr $value): array
     {
         return match (true) {
-            $this->isSource($value) => [TracePartEnum::Stack->name => TracePartEnum::Stack],
+            self::calls($value, self::SOURCES) => [TracePartEnum::Stack->name => TracePartEnum::Stack],
+            $this->calls->mayReturnAnything($value) => [TracePartEnum::Content->name => TracePartEnum::Content],
             $value instanceof Expr\Variable => is_string($value->name) ? $this->variables[$value->name] ?? [] : [],
             $value instanceof Expr\ArrayDimFetch => self::each($this->parts($value->var), static fn (TracePartEnum $part): ?TracePartEnum => $part->element(self::text($value->dim))),
             $value instanceof Expr\FuncCall => $this->partsOfResult($value),
@@ -222,18 +195,18 @@ final class TraceFlow
      * Looks for a stack that leaves the local variables in a node and everything in it.
      *
      * @param Node $node Node.
-     * @param Node|null $parent Node it is in.
-     * @param Node|null $outer Node that one is in.
+     * @param list<Node> $parents Nodes it is in, the closest first.
      * @return bool True when there is one.
      */
-    private function isRevealed(Node $node, ?Node $parent, ?Node $outer): bool
+    private function isRevealed(Node $node, array $parents): bool
     {
-        if ($node instanceof Expr && $this->parts($node) !== [] && !$this->isKept($node, $parent, $outer)) {
+        if ($node instanceof Expr && $this->parts($node) !== [] && !$this->isKept($node, $parents)) {
             return true;
         }
+        array_unshift($parents, $node);
         foreach ($node->getSubNodeNames() as $name) {
             foreach (is_array($node->{$name}) ? $node->{$name} : [$node->{$name}] as $child) {
-                if ($child instanceof Node && $this->isRevealed($child, $node, $parent)) {
+                if ($child instanceof Node && $this->isRevealed($child, $parents)) {
                     return true;
                 }
             }
@@ -246,18 +219,19 @@ final class TraceFlow
      * Tells whether the place of a stack only measures it, reads a part of it or keeps it in a local variable.
      *
      * @param Expr $stack Stack or part of one.
-     * @param Node|null $parent Node it is in.
-     * @param Node|null $outer Node that one is in.
+     * @param list<Node> $parents Nodes it is in, the closest first.
      * @return bool True when it does; what is read or yielded is judged on its own.
      */
-    private function isKept(Expr $stack, ?Node $parent, ?Node $outer): bool
+    private function isKept(Expr $stack, array $parents): bool
     {
+        [$parent, $outer] = [...$parents, null, null];
         if (($stack instanceof Expr\CallLike && $stack->isFirstClassCallable()) || ($parent instanceof Expr && in_array($stack, ObjectFlow::yielded($parent), true) && !$parent instanceof Expr\Assign && !$parent instanceof Expr\AssignRef && !$parent instanceof Expr\AssignOp)) {
             return !$stack instanceof Expr\CallLike || !$stack->isFirstClassCallable();
         }
 
         return match (true) {
             $parent instanceof Stmt\Expression, $parent instanceof Stmt\Unset_, $parent instanceof Expr\Isset_, $parent instanceof Expr\Empty_, $parent instanceof Expr\BooleanNot, $parent instanceof Expr\Cast\Bool_,
+            $parent instanceof Stmt\Echo_, $parent instanceof Expr\Print_, $parent instanceof Expr\Cast\Int_, $parent instanceof Expr\Cast\Double, $parent instanceof Expr\Cast\String_, $parent instanceof Node\Scalar\InterpolatedString, $parent instanceof Expr\Instanceof_,
             $parent instanceof Stmt\If_, $parent instanceof Stmt\ElseIf_, $parent instanceof Stmt\While_, $parent instanceof Expr\Ternary => true,
             $parent instanceof Expr\BinaryOp => !$parent instanceof Expr\BinaryOp\Plus && !$parent instanceof Expr\BinaryOp\Pipe,
             $parent instanceof Expr\Assign, $parent instanceof Expr\AssignOp\Coalesce => $parent->var === $stack || ($this->isFunction && $parent->var instanceof Expr\Variable && is_string($parent->var->name)),
@@ -265,9 +239,23 @@ final class TraceFlow
             $parent instanceof Node\Param => $parent->var === $stack && !$parent->byRef,
             $parent instanceof Stmt\Foreach_ => !$parent->byRef && $this->isFunction && $parent->valueVar instanceof Expr\Variable && is_string($parent->valueVar->name)
                 && ($parent->keyVar === null || ($parent->keyVar instanceof Expr\Variable && is_string($parent->keyVar->name))),
+            $parent instanceof Stmt\Return_, $parent instanceof Expr\ArrowFunction => self::isReturnedTyped($parents),
             $parent instanceof Node\Arg => $outer instanceof Expr\FuncCall && !$parent->unpack && $this->keepsArgument($outer),
             default => false,
         };
+    }
+
+    /**
+     * Tells whether a value is returned as a type that excludes a stack and everything whose type would not tell what it is.
+     *
+     * @param list<Node> $parents Nodes the value is in.
+     * @return bool True when the function declares such a type.
+     */
+    private static function isReturnedTyped(array $parents): bool
+    {
+        $function = current(array_filter($parents, static fn (Node $parent): bool => $parent instanceof Node\FunctionLike));
+
+        return $function !== false && $function->getReturnType() !== null && !ClassFamily::isOpen($function->getReturnType());
     }
 
     /**

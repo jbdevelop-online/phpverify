@@ -801,7 +801,7 @@ final class RunnerTest extends TestCase
     public function testLostClassTrustNamesItsCause(): void
     {
         $reader = "<?php\nnamespace Shop;\nuse PHPVerify\\Ensures;\nfinal class Purse {\n    private int \$n;\n    #[Ensures('\$this->n === 0')]\n    public function __construct() { \$this->n = 0; }\n    #[Ensures('\$result === \$this->n')]\n    public function n(): int { return \$this->n; }\n}\n";
-        $this->files(['src/Purse.php' => $reader, 'src/plain.php' => '<?php function plain(): void {}', 'src/zero/Dispatch.php' => "<?php\nnamespace Shop;\n\nfunction dispatch(callable \$f, object \$o): mixed\n{\n    return \$f(\$o);\n}\n\nfunction each(object \$o): void { \\array_walk(\$o, 'trim'); }\n", 'src/zero/Hold.php' => "<?php\nnamespace Shop;\nfunction hold(Purse \$p): array { return [\$p]; }\n", 'src/zero/Wrap.php' => "<?php\nreturn new \\ArrayObject(\$argv);\n"]);
+        $this->files(['src/Purse.php' => $reader, 'src/plain.php' => '<?php function plain(): void {}', 'src/zero/Dispatch.php' => "<?php\nnamespace Shop;\n\nfunction dispatch(callable \$f, object \$o): void\n{\n    \$f(\$o);\n}\n\nfunction each(object \$o): void { \\array_walk(\$o, 'trim'); }\n", 'src/zero/Hold.php' => "<?php\nnamespace Shop;\nfunction hold(Purse \$p): array { return [\$p]; }\n", 'src/zero/Wrap.php' => "<?php\nreturn new \\ArrayObject(\$argv);\n"]);
 
         self::assertSame(0, $this->execute(['src/Purse.php', 'src/plain.php'])[0]);
         [$exit, $output] = $this->execute(['src']);
