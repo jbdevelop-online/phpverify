@@ -53,11 +53,18 @@ final class ObjectFlow
 
     private bool $hasNested = false;
 
+    /** @var array<string, string|null> Classes of the parameters of the current unit that only receive calls, by name; null where they are not certain. */
+    private array $declared = [];
+
+    /** Whether the source gives the name of an exception away, so that code may create one by a computed name. */
+    private readonly bool $isNamed;
+
     /**
      * @param SourceCode $source Analysed source.
      * @param ClassFamily $family Names of the class.
+     * @param ExceptionUse|null $exceptions Tells what code does with exceptions, when the objects are these.
      */
-    public function __construct(private readonly SourceCode $source, private readonly ClassFamily $family)
+    public function __construct(private readonly SourceCode $source, private readonly ClassFamily $family, private readonly ?ExceptionUse $exceptions = null)
     {
         $named = fn (array $members): array => array_map(static fn (array $some): bool => true, array_filter($members, fn (array $some): bool => array_filter($some, fn (MemberData $member): bool => $family->isNamedBy($member->type, $member->class)) !== []));
         $properties = $named($source->properties());
@@ -69,6 +76,7 @@ final class ObjectFlow
         }
         $this->properties = $properties === [] ? [] : [...$properties, '' => true];
         $this->returning = $returning === [] ? [] : [...$returning, '' => true];
+        $this->isNamed = $exceptions !== null && $this->givesName();
     }
 
     /**
@@ -87,7 +95,7 @@ final class ObjectFlow
         }
         foreach ($this->source->strings() as $text => $string) {
             $member = substr((string) strrchr(":{$text}", ':'), 1);
-            if ($this->family->isNamedIn((string) $text) || ($member !== '' && isset($this->returning[$member]))) {
+            if (($this->exceptions === null && $this->family->isNamedIn((string) $text)) || ($member !== '' && isset($this->returning[$member]))) {
                 return $string;
             }
         }
@@ -100,7 +108,7 @@ final class ObjectFlow
         }
         $accessed = [...array_change_key_case($this->properties), ...$this->returning];
         foreach ($this->source->units() as $unit) {
-            if ($this->family->runs($unit->class) || $this->family->isMentioned($unit->names) || array_intersect_key($unit->members, $accessed) !== []) {
+            if ($this->isNamed || isset($unit->names['set_exception_handler']) || $this->family->runs($unit->class) || $this->family->isMentioned($unit->names) || array_intersect_key($unit->members, $accessed) !== []) {
                 $escape = $this->escapeFrom($unit);
                 if ($escape !== null) {
                     return $escape;
@@ -123,7 +131,7 @@ final class ObjectFlow
         $nodes = $unit->nodes();
         $this->isFunction = $unit->isFunction;
         $this->hasNested = $finder->findFirst($nodes, static fn (Node $node): bool => $node instanceof Stmt\ClassLike) !== null;
-        $this->variables = $this->arrays = $this->shared = [];
+        $this->variables = $this->arrays = $this->shared = $this->declared = [];
         $writes = [];
         foreach ($finder->findInstanceOf($nodes, Node::class) as $node) {
             $this->share($node);
@@ -136,6 +144,7 @@ final class ObjectFlow
                 default => null,
             };
         }
+        $this->declared = $this->exceptions === null ? [] : $this->receivers($nodes, $unit->class);
         do {
             $known = count($this->variables) + count($this->arrays);
             foreach ($writes as [$variable, $value]) {
@@ -180,6 +189,38 @@ final class ObjectFlow
         if ($mayHold && $variable instanceof Expr\Variable && is_string($variable->name)) {
             $this->variables[$variable->name] = true;
         }
+    }
+
+    /**
+     * Finds the classes of the parameters whose value nothing replaces, since they only receive calls and accesses.
+     *
+     * @param list<Node> $nodes Code of the unit.
+     * @param string $class Class-like whose code this is.
+     * @return array<string, string|null> Lower-case class names by parameter; null for one that another parameter shares its name with.
+     */
+    private function receivers(array $nodes, string $class): array
+    {
+        $finder = new NodeFinder();
+        $classes = $uses = [];
+        foreach ($finder->findInstanceOf($nodes, Node::class) as $node) {
+            if ($node instanceof Node\Param && $node->var instanceof Expr\Variable && is_string($node->var->name)) {
+                $type = $node->type instanceof Node\NullableType ? $node->type->type : $node->type;
+                $known = $type instanceof Node\Name && !$node->variadic && !$node->byRef ? $this->named($type, $class) : null;
+                $classes[$node->var->name] = array_key_exists($node->var->name, $classes) && $classes[$node->var->name] !== $known ? null : $known;
+            }
+            $plain = match (true) {
+                $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall, $node instanceof Expr\PropertyFetch, $node instanceof Expr\NullsafePropertyFetch, $node instanceof Node\Param => $node->var,
+                $node instanceof Node\ClosureUse && !$node->byRef => $node->var,
+                default => null,
+            };
+            foreach (['+' => $node, '-' => $plain] as $sign => $variable) {
+                if ($variable instanceof Expr\Variable && is_string($variable->name)) {
+                    $uses[$variable->name] = ($uses[$variable->name] ?? 0) + ($sign === '+' ? 1 : -1);
+                }
+            }
+        }
+
+        return array_filter($classes, static fn (string|int $name): bool => ($uses[$name] ?? 0) === 0, ARRAY_FILTER_USE_KEY);
     }
 
     /**
@@ -271,7 +312,12 @@ final class ObjectFlow
      */
     private function givesAway(Node $node, array $parents, string $class): bool
     {
+        if ($this->exceptions !== null && ($this->exceptions->isHandledUntyped($node, $class) || $this->mayAskForStack($node, $class))) {
+            return true;
+        }
+
         return match (true) {
+            $this->exceptions !== null && ($node instanceof Expr\ClassConstFetch || $node instanceof Node\Scalar\MagicConst) => false,
             $node instanceof Expr\ClassConstFetch => $node->name instanceof Node\Identifier && $node->name->toLowerString() === 'class'
                 && ($node->class instanceof Expr ? $this->mayHold($node->class, $class) : $this->family->creates($node->class, $class))
                 && !($parents[0] ?? null) instanceof Expr\BinaryOp\Identical && !($parents[0] ?? null) instanceof Expr\BinaryOp\NotIdentical,
@@ -280,10 +326,55 @@ final class ObjectFlow
             $node instanceof Expr\CallLike && $node->isFirstClassCallable() => match (true) {
                 $node instanceof Expr\FuncCall => $this->returning !== [] && (!$node->name instanceof Node\Name || isset($this->returning[strtolower($node->name->getLast())])),
                 $node instanceof Expr\New_ => false,
-                default => $this->mayReturn($node->name),
+                default => $this->mayReturn($node->name) || $this->exceptions?->yields($node) === true,
             },
             default => false,
         };
+    }
+
+    /**
+     * Tells whether code calls a method of an exception by a computed name, which may be one returning its call stack or the previous exception.
+     *
+     * @param Node $node Any node.
+     * @param string $class Class-like whose code this is.
+     * @return bool True when it may.
+     */
+    private function mayAskForStack(Node $node, string $class): bool
+    {
+        $receiver = match (true) {
+            $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall => $node->var,
+            $node instanceof Expr\StaticCall => $node->class,
+            default => null,
+        };
+
+        return $receiver !== null && ComputedName::mayCall($node->name, [...TraceFlow::SOURCES, 'getprevious'])
+            && ($receiver instanceof Expr ? $this->mayHold($receiver, $class) : $this->family->runs($class) && $this->family->isNamedBy($receiver, $class));
+    }
+
+    /**
+     * Tells whether the source has the name of a class as a value.
+     *
+     * @return bool True for a string, for `Name::class` and where code that uses such objects asks for the class of any.
+     */
+    private function givesName(): bool
+    {
+        foreach (array_keys($this->source->strings()) as $text) {
+            if (ClassFamily::isExceptionName((string) $text) || $this->family->isNamedIn((string) $text)) {
+                return true;
+            }
+        }
+        $gives = fn (Node $node): bool => match (true) {
+            $node instanceof Expr\ClassConstFetch => $node->name instanceof Node\Identifier && $node->name->toLowerString() === 'class' && ($node->class instanceof Expr || $node->class->isSpecialClassName() || $this->family->creates($node->class, '')),
+            $node instanceof Expr\FuncCall => $node->name instanceof Node\Name && in_array(strtolower($node->name->getLast()), ['get_class', 'get_called_class', 'get_parent_class', 'get_debug_type'], true),
+            default => $node instanceof Node\Scalar\MagicConst\Class_,
+        };
+        foreach ($this->source->units() as $unit) {
+            if (($this->family->isMentioned($unit->names) || $this->family->runs($unit->class)) && (new NodeFinder())->findFirst($unit->nodes(), $gives) !== null) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -298,6 +389,9 @@ final class ObjectFlow
         $yielded = self::yielded($value);
         if ($yielded !== []) {
             return array_filter($yielded, fn (Expr $result): bool => $this->mayHold($result, $class)) !== [];
+        }
+        if ($this->isNamed && $this->exceptions?->creates($value) === true) {
+            return true;
         }
 
         return match (true) {
@@ -366,7 +460,7 @@ final class ObjectFlow
      */
     private function isForeign(Expr $value, string $class): bool
     {
-        if (!$this->family->hasForeignCode) {
+        if ($this->exceptions === null ? !$this->family->hasForeignCode : !$this->exceptions->yields($value)) {
             return false;
         }
         $receiver = $value instanceof Expr\StaticCall || $value instanceof Expr\StaticPropertyFetch ? $value->class : $value->var;
@@ -405,6 +499,9 @@ final class ObjectFlow
     private function isKept(Expr $value, array $parents, string $class): bool
     {
         $parent = $parents[0] ?? null;
+        if ($this->exceptions?->isKept($value, $parents, fn (Expr $receiver): ?string => $this->classOf($receiver, $class), $class) === true) {
+            return true;
+        }
 
         return match (true) {
             $parent instanceof Stmt\Expression, $parent instanceof Stmt\Echo_, $parent instanceof Stmt\Unset_, $parent instanceof Stmt\If_, $parent instanceof Stmt\ElseIf_, $parent instanceof Stmt\While_,
@@ -612,6 +709,9 @@ final class ObjectFlow
         }
         if ($receiver instanceof Expr\Variable && $receiver->name === 'this') {
             return ($this->source->classes()[$class][0] ?? null) instanceof Stmt\Trait_ ? null : $class;
+        }
+        if ($receiver instanceof Expr\Variable && is_string($receiver->name)) {
+            return $this->declared[$receiver->name] ?? null;
         }
         $isOwn = $receiver instanceof Expr\PropertyFetch && $receiver->var instanceof Expr\Variable && $receiver->var->name === 'this' && $receiver->name instanceof Node\Identifier;
         $property = $isOwn ? $this->member($this->source->properties()[$receiver->name->toString()] ?? [], $class) : null;

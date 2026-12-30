@@ -13,6 +13,9 @@ use PhpParser\Node\Stmt;
  */
 final readonly class ClassFamily
 {
+    /** Classes of PHP whose objects hold a call stack, and by the custom of naming them those of packages. */
+    private const string EXCEPTION = '~(?:exception|error|^throwable|^soapfault)$~';
+
     /** Types that admit objects without naming their class. */
     private const array OPEN = ['mixed', 'object', 'iterable', 'callable'];
 
@@ -31,15 +34,16 @@ final readonly class ClassFamily
     /**
      * @param SourceCode $source Analysed source.
      * @param string $class Lower-case fully qualified class name.
+     * @param list<string> $others Lower-case names of classes whose objects are followed together with those of this one.
      */
-    public function __construct(SourceCode $source, public string $class)
+    public function __construct(SourceCode $source, public string $class, array $others = [])
     {
         $classes = $source->classes();
-        $this->created = self::closure([$class], static fn (string $name): array => array_keys(array_filter($classes, static fn (array $declarations): bool => array_filter($declarations, static fn (Stmt\ClassLike $declaration): bool => $declaration instanceof Stmt\Class_ && $declaration->extends?->toLowerString() === $name) !== [])));
+        $this->created = self::closure([$class, ...$others], static fn (string $name): array => array_keys(array_filter($classes, static fn (array $declarations): bool => array_filter($declarations, static fn (Stmt\ClassLike $declaration): bool => ($declaration instanceof Stmt\Class_ && $declaration->extends?->toLowerString() === $name)
+            || ($declaration instanceof Stmt\Interface_ && $declaration->extends !== [] && in_array($name, self::names($declaration->extends), true))) !== [])));
         $this->types = self::closure(array_map(strval(...), array_keys($this->created)), static fn (string $name): array => self::names(array_merge(...array_map(static fn (Stmt\ClassLike $declaration): array => match (true) {
-            $declaration instanceof Stmt\Class_ => [...$declaration->extends === null ? [] : [$declaration->extends], ...$declaration->implements],
-            $declaration instanceof Stmt\Interface_ => $declaration->extends,
-            default => [],
+            $declaration instanceof Stmt\Class_ => [...self::extended($declaration), ...$declaration->implements],
+            default => self::extended($declaration),
         }, $classes[$name] ?? []))));
         $this->code = self::closure(array_map(strval(...), array_keys($this->types)), static fn (string $name): array => self::names(array_merge(...array_map(
             static fn (Stmt\ClassLike $declaration): array => array_merge(...array_map(static fn (Stmt\TraitUse $use): array => $use->traits, $declaration->getTraitUses())),
@@ -51,6 +55,36 @@ final readonly class ClassFamily
         ), array_keys($this->types)));
         $traits = array_diff_key($this->code, $this->types);
         $this->hasForeignCode = array_diff_key(array_fill_keys(array_filter($extended), true) + $traits, $classes) !== [];
+    }
+
+    /**
+     * Makes the family of everything that can be thrown.
+     *
+     * @param SourceCode $source Analysed source.
+     * @return self Family of PHP's exceptions, those of the source, and undeclared classes that the source throws, catches or names as exceptions.
+     */
+    public static function ofExceptions(SourceCode $source): self
+    {
+        $names = array_merge(...array_map(static fn (Data\CodeUnitData $unit): array => $unit->names, $source->units()));
+        $named = array_filter(array_map(strval(...), array_keys($names)), static fn (string $name): bool => preg_match(self::EXCEPTION, $name) === 1);
+        $extended = array_filter(self::names(array_merge(...array_map(self::extended(...), array_merge(...array_values($source->classes()))))), static fn (string $name): bool => preg_match(self::EXCEPTION, $name) === 1);
+
+        return new self($source, 'throwable', [...array_values(array_filter([...$named, ...$extended], static fn (string $name): bool => !isset($source->classes()[$name]))), ...array_map(strval(...), array_keys($source->thrown()))]);
+    }
+
+    /**
+     * Lists what a class or interface extends.
+     *
+     * @param Stmt\ClassLike $declaration Declaration.
+     * @return list<Name> Resolved names.
+     */
+    private static function extended(Stmt\ClassLike $declaration): array
+    {
+        return match (true) {
+            $declaration instanceof Stmt\Class_ => $declaration->extends === null ? [] : [$declaration->extends],
+            $declaration instanceof Stmt\Interface_ => array_values($declaration->extends),
+            default => [],
+        };
     }
 
     /**
@@ -150,6 +184,17 @@ final readonly class ClassFamily
         }
 
         return false;
+    }
+
+    /**
+     * Tells whether a string is the name of an exception, by the custom of naming them.
+     *
+     * @param string $text Lower-case text.
+     * @return bool True for a class name on its own.
+     */
+    public static function isExceptionName(string $text): bool
+    {
+        return preg_match('~^[\\\\\w\x80-\xff]+$~', $text) === 1 && preg_match(self::EXCEPTION, ltrim($text, '\\')) === 1;
     }
 
     /**

@@ -38,17 +38,21 @@ final class TraceFlow
 
     private bool $isFunction = true;
 
+    private ComputedName $names;
+
     /**
      * Finds where an object may be taken from a stack.
      *
      * @param CodeUnitData $unit Code obtaining stacks.
+     * @param ComputedName $names Tells which names the code puts together.
      * @return Node|null Expression obtaining the stack that is used so, or null when none is.
      */
-    public function reveals(CodeUnitData $unit): ?Node
+    public function reveals(CodeUnitData $unit, ComputedName $names): ?Node
     {
         $finder = new NodeFinder();
         $nodes = $unit->nodes();
-        $source = $finder->findFirst($nodes, static fn (Node $node): bool => self::calls($node, self::SOURCES));
+        $this->names = $names;
+        $source = $finder->findFirst($nodes, $this->isSource(...));
         if ($source === null) {
             return null;
         }
@@ -83,6 +87,34 @@ final class TraceFlow
         }
 
         return null;
+    }
+
+    /**
+     * Tells whether a node may return a stack.
+     *
+     * @param Node $node Any node.
+     * @return bool True for a call of a function or method doing so, also by a name that the code puts together.
+     */
+    private function isSource(Node $node): bool
+    {
+        if (self::calls($node, self::SOURCES)) {
+            return true;
+        }
+        $called = self::isFollowed($node) ? ($node->name instanceof Expr ? $node->name : ($node->getArgs()[0] ?? null)?->value) : null;
+
+        return $called !== null && $this->names->mayBe($called, self::SOURCES);
+    }
+
+    /**
+     * Tells whether a node calls a function by a value and returns what this function returns.
+     *
+     * @param Node $node Any node.
+     * @return bool True for `$function()` and `call_user_func($function)`.
+     */
+    public static function isFollowed(Node $node): bool
+    {
+        return $node instanceof Expr\FuncCall && !$node->isFirstClassCallable()
+            && ($node->name instanceof Expr || in_array(self::functionOfPhp($node), ['call_user_func', 'call_user_func_array'], true));
     }
 
     /**
@@ -123,7 +155,7 @@ final class TraceFlow
     private function parts(Expr $value): array
     {
         return match (true) {
-            self::calls($value, self::SOURCES) => [TracePartEnum::Stack->name => TracePartEnum::Stack],
+            $this->isSource($value) => [TracePartEnum::Stack->name => TracePartEnum::Stack],
             $value instanceof Expr\Variable => is_string($value->name) ? $this->variables[$value->name] ?? [] : [],
             $value instanceof Expr\ArrayDimFetch => self::each($this->parts($value->var), static fn (TracePartEnum $part): ?TracePartEnum => $part->element(self::text($value->dim))),
             $value instanceof Expr\FuncCall => $this->partsOfResult($value),

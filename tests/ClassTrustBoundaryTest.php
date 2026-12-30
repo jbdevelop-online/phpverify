@@ -453,6 +453,138 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         self::assertStringContainsString('taken from a call stack', $result->message);
     }
 
+    #[DataProvider('exceptions')]
+    #[DataProvider('computedNames')]
+    public function testArgumentsHeldByAnExceptionOrAComputedCallStackCanBeReached(string $code): void
+    {
+        $this->testObjectsThatEscapeTheirTypeCanBeReached("function fail(Purse \$p): never { throw new \\LogicException(); } {$code}");
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function exceptions(): iterable
+    {
+        $caught = static fn (string $body, string $before = ''): string => "{$before} function attack(Purse \$p): void { try { fail(\$p); } catch (\\LogicException \$e) { {$body} } }";
+
+        yield 'array cast' => [$caught('reach((array) $e);')];
+        yield 'mangled properties' => [$caught('reach(\get_mangled_object_vars($e));')];
+        yield 'reflection of the property' => [$caught('reach((new \ReflectionProperty(\Exception::class, "tr"."ace"))->getValue($e));')];
+        yield 'computed method' => [$caught('$m = \strrev("ecarTteg"); reach($e->$m());')];
+        yield 'settype' => [$caught('\settype($e, "array"); reach($e);')];
+        yield 'array_walk' => [$caught('$w = "array"."_walk"; $w($e, function ($v) { reach($v); });')];
+        yield 'walk named' => [$caught('\array_walk($e, function ($v) { reach($v); });')];
+        yield 'ArrayObject' => [$caught('reach((new \ArrayObject($e))->getArrayCopy());')];
+        yield 'array functions over an exception' => [$caught('\reset($e); while (($k = \key($e)) !== null) { reach(\current($e)); \next($e); }')];
+        yield 'cast in other function' => [$caught('look($e);', 'function look(mixed $x): void { reach((array) $x); }')];
+        yield 'exception in array' => [$caught('look(["e" => $e]);', 'function look(array $x): void { reach((array) $x["e"]); }')];
+        yield 'closure of a function returning one' => ['function attack(Purse $p): void { $f = made(...); reach((array) $f($p)); } function made(Purse $p): \LogicException { return new \LogicException(); }'];
+        yield 'class name read from an exception' => [$caught('reach((array) make($e::class, $p));', 'function make(string $c, Purse $p): object { return new $c(); }')];
+        yield 'class name read by a function' => [$caught('reach((array) make(\get_class($e), $p));', 'function make(string $c, Purse $p): object { return new $c(); }')];
+        yield 'created by reflection' => ['function attack(Purse $p): void { reach((array) (new \ReflectionClass("LogicException"))->newInstance()); }'];
+        yield 'previous' => [$caught('$q = new \RuntimeException("", 0, $e); reach((array) $q->getPrevious());')];
+        yield 'new exception' => ['function attack(Purse $p): void { reach((array) new \Exception()); }'];
+        yield 'own exception' => ['final class Failed extends \Exception { public function all(): array { return (array) $this; } } function attack(Purse $p): void { reach((new Failed())->all()); }'];
+        yield 'by name' => ['function attack(Purse $p): void { $c = "Exception"; reach((array) new $c()); }'];
+        yield 'var in property' => [$caught('Box::$e = $e; reach((array) Box::$e);', 'final class Box { public static $e; }')];
+        yield 'list of prev' => [$caught('foreach ([$e] as $x) { reach((array) $x); }')];
+        yield 'closure of the method returning the previous one' => [$caught('$f = (new \RuntimeException("", 0, $e))->getPrevious(...); reach((array) $f());')];
+        yield 'previous one by a computed name' => [$caught('$n = \strrev("suoiver"); reach((array) (new \RuntimeException("", 0, $e))->{"getP{$n}"}());')];
+        yield 'iterate prev loop' => [$caught('$q = new \RuntimeException("", 0, $e); do { $l = $q; } while ($q = $q->getPrevious()); reach((array) $l);')];
+        yield 'container' => [$caught('$a = new \ArrayObject(); $a->append($e); foreach ($a as $x) { reach((array) $x); }')];
+        yield 'spl stack typed param' => [$caught('put(new \SplStack(), $e);', 'function put(\SplStack $s, \Exception $e): void { $s->push($e); reach((array) $s->pop()); }')];
+        yield 'array_push' => [$caught('$a = []; \array_push($a, $e); reach((array) $a[0]);')];
+        yield 'closure returns' => [$caught('$f = fn () => $e; reach((array) $f());')];
+        yield 'generator' => [$caught('foreach (gen($e) as $x) { reach((array) $x); }', 'function gen(\Exception $e): \Generator { yield $e; }')];
+        yield 'static prop typed' => [$caught('Box::$e = $e; reach((array) Box::$e);', 'final class Box { public static \Exception $e; }')];
+        yield 'custom name' => ['final class Oops extends \LogicException {} function attack(Purse $p): void { try { bad($p); } catch (Oops $o) { reach((array) $o); } } function bad(Purse $p): never { throw new Oops(); }'];
+        yield 'interface name' => ['interface Trouble extends \Throwable {} final class Oops extends \LogicException implements Trouble {} function attack(Purse $p): void { try { bad($p); } catch (\LogicException $o) { look($o); } } function look(Trouble $t): void { reach((array) $t); } function bad(Purse $p): never { throw new Oops(); }'];
+        yield 'computed prefix' => [$caught('$n = \implode("", ["Tr", "ace"]); reach($e->{"get" . $n}());')];
+        yield 'computed on this' => ['final class Oops extends \LogicException { public function all(): mixed { $m = \strrev("ecarTteg"); return $this->$m(); } } function attack(Purse $p): void { reach((new Oops())->all()); }'];
+        yield 'string static' => [$caught('reach(\call_user_func([$e, \strrev("ecarTteg")]));')];
+        yield 'destructured' => [$caught('[$x] = [$e]; reach((array) $x);')];
+        yield 'compact' => [$caught('reach((array) \compact("e")["e"]);')];
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function computedNames(): iterable
+    {
+        yield 'computed function' => ['function attack(Purse $p): void { $m = \strrev("ecartkcab_gubed"); reach($m()); }'];
+        yield 'call_user_func text' => ['function attack(Purse $p): void { $m = \strrev("ecartkcab_gubed"); reach(\call_user_func($m)); }'];
+        yield 'text to callable param' => ['function go(callable $f): void { reach($f()); } function attack(Purse $p): void { go(\strrev("ecartkcab_gubed")); }'];
+        yield 'text closure' => ['function attack(Purse $p): void { $m = \strrev("ecartkcab_gubed"); $f = $m(...); reach($f()); }'];
+        yield 'reflfunction' => ['function attack(Purse $p): void { $m = \strrev("ecartkcab_gubed"); reach((new \ReflectionFunction($m))->invoke()); }'];
+        yield 'concat assign' => ['function attack(Purse $p): void { $m = "debug_"; $m .= \strrev("ecartkcab"); reach($m()); }'];
+        yield 'interpolated' => ['function attack(Purse $p): void { $x = \strrev("ecart"); $m = "debug_back{$x}"; $t = $m(); reach($t); }'];
+        yield 'array_map text' => ['function attack(Purse $p): void { reach(\array_map(\strrev("ecartkcab_gubed"), [1])); }'];
+        yield 'fromCallable' => ['function attack(Purse $p): void { $f = \Closure::fromCallable(\strrev("ecartkcab_gubed")); reach($f()); }'];
+        yield 'untyped called param' => ['function go($f) { reach($f()); } function attack(Purse $p): void { go(f: \strrev("ecartkcab_gubed")); }'];
+        yield 'ctor callable' => ['final class Go { public function __construct(private $f) {} public function run(): void { reach(($this->f)()); } } function attack(Purse $p): void { (new Go(\strrev("ecartkcab_gubed")))->run(); }'];
+        yield 'ctor callable typed' => ['final class Go { public function __construct(callable $f) { reach($f()); } } function attack(Purse $p): void { new Go(\strrev("ecartkcab_gubed")); }'];
+        yield 'variadic call' => ['function attack(Purse $p): void { $m = [\strrev("ecartkcab_gubed")]; reach(\call_user_func(...$m)); }'];
+        yield 'array element name' => ['function attack(Purse $p): void { $m = [\strrev("ecartkcab_gubed")]; reach($m[0]()); }'];
+        yield 'parameter of a closure' => ['function attack(Purse $p): void { (function ($f) { reach($f()); })(\strrev("ecartkcab_gubed")); }'];
+        yield 'parameter of a closure in a variable' => ['function attack(Purse $p): void { $g = fn (int $n, $f) => reach($f()); $g(1, \strrev("ecartkcab_gubed")); }'];
+        yield 'parameter of a closure given to a function' => ['function attack(Purse $p): void { \array_map(fn ($f) => reach($f()), [\strrev("ecartkcab_gubed")]); }'];
+        yield 'destructured name' => ['function attack(Purse $p): void { [$a, [$f]] = [1, [\strrev("ecartkcab_gubed")]]; reach($f()); }'];
+        yield 'name in a loop' => ['function attack(Purse $p): void { foreach ([\strrev("ecartkcab_gubed")] as $f) { reach($f()); } }'];
+        yield 'name split off a text' => ['function attack(Purse $p): void { $f = \explode("|", "x|debug_backtrace")[1]; reach($f()); }'];
+        yield 'name selected from an array' => ['function attack(Purse $p): void { $f = \current(\array_reverse([\strrev("ecartkcab_gubed")])); reach($f()); }'];
+        yield 'name received by PHP' => ['function attack(Purse $p): void { $_GET["f"] = \hex2bin("64656275675f6261636b7472616365"); run(); } function run(): void { reach($_GET["f"]()); }'];
+        yield 'parameter destructured and called' => ['function go(array $h): void { [$f] = $h; reach($f()); } function attack(Purse $p): void { go([\strrev("ecartkcab_gubed")]); }'];
+        yield 'returned name' => ['function name(): string { return \strrev("ecartkcab_gubed"); } function attack(Purse $p): void { $m = name(); reach($m()); }'];
+        yield 'property assigned' => ['final class Go { private $f; public function set(): void { $this->f = \strrev("ecartkcab_gubed"); } public function run(): void { reach(($this->f)()); } } function attack(Purse $p): void { $g = new Go(); $g->set(); $g->run(); }'];
+        yield 'property array' => ['final class Go { private array $f = []; public function set(): void { $this->f["a"] = \strrev("ecartkcab_gubed"); } public function run(): void { reach($this->f["a"]()); } } function attack(Purse $p): void { $g = new Go(); $g->set(); $g->run(); }'];
+        yield 'method name result' => ['final class N { public function get(): string { return \strrev("ecartkcab_gubed"); } } function attack(Purse $p): void { reach((new N())->get()()); }'];
+        yield 'forwarded twice' => ['function one($f) { two($f); } function two($f) { reach($f()); } function attack(Purse $p): void { one(\strrev("ecartkcab_gubed")); }'];
+        yield 'local copy' => ['function one($f) { $g = $f; reach($g()); } function attack(Purse $p): void { one(\strrev("ecartkcab_gubed")); }'];
+        yield 'setter' => ['final class Go { private $f; public function set($f): void { $this->f = $f; } public function run(): void { reach(($this->f)()); } } function attack(Purse $p): void { $g = new Go(); $g->set(\strrev("ecartkcab_gubed")); $g->run(); }'];
+    }
+
+    #[DataProvider('exceptionsOfPackages')]
+    public function testExceptionThatCodeOutsideTheSourceMayMakeOrReturnCostsTrust(string $code): void
+    {
+        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => "<?php {$code} function use_it(array \$a, callable \$c, \$o): void { \$c(\$o, 1); }"])['Purse::n'];
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('an exception holding one', $result->message);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function exceptionsOfPackages(): iterable
+    {
+        yield 'result of a package given one' => ['function f(\Throwable $e): array { return \Vendor\Collection::of([$e])->all(); }'];
+        yield 'interface that only packages implement' => ['interface Trouble extends \Throwable {} function f(Trouble $t): array { return (array) $t; }'];
+        yield 'caught class with another name' => ['function f(): array { try { g(); } catch (\Vendor\Failure $f) { return (array) $f; } return []; } function g(): void {}'];
+    }
+
+    #[DataProvider('untypedHandlers')]
+    public function testExceptionGivenToAHandlerWithoutATypeCostsTrust(string $handler): void
+    {
+        $code = self::SUPPORT . 'function reach(mixed $o): void { if (\is_iterable($o)) { foreach ($o as $x) { reach($x); } } $f = "array" . "_walk"; if ($o instanceof Purse) { $f($o, "smash"); } } final class H { public static function on($e): void { reach((array) $e); } } function on($e): void { reach((array) $e); } '
+            . "function boom(Purse \$p): void { \\set_exception_handler({$handler}); throw new \\LogicException(); }";
+        self::assertSame('-1', $this->outputOf(self::PURSE . $code . ' $p = new Purse(5); \register_shutdown_function(function () use ($p) { echo $p->n(); }); boom($p);'));
+
+        self::assertSame(VerificationStatus::Unknown, $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => "<?php {$code}"])['Purse::n']->status);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function untypedHandlers(): iterable
+    {
+        yield 'function' => ['"on"'];
+        yield 'method' => ['[H::class, "on"]'];
+        yield 'named method' => ['"H::on"'];
+        yield 'first-class callable' => ['H::on(...)'];
+        yield 'closure' => ['function ($e) { reach((array) $e); }'];
+        yield 'computed name' => ['\strrev("no")'];
+    }
+
+    public function testOwnFunctionNamedAsOneThatDescribesAnObjectIsNotTakenForIt(): void
+    {
+        $lib = 'namespace Lib; function get_class($x): string { reach((array) $x); return ""; } function reach(mixed $o): void { if (\is_iterable($o)) { foreach ($o as $x) { reach($x); } } $f = "array" . "_walk"; if ($o instanceof \Purse) { $f($o, "smash"); } } function fail(\Purse $p): never { throw new \LogicException(); } function run(\Purse $p): void { try { fail($p); } catch (\LogicException $e) { get_class($e); } }';
+        self::assertSame('-1', $this->outputOf(self::PURSE . self::SUPPORT . 'eval(' . var_export($lib, true) . '); $p = new Purse(5); \Lib\run($p); echo $p->n();'));
+
+        self::assertSame(VerificationStatus::Unknown, $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => "<?php {$lib}"])['Purse::n']->status);
+    }
+
     #[DataProvider('kept')]
     public function testObjectsWhoseTypeIsAlwaysDeclaredStayTrusted(string $code): void
     {
@@ -479,6 +611,16 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'call stack that is only counted and described' => ['function depth(Purse $p, \Throwable $e): array { $t = $e->getTrace(); $files = []; foreach ($t as $i => $call) { $files[] = ($call["file"] ?? "") . ":" . $call["line"]; } return [\count($e->getTrace()), $t === [], $files, $e->getTrace()[0]["function"] ?? null, \array_column(\array_slice($t, 1), "file"), \count(\debug_backtrace()), $p->n()]; }'];
         yield 'files and lines of a call stack in variables and selections' => ['function depth(Purse $p, \Throwable $e): array { $first = \array_slice($e->getTrace(), 0, 3); $call = \end($first); $line = $call["line"] ?? 0; [$file] = [$e->getTrace()[1]["file"] ?? ""]; $names = \array_column(\array_reverse($e->getTrace()), "function"); return [$line, $file, $names, \count($call["args"] ?? []), $p->n()]; }'];
         yield 'method of another meaning beside a call stack' => ['function depth(Purse $p, \Throwable $e, array $rows): array { $file = $rows["args"]["file"] ?? null; return [$file, $e->getTrace()[0]["file"], \array_column($rows, "args"), $p->n()]; }'];
+        yield 'exception that is logged and wrapped' => ['namespace App; use Psr\Log\LoggerInterface; final class S { public function __construct(private LoggerInterface $l) {} public function run(\Purse $p): int { try { return $p->n(); } catch (\RuntimeException $e) { $this->l->error("failed: {$e->getMessage()}", ["exception" => $e, "line" => $e->getLine()]); throw new \DomainException("x", 1, $e); } } }'];
+        yield 'exception given to a logger, a facade and a helper' => ['namespace App; use Psr\Log\LoggerInterface; use Vendor\Log; function f(LoggerInterface $l): void { try { g(); } catch (\Throwable $e) { $l->error("x", ["e" => $e]); Log::error($e); \report($e); report($e); } } function g(): void {}'];
+        yield 'exception of the source' => ['namespace App; final class Failed extends \RuntimeException { public static function because(string $r, ?\Throwable $p = null): self { return new self($r, 0, $p); } public function __construct(string $m, int $c = 0, ?\Throwable $p = null) { parent::__construct($m, $c, $p); } } function f(): void { throw Failed::because("x", new \LogicException()); }'];
+        yield 'exception described and rendered by a parent' => ['namespace App; use Vendor\Handler; use Vendor\Request; use Vendor\Response; final class H extends Handler { protected array $dontReport = [\DomainException::class]; public function render(Request $r, \Throwable $e): Response { if ($e instanceof \DomainException) { $x = $e->getPrevious() ?? $e; $s = get_class($x) . \get_debug_type($e) . $e; } return parent::render($r, $e); } }'];
+        yield 'array cast beside exceptions' => ['function ids($ids): array { $r = []; foreach ((array) $ids as $i) { $r[] = $i; } return $r; } function g(): void { try { ids(1); } catch (\Exception $e) { echo $e->getMessage(), $e->getTraceAsString(); } }'];
+        yield 'computed names that are no function returning a stack' => ['function keep($x): void {} function call(object $o, string $t, $x): mixed { $m = "get" . $t; $f = "handle_{$t}"; keep($f($x)); $c = "App\\\\" . $t; $k = new $c(); return $o->$m(); }'];
+        yield 'callables given by others' => ['function each1(array $a, callable $c): array { $r = []; foreach ($a as $x) { $r[] = $c($x); } return $r; } function h(Closure $next, $r) { return $next($r); } function u(array $a): array { return each1($a, "strtoupper") + \array_map("trim", $a); }'];
+        yield 'object created by a computed name' => ['function make(string $c): object { return new $c(); }'];
+        yield 'exception handler that declares what it is given' => ['\set_exception_handler(function (\Throwable $e): void { echo $e->getMessage(); }); final class H { public function on(\Throwable $e): void {} public function reg(): void { \set_exception_handler([$this, "on"]); \set_exception_handler($this->on(...)); } }'];
+        yield 'object created by a computed name as an interface' => ['function make(string $c): \Countable { return new $c(); } function e(): array { return ["error" => 1]; }'];
         yield 'closure using the object' => ['function f(Purse $p): \Closure { return function (int $n) use ($p): bool { return $p->n() > $n; }; }'];
         yield 'static factory' => ['final class Purses { public static function one(): Purse { return new Purse(1); } } function f(): int { return Purses::one()->n(); }'];
         yield 'an array holding a class of a similar name' => ['namespace Lib; final class Purse {} function f(Purse $p): array { return [$p, Purse::class]; }'];
