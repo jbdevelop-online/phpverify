@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use PHPVerify\Project\Data\SourceFileData;
 use PHPVerify\Project\Data\FileResultData;
@@ -209,7 +210,9 @@ final class ProjectScaleTest extends TestCase
         self::assertCount(10, json_decode($this->execute(['verify', '--format=json', 'src'])[1], true)['classesExtendedIn']);
     }
 
+    // PHP refuses a limit below what earlier tests made it take from the system.
     #[DataProvider('texts')]
+    #[RunInSeparateProcess]
     public function testMemoryOfTokensIsNotUnderestimated(string $source): void
     {
         ini_set('memory_limit', '1G');
