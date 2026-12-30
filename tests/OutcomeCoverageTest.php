@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Smt\SmtTerm;
 use PHPVerify\Generation\Data\OutcomeCoverageData;
+use PHPVerify\Generation\Data\TestCaseData;
 use PHPVerify\Generation\Data\TestPlanData;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 
@@ -87,12 +88,123 @@ final class OutcomeCoverageTest extends GeneratedTestsTestCase
             '=> Availability::TooLarge,' => '=> Availability::Conflict,',
         ])['availability'];
 
-        self::assertSame(['return path 1, Conflict' => 'covered', 'return path 1, TooLarge' => 'covered', 'return path 1, Ready' => 'covered'], self::coverage($plan));
+        self::assertSame(['return path 1, Conflict' => 'covered', 'return path 1, TooLarge' => 'covered', 'return path 1, Ready' => 'covered', 'operand 1 making condition 1 true' => 'unreachable', 'operand 2 making condition 1 true' => 'covered'], self::coverage($plan));
     }
 
     public function testStateBuiltUpByCallsIsToldFromReplacedState(): void
     {
         $this->assertMeaningful(self::PAGE, ['$this->bytes += $size' => '$this->bytes = $size', '$size > $this->capacity' => '$size >= $this->capacity']);
+    }
+
+    /**
+     * @param string $source Class `Tray` that accepts any first item.
+     */
+    #[DataProvider('trays')]
+    public function testStateAndArgumentsThatDecideTogetherAreTested(string $source): void
+    {
+        $plan = $this->assertMeaningful($source, ['!$this->empty && $size > ' => '$size > ', '$this->empty = false' => '$this->empty = $size === 0'])['Tray::add'];
+        $limited = $this->plansOf($source, new GenerationLimitsPolicy(inputs: 2))['Tray::add'];
+
+        self::assertSame(['return path 1' => 'covered', 'return path 2' => 'covered', 'operand 1 making condition 1 false' => 'covered', 'operand 2 making condition 1 false' => 'covered'], self::coverage($plan));
+        self::assertSame('unresolved', self::coverage($limited)['operand 1 making condition 1 false']);
+        self::assertSame(self::effects($plan), self::effects($this->plansOf($source)['Tray::add']));
+    }
+
+    #[DataProvider('trays')]
+    public function testAStateThatDecidesIsComparedWithOneThatDoesNot(string $source): void
+    {
+        $plan = $this->plansOf($source, new GenerationLimitsPolicy(inputs: 8))['Tray::add'];
+        $inputs = array_map(static fn (TestCaseData $case): string => $case->input->describe(), $plan->cases);
+        $size = str_contains($source, '786432') ? 786433 : 11;
+
+        self::assertContains("\$size = {$size}, \$this = new \\Tray()", $inputs);
+        self::assertContains("\$size = {$size}, \$this = new \\Tray()->add(0)", $inputs);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function trays(): iterable
+    {
+        foreach ([10, 786432] as $limit) {
+            yield "limit of {$limit}" => [<<<PHP
+                #[\PHPVerify\Invariant('\$this->used >= 0 && (\$this->used === 0 || !\$this->empty)')]
+                final class Tray
+                {
+                    private int \$used = 0;
+                    private bool \$empty = true;
+                    #[Requires('\$size >= 0')]
+                    #[Modifies('\$this->used')]
+                    #[Modifies('\$this->empty')]
+                    #[Ensures('\$result === (\PHPVerify\old(\$this->empty) || \PHPVerify\old(\$this->used) + \$size <= {$limit})')]
+                    #[Ensures('\$this->used === \PHPVerify\old(\$this->used) + (\$result ? \$size : 0) && \$this->empty === (\PHPVerify\old(\$this->empty) && !\$result)')]
+                    public function add(int \$size): bool
+                    {
+                        if (!\$this->empty && \$size > {$limit} - \$this->used) { return false; }
+                        \$this->used += \$size;
+                        \$this->empty = false;
+                        return true;
+                    }
+                }
+                PHP];
+        }
+    }
+
+    /**
+     * @param array<string, string> $expected Coverage by decision.
+     * @param array<string, string> $deviations Faults by the code they replace.
+     */
+    #[DataProvider('decisions')]
+    public function testEveryOperandDecidesConditionsAlone(string $source, array $expected, array $deviations): void
+    {
+        $plan = $this->assertMeaningful($source, $deviations)['f'];
+
+        self::assertSame($expected, array_filter(self::coverage($plan), static fn (string $outcome): bool => str_starts_with($outcome, 'operand'), ARRAY_FILTER_USE_KEY));
+    }
+
+    /** @return iterable<string, array{string, array<string, string>, array<string, string>}> */
+    public static function decisions(): iterable
+    {
+        yield 'guard' => ['#[Ensures(\'$result === ($s !== null && $s !== "" && $x > 3 ? 1 : 2)\')] function f(?string $s, int $x): int { if ($s === null || $s === "" || $x <= 3) { return 2; } return 1; }', ['operand 1 making condition 1 true' => 'covered', 'operand 2 making condition 1 true' => 'covered', 'operand 3 making condition 1 true' => 'covered'], ['$s === null ||' => 'false ||', '|| $s === ""' => '', '|| $x <= 3)' => ')']];
+        yield 'nested operands' => ['#[Ensures(\'$result === (!$a && ($b || $n > 5))\')] function f(bool $a, bool $b, int $n): bool { if ($a || !($b || $n > 5)) { return false; } return true; }', ['operand 1 making condition 1 true' => 'covered', 'operand 2 making condition 1 true' => 'covered', 'operand 1 making condition 2 true' => 'covered', 'operand 2 making condition 2 true' => 'covered'], ['if ($a ||' => 'if (', '!($b || $n > 5)' => '!($n > 5)', '|| $n > 5)) {' => ')) {']];
+        yield 'operand another one implies' => ['#[Ensures(\'$result === ($x > 5 ? 1 : 2)\')] function f(int $x): int { if ($x > 5 || $x > 9) { return 1; } return 2; }', ['operand 1 making condition 1 true' => 'covered', 'operand 2 making condition 1 true' => 'unreachable'], ['$x > 5 ||' => 'false ||']];
+        yield 'returned value' => ['#[Ensures(\'$result === (!$a && $n > 5)\')] function f(bool $a, int $n): bool { return !$a && $n > 5; }', [], ['return !$a &&' => 'return', '&& $n > 5; }' => '; }']];
+    }
+
+    /** @param list<string> $expected Outcomes. */
+    #[DataProvider('undivided')]
+    public function testConditionsTheCodeDoesNotDecideFromItsInputsAreNotDivided(string $source, array $expected): void
+    {
+        self::assertSame($expected, array_keys(self::coverage($this->plansOf($source)['f'])));
+    }
+
+    /** @return iterable<string, array{string, list<string>}> */
+    public static function undivided(): iterable
+    {
+        yield 'result of a call' => ['#[Ensures(\'$result >= 0 && $result <= 1\')] function any(int $x): int { return $x > 0 ? 1 : 0; } #[Ensures(\'true\')] function f(int $x, int $y): int { $any = any($x); if ($any === 1 || $y > 5) { return 1; } return 2; }', ['return path 1', 'return path 2']];
+        yield 'contract of a called function' => ['#[Requires(\'$x !== 0\')] #[Ensures(\'$x > 0 || $x < 0\')] function check(int $x): void {} #[Requires(\'$x !== 0\')] #[Ensures(\'$result === ($x > 5 ? 1 : 2)\')] function f(int $x): int { check($x); if ($x > 5) { return 1; } return 2; }', ['return path 1', 'return path 2']];
+    }
+
+    public function testAnOperandThatNoObjectLetsDecideAloneIsReported(): void
+    {
+        $plans = $this->plansOf(self::range("#[Requires('\$n > 0')] #[Ensures('\$result === (\$this->start >= 0 || \$n > 5)')] public function f(int \$n): bool { return \$this->start >= 0 || \$n > 5; }"));
+
+        self::assertSame(['return path 1, true' => 'covered', 'return path 1, true (2)' => 'unresolved', 'return path 1, false' => 'unresolved'], self::coverage($plans['Range::f']));
+
+        $plans = $this->plansOf(self::range("#[Ensures('\$result === (\$n > 5 || \$this->start >= 0)')] public function f(int \$n): bool { return \$n > 5 || \$this->start >= 0; }"));
+
+        self::assertSame(['return path 1, true' => 'covered', 'return path 1, true (2)' => 'covered', 'return path 1, false' => 'unresolved', 'return path 1, true, decided by one operand alone' => 'unresolved'], self::coverage($plans['Range::f']));
+        self::assertContains('No input found for the return path 1, true, decided by one operand alone.', $plans['Range::f']->notes);
+    }
+
+    public function testAConditionWithManyOperandsLeavesInputsForBoundaries(): void
+    {
+        $operands = implode(' || ', array_map(static fn (int $n): string => "\$x === {$n}", range(30, 1)));
+        $plan = $this->plansOf("#[Ensures('\$result === ({$operands} ? 1 : 2)')] function f(int \$x): int { if ({$operands}) { return 1; } return 2; }")['f'];
+        $coverage = self::coverage($plan);
+
+        self::assertContains('boundary value -1 of $x', array_map(static fn (TestCaseData $case): string => $case->input->purpose, $plan->cases));
+        self::assertSame('unresolved', $coverage['operand 29 making condition 1 true']);
+        self::assertSame('covered', $coverage['operand 30 making condition 1 true'], 'the boundary value 1 shows it');
+        self::assertStringContainsString('Further operands of conditions were not tried', implode("\n", $plan->notes));
     }
 
     /**
@@ -142,7 +254,7 @@ final class OutcomeCoverageTest extends GeneratedTestsTestCase
         $silent = $this->plansOf("final class Box { #[Ensures('\$this->n === \$n')] public function __construct(private int \$n) {} }")['Box::__construct'];
         $callee = "#[Ensures('\$result >= 0 && \$result <= 1')] function any(int \$x): int { return \$x > 0 ? 1 : 0; } #[Ensures('true')] function f(int \$x): bool { return any(\$x) === 1; }";
 
-        self::assertSame(['return path 1, Conflict' => 'covered', 'return path 1, TooLarge' => 'unresolved', 'return path 1, Ready' => 'unresolved'], self::coverage($limited));
+        self::assertSame(['return path 1, Conflict' => 'covered', 'return path 1, TooLarge' => 'unresolved', 'return path 1, Ready' => 'unresolved', 'operand 1 making condition 1 true' => 'unresolved', 'operand 2 making condition 1 true' => 'unresolved'], self::coverage($limited));
         self::assertSame(['return path 1' => 'unresolved'], self::coverage($silent));
         self::assertSame(['return path 1, true' => 'unresolved', 'return path 1, false' => 'unresolved'], self::coverage($this->plansOf($callee)['f']));
     }

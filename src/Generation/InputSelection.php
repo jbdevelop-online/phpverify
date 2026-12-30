@@ -91,14 +91,14 @@ final class InputSelection
     }
 
     /**
-     * Tells whether an input has an outcome.
+     * Tells whether an outcome was sought, whatever the result.
      *
      * @param string $outcome Description.
-     * @return bool True when it is known to be covered.
+     * @return bool False when nothing is known about it.
      */
-    public function covers(string $outcome): bool
+    public function isKnown(string $outcome): bool
     {
-        return ($this->coverage[$outcome] ?? null)?->coverage === CoverageEnum::Covered;
+        return isset($this->coverage[$outcome]);
     }
 
     /**
@@ -110,6 +110,7 @@ final class InputSelection
     public function missOutcome(string $outcome, string $condition): void
     {
         $this->note("No input found for the {$outcome}.");
+        $this->record($outcome, CoverageEnum::Unresolved);
         $this->missed[$outcome] = $condition;
     }
 
@@ -127,7 +128,7 @@ final class InputSelection
     /**
      * Completes the selection.
      *
-     * @param list<string> $outcomes Descriptions of all outcomes sought; those of which nothing is known are unresolved.
+     * @param list<string> $outcomes Descriptions of all outcomes to seek; those of which nothing is known are unresolved, and what else is known follows them.
      * @return InputSelectionData Selection.
      */
     public function result(array $outcomes): InputSelectionData
@@ -135,7 +136,7 @@ final class InputSelection
         return new InputSelectionData(
             $this->inputs(),
             $this->notes,
-            array_map(fn (string $outcome): OutcomeCoverageData => $this->coverage[$outcome] ?? new OutcomeCoverageData($outcome, CoverageEnum::Unresolved), $outcomes),
+            array_map(fn (string $outcome): OutcomeCoverageData => $this->coverage[$outcome] ?? new OutcomeCoverageData($outcome, CoverageEnum::Unresolved), [...$outcomes, ...array_diff(array_keys($this->coverage), $outcomes)]),
             $this->missed,
         );
     }

@@ -83,7 +83,7 @@ final class InputGeneratorTest extends TestCase
         ];
         yield 'enum cases' => [
             'enum Suit { case Hearts; case Spades; case Clubs; } #[\PHPVerify\Ensures(\'true\')] function f(?Suit $s, bool $b): int { if ($b && $s === Suit::Clubs) { return 1; } return 2; }',
-            ['$s = \Suit::Clubs, $b = true', '$s = \Suit::Hearts, $b = false', '$s = null, $b = true', '$s = \Suit::Hearts, $b = true', '$s = \Suit::Spades, $b = true', '$s = \Suit::Clubs, $b = false'],
+            ['$s = \Suit::Clubs, $b = true', '$s = \Suit::Hearts, $b = false', '$s = \Suit::Clubs, $b = false', '$s = \Suit::Hearts, $b = true', '$s = null, $b = true', '$s = \Suit::Spades, $b = true'],
         ];
         yield 'strings of the source and strings of the lengths it names' => [
             '#[\PHPVerify\Ensures(\'true\')] function f(string $s): int { if ($s === "vip") { return 1; } if (\strlen($s) > 3) { return 2; } return 3; }',

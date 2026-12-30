@@ -4,15 +4,18 @@ declare(strict_types=1);
 
 namespace PHPVerify\Generation;
 
+use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Smt\SmtTerm;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Value\ScalarValue;
 use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Data\InputData;
 use PHPVerify\Generation\Data\InputSelectionData;
 use PHPVerify\Generation\Data\MaterialData;
+use PHPVerify\Generation\Data\OutcomeData;
 use PHPVerify\Generation\Enum\CoverageEnum;
 use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
@@ -30,6 +33,9 @@ class InputGenerator
 {
     /** Most arguments tried for an outcome that callees or loops may prevent. */
     private const int ATTEMPTS = 4;
+
+    /** Ending of the description of an outcome that several operands may decide, where one alone was sought in vain. */
+    private const string ALONE = ', decided by one operand alone';
 
     /**
      * @param GenerationSolver $solver Decides feasibility within the limits.
@@ -63,12 +69,13 @@ class InputGenerator
         $selection = new InputSelection($limit ?? $this->limits->maxInputs());
         $outcomes = $receiver === null ? $this->outcomes->outcomes($exploration) : $this->outcomes->returnPaths($exploration);
         try {
-            $this->addOutcomes($selection, $exploration, $material, $outcomes, $fixed);
+            $reached = $this->addOutcomes($selection, $exploration, $material, $outcomes, $fixed);
             $bases = $selection->inputs();
             if ($receiver === null) {
-                $this->addEdges($selection, $exploration, $material, $outcomes);
+                $this->addEdges($selection, $exploration, $material, $reached);
             }
             $this->addBoundaries($selection, $exploration, $material, $bases, $fixed);
+            $this->recordOthers($selection, $exploration, $outcomes);
         } catch (GenerationLimitException $exception) {
             if ($receiver !== null) {
                 throw $exception;
@@ -82,30 +89,115 @@ class InputGenerator
     /**
      * Adds an input for each outcome.
      *
+     * Where one operand can decide a condition alone, only an input with which it does shows that it matters. If none
+     * is found, another one is used, and what is missing is an outcome of its own. Decisions take at most half of what
+     * the limit leaves, so that a condition with many operands does not displace all boundaries.
+     *
      * @param InputSelection $selection Selection.
      * @param ExplorationData $exploration Explored function.
      * @param MaterialData $material Literals and objects to use.
-     * @param array<string, string> $outcomes Boolean SMT condition by description.
+     * @param array<string, OutcomeData> $outcomes Outcomes by description.
      * @param array<string, ValueInterface> $fixed Arguments that do not vary.
+     * @return array<string, OutcomeData> Outcomes that inputs have, with the condition these meet.
      * @throws UnsupportedException When a parameter's type has no supported values.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function addOutcomes(InputSelection $selection, ExplorationData $exploration, MaterialData $material, array $outcomes, array $fixed): void
+    private function addOutcomes(InputSelection $selection, ExplorationData $exploration, MaterialData $material, array $outcomes, array $fixed): array
     {
-        foreach ($outcomes as $purpose => $condition) {
+        $reached = [];
+        $share = null;
+        foreach ($outcomes as $purpose => $outcome) {
             if ($selection->isFull('outcomes')) {
-                return;
+                break;
             }
-            $found = $this->first($exploration, $material, $fixed, $condition, array_diff_key($outcomes, [$purpose => true]));
-            if ($found !== null) {
-                $input = $selection->add(new InputData($found[0], $purpose));
-                $selection->record($purpose, $found[1] ? CoverageEnum::Covered : CoverageEnum::Unresolved, $found[1] ? $input : null);
-            } elseif ($this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition))->status !== SolverStatus::Unsatisfiable) {
-                $selection->missOutcome($purpose, $condition);
-            } else {
-                $selection->record($purpose, CoverageEnum::Unreachable);
+            if ($outcome->outcomes !== null && count($selection->inputs()) >= $share ??= intdiv(count($selection->inputs()) + $selection->limit, 2)) {
+                $selection->note('Further operands of conditions were not tried, so that other inputs keep their share of the limit.');
+                break;
+            }
+            $others = self::others($outcomes, $purpose);
+            foreach ([$purpose . self::ALONE => $outcome->alone, $purpose => $outcome->condition] as $sought => $condition) {
+                if ($condition === null || ($sought !== $purpose && $condition === $outcome->condition)) {
+                    continue;
+                }
+                $present = $outcome->outcomes === null ? null : $this->meeting($exploration, $selection->inputs(), $condition, $others);
+                $found = $present === null ? $this->first($exploration, $material, $fixed, $condition, $others) : [$present->values, true];
+                if ($found !== null && ($found[1] || $sought === $purpose)) {
+                    $input = $selection->add(new InputData($found[0], $purpose));
+                    $selection->record($purpose, $found[1] ? CoverageEnum::Covered : CoverageEnum::Unresolved, $found[1] ? $input : null);
+                    if ($found[1]) {
+                        $reached[$purpose] = $sought === $purpose ? new OutcomeData($condition, outcomes: $outcome->outcomes) : $outcome;
+                    }
+                    break;
+                }
+                if ($found !== null) {
+                    $selection->record($sought, CoverageEnum::Unresolved);
+                } elseif ($this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition))->status !== SolverStatus::Unsatisfiable) {
+                    $selection->missOutcome($sought, $condition);
+                } elseif ($sought === $purpose) {
+                    $selection->record($purpose, CoverageEnum::Unreachable);
+                }
             }
         }
+
+        return $reached;
+    }
+
+    /**
+     * Records the decisions that were not sought, but that inputs chosen for other reasons show.
+     *
+     * @param InputSelection $selection Complete selection.
+     * @param ExplorationData $exploration Explored function.
+     * @param array<string, OutcomeData> $outcomes Outcomes by description.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function recordOthers(InputSelection $selection, ExplorationData $exploration, array $outcomes): void
+    {
+        foreach ($outcomes as $purpose => $outcome) {
+            if ($outcome->outcomes !== null && !$selection->isKnown($purpose)) {
+                $input = $this->meeting($exploration, $selection->inputs(), $outcome->alone ?? $outcome->condition, self::others($outcomes, $purpose));
+                if ($input !== null) {
+                    $selection->record($purpose, CoverageEnum::Covered, $input);
+                }
+            }
+        }
+    }
+
+    /**
+     * Lists the outcomes that an input with a given one must not have.
+     *
+     * @param array<string, OutcomeData> $outcomes Outcomes by description.
+     * @param string $purpose Description of the outcome or decision.
+     * @return array<string, string> Boolean SMT condition by description.
+     */
+    private static function others(array $outcomes, string $purpose): array
+    {
+        $allowed = $outcomes[$purpose]->outcomes ?? [$purpose];
+
+        return array_map(
+            static fn (OutcomeData $other): string => $other->condition,
+            array_filter($outcomes, static fn (OutcomeData $other, string $name): bool => $other->outcomes === null && !in_array($name, $allowed, true), ARRAY_FILTER_USE_BOTH),
+        );
+    }
+
+    /**
+     * Finds the first input that meets a condition and certainly has none of some outcomes.
+     *
+     * @param ExplorationData $exploration Explored function.
+     * @param list<InputData> $inputs Inputs.
+     * @param string $condition Boolean SMT condition.
+     * @param array<string, string> $others Boolean SMT condition of every outcome to exclude.
+     * @return InputData|null Input, or null for none.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function meeting(ExplorationData $exploration, array $inputs, string $condition, array $others): ?InputData
+    {
+        foreach ($inputs !== [] && $this->isMet($exploration, $inputs, $condition) ? $inputs : [] as $input) {
+            if ($this->isMet($exploration, [$input], $condition) && $this->isCertain($exploration, $input, $others)) {
+                return $input;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -142,24 +234,26 @@ class InputGenerator
      * @param InputSelection $selection Selection holding what is known about the outcomes.
      * @param ExplorationData $exploration Explored function.
      * @param MaterialData $material Literals and objects to use.
-     * @param array<string, string> $outcomes Boolean SMT condition by description.
+     * @param array<string, OutcomeData> $outcomes Outcomes that inputs have, by description.
      * @throws UnsupportedException When a parameter's type has no supported values.
      * @throws GenerationLimitException When a limit is exceeded.
      */
     private function addEdges(InputSelection $selection, ExplorationData $exploration, MaterialData $material, array $outcomes): void
     {
-        foreach ($this->edges($exploration, $outcomes, $selection) as $purpose => $edge) {
+        foreach ($this->edges($exploration, $outcomes) as $purpose => [$outcome, $change]) {
             if ($selection->isFull('boundaries of outcomes')) {
                 return;
             }
-            if ($this->isMet($exploration, $selection->inputs(), $edge)) {
-                continue;
-            }
-            $values = $this->witnesses->find($exploration, $edge, $material);
+            $edge = SmtBuilder::and($outcome->condition, $change);
+            $isMet = $this->isMet($exploration, $selection->inputs(), $edge);
+            $values = $isMet ? null : $this->witnesses->find($exploration, $edge, $material);
             if ($values !== null) {
                 $selection->add(new InputData($values, $purpose));
-            } elseif ($this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($exploration->precondition, $edge))) {
+            } elseif (!$isMet && $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($exploration->precondition, $edge))) {
                 $selection->missBoundary($purpose, $edge);
+            }
+            if ($outcome->flipped !== null && ($isMet || $values !== null)) {
+                $this->addCounterpart($selection, $exploration, $material, $outcome, $change, $purpose);
             }
         }
         $subject = $exploration->signature->parameters['this'] ?? null;
@@ -167,11 +261,11 @@ class InputGenerator
         usort($states, static fn (ObjectValue $left, ObjectValue $right): int => count($right->calls) <=> count($left->calls));
         $share = intdiv(count($selection->inputs()) + $selection->limit, 2);
         foreach ($states as $state) {
-            foreach ($this->edges($exploration, $outcomes, $selection, $subject->term) as $purpose => $edge) {
+            foreach ($this->edges($exploration, $outcomes, $subject->term) as $purpose => [$outcome, $change]) {
                 if (count($selection->inputs()) >= $share) {
                     return;
                 }
-                $values = $this->witnesses->find($exploration, $edge, $material, ['this' => $state]);
+                $values = $this->witnesses->find($exploration, SmtBuilder::and($outcome->condition, $change), $material, ['this' => $state]);
                 if ($values !== null) {
                     $selection->add(new InputData($values, $purpose));
                 }
@@ -180,30 +274,81 @@ class InputGenerator
     }
 
     /**
-     * Lists the conditions under which the covered outcomes and the preconditions are about to change, one of each in turn.
+     * Adds the input that differs from one at a boundary only in the object whose state decides, so that the decision is made the other way.
+     *
+     * At the boundary, equal arguments leave the rest of the state no choice either: a page that is not empty, but
+     * has room for no less than an empty one, holds only entries without a size.
+     *
+     * @param InputSelection $selection Selection with an input at the boundary.
+     * @param ExplorationData $exploration Explored function.
+     * @param MaterialData $material Literals and objects to use.
+     * @param OutcomeData $outcome Decision, whose condition is that of the operand deciding alone.
+     * @param string $change Boolean SMT condition of the boundary.
+     * @param string $purpose Description of the boundary.
+     * @throws UnsupportedException When a parameter's type has no supported values.
+     * @throws GenerationLimitException When a limit is exceeded.
+     */
+    private function addCounterpart(InputSelection $selection, ExplorationData $exploration, MaterialData $material, OutcomeData $outcome, string $change, string $purpose): void
+    {
+        $names = SmtTerm::names($outcome->operand ?? '');
+        $kept = array_filter($exploration->signature->parameters, static fn (ExpressionData $parameter): bool => !in_array($parameter->term, $names, true));
+        $base = $selection->isFull('boundaries of outcomes') ? null : $this->meeting($exploration, $selection->inputs(), SmtBuilder::and($outcome->condition, $change), []);
+        $values = $base === null ? null : $this->witnesses->find($exploration, SmtBuilder::and($outcome->flipped ?? SmtBuilder::false(), $change), $material, array_intersect_key($base->values, $kept));
+        if ($values !== null) {
+            $selection->add(new InputData($values, "other side of the {$purpose}"));
+        }
+    }
+
+    /**
+     * Lists the conditions under which the outcomes and the preconditions are about to change, one of each in turn.
+     *
+     * Operands that decide about an object alone are included where the other operands compare something: arguments are
+     * chosen freely, but which states calls lead to shows only at such a boundary.
      *
      * @param ExplorationData $exploration Explored function.
-     * @param array<string, string> $outcomes Boolean SMT condition by description.
-     * @param InputSelection $selection Selection holding what is known about them.
+     * @param array<string, OutcomeData> $outcomes Outcomes by description.
      * @param string $about Term the changing comparison must contain; the empty string for all.
-     * @return iterable<string, string> Boolean SMT condition by description, which may repeat.
+     * @return iterable<string, array{OutcomeData, string}> Outcome and the further Boolean SMT condition by description, which may repeat.
      */
-    private function edges(ExplorationData $exploration, array $outcomes, InputSelection $selection, string $about = ''): iterable
+    private function edges(ExplorationData $exploration, array $outcomes, string $about = ''): iterable
     {
+        $allocated = $exploration->entry?->next;
         $edges = [];
-        foreach ($outcomes as $purpose => $condition) {
-            if ($selection->covers($purpose)) {
-                $edges[$purpose] = $this->outcomes->edges($condition, $about, allocated: $exploration->entry?->next);
+        foreach ($outcomes as $purpose => $outcome) {
+            if ($outcome->outcomes === null) {
+                $edges[] = [$purpose, new OutcomeData($outcome->condition), $this->outcomes->edges($outcome->condition, $about, allocated: $allocated)];
+            }
+            if ($about === '' && $outcome->alone !== null && $outcome->flipped !== null && $this->isAboutObject($exploration, $outcome->operand ?? '')) {
+                $edges[] = [$purpose, new OutcomeData($outcome->alone, operand: $outcome->operand, flipped: $outcome->flipped), array_values(array_intersect($this->outcomes->edges($outcome->alone, allocated: $allocated), $this->outcomes->edges($outcome->flipped, allocated: $allocated)))];
             }
         }
-        $edges['preconditions'] = $this->outcomes->edges($exploration->precondition, $about, true, $exploration->entry?->next);
-        for ($index = 0; $index < max(array_map(count(...), $edges)); ++$index) {
-            foreach ($edges as $purpose => $conditions) {
-                if (isset($conditions[$index])) {
-                    yield "boundary of the {$purpose}" => $conditions[$index];
+        $edges[] = ['preconditions', new OutcomeData($exploration->precondition), $this->outcomes->edges($exploration->precondition, $about, true, $allocated)];
+        for ($index = 0; $index < max(array_map(static fn (array $edge): int => count($edge[2]), $edges)); ++$index) {
+            foreach ($edges as [$purpose, $outcome, $changes]) {
+                if (isset($changes[$index])) {
+                    yield "boundary of the {$purpose}" => [$outcome, $changes[$index]];
                 }
             }
         }
+    }
+
+    /**
+     * Tells whether an operand reads an object among the parameters.
+     *
+     * @param ExplorationData $exploration Explored function.
+     * @param string $operand SMT term.
+     * @return bool True when it uses one.
+     */
+    private function isAboutObject(ExplorationData $exploration, string $operand): bool
+    {
+        $names = SmtTerm::names($operand);
+        foreach ($exploration->signature->parameters as $parameter) {
+            if (ObjectType::of($parameter->sort) !== null && in_array($parameter->term, $names, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

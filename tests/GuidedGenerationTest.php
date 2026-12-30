@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPVerify\Generation\Data\OutcomeCoverageData;
 use PHPVerify\Generation\Enum\CoverageEnum;
 
 require_once __DIR__ . '/GeneratedTestsTestCase.php';
@@ -64,22 +65,26 @@ final class GuidedGenerationTest extends GeneratedTestsTestCase
         }
         PHP;
 
-    /** @param array<string, string> $deviations Faults by the code they replace. */
+    /**
+     * @param array<string, string> $deviations Faults by the code they replace.
+     * @param list<string> $unresolved Outcomes no input can have, though the invariants do not exclude them.
+     */
     #[DataProvider('faults')]
-    public function testGeneratedTestsFindTheFaults(string $source, array $deviations): void
+    public function testGeneratedTestsFindTheFaults(string $source, array $deviations, array $unresolved = []): void
     {
-        foreach ($this->assertMeaningful($source, $deviations) as $declaration => $plan) {
-            foreach ($plan->outcomes as $outcome) {
-                self::assertNotSame(CoverageEnum::Unresolved, $outcome->coverage, "{$declaration}: {$outcome->outcome}");
-            }
+        $found = [];
+        foreach ($this->assertMeaningful($source, $deviations) as $plan) {
+            array_push($found, ...array_filter($plan->outcomes, static fn (OutcomeCoverageData $outcome): bool => $outcome->coverage === CoverageEnum::Unresolved));
         }
+
+        self::assertSame($unresolved, array_column($found, 'outcome'));
     }
 
     /** @return iterable<string, array{string, array<string, string>}> */
     public static function faults(): iterable
     {
         foreach ([5, 100, 5000, 786432] as $capacity) {
-            yield "capacity of {$capacity}" => [sprintf(self::BATCH, $capacity), ['$size > self::CAPACITY - $this->bytes) {' => '$size >= self::CAPACITY - $this->bytes) {', '$size > self::CAPACITY - $this->bytes) { return false; }' => '$size > self::CAPACITY) { return false; }']];
+            yield "capacity of {$capacity}" => [sprintf(self::BATCH, $capacity), ['$size > self::CAPACITY - $this->bytes) {' => '$size >= self::CAPACITY - $this->bytes) {', '$size > self::CAPACITY - $this->bytes) { return false; }' => '$size > self::CAPACITY) { return false; }'], ['operand 1 making condition 1 false, decided by one operand alone']];
         }
         yield 'late steps of a workflow' => [self::ORDER, ['Step::Agreed => Step::Paid, Step::Paid' => 'Step::Agreed => Step::Closed, Step::Paid', 'Step::Paid => Step::Closed, Step::Closed => throw' => 'Step::Paid => Step::Draft, Step::Closed => throw', 'Step::Closed => throw new Finished()' => 'Step::Closed => Step::Closed']];
         yield 'counter with a warning and a limit' => [self::LOCK, ['>= self::MAX) {' => '> self::MAX) {', 'return $this->tries >= self::WARNING' => 'return $this->tries > self::WARNING', '{ $this->tries = 0; }' => '{ }']];

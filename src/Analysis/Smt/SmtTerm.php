@@ -87,6 +87,19 @@ final class SmtTerm
     }
 
     /**
+     * Lists the names a term uses, operators and numerals included.
+     *
+     * @param string $term SMT term.
+     * @return list<string> Distinct names; the content of string literals is left out.
+     */
+    public static function names(string $term): array
+    {
+        preg_match_all('/[^\s()"]+/', (string) preg_replace('/"[^"]*"/', ' ', $term), $matches);
+
+        return array_values(array_unique($matches[0]));
+    }
+
+    /**
      * Tells whether a term is an integer literal as SmtBuilder::integer() writes it.
      *
      * @param string $term SMT term.
