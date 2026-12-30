@@ -114,7 +114,7 @@ final readonly class TestPlanner
             $material = $this->withVisibleChanges($material, $exploration, $declaration, $project);
             $this->solver->proceed();
             $selection = $this->inputs->generate($exploration, $material);
-            $extended = $this->objects->extend($material, $exploration, $selection->missed, $project, $declaration->function);
+            $extended = $this->objects->extend($material, $exploration, $selection->missed, $project, $declaration->function, $selection->missedDecisions);
             if ($extended !== $material) {
                 $material = $extended;
                 $this->solver->proceed();

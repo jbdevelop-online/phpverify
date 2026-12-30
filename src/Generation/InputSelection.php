@@ -26,6 +26,9 @@ final class InputSelection
     /** @var array<string, string> Boolean SMT conditions that no input meets by description. */
     private array $missed = [];
 
+    /** @var array<string, string> The same for operands that decide conditions. */
+    private array $missedDecisions = [];
+
     /**
      * @param int $limit Most inputs.
      */
@@ -106,12 +109,23 @@ final class InputSelection
      *
      * @param string $outcome Description.
      * @param string $condition Boolean SMT condition of it.
+     * @param bool $isDecision Whether it is about an operand that decides a condition.
      */
-    public function missOutcome(string $outcome, string $condition): void
+    public function missOutcome(string $outcome, string $condition, bool $isDecision): void
+    {
+        $this->reportMissing($outcome);
+        $this->miss($outcome, $condition, $isDecision);
+    }
+
+    /**
+     * Reports an outcome for which no input was found.
+     *
+     * @param string $outcome Description.
+     */
+    public function reportMissing(string $outcome): void
     {
         $this->note("No input found for the {$outcome}.");
         $this->record($outcome, CoverageEnum::Unresolved);
-        $this->missed[$outcome] = $condition;
     }
 
     /**
@@ -119,10 +133,27 @@ final class InputSelection
      *
      * @param string $boundary Description, which several boundaries may have.
      * @param string $condition Boolean SMT condition of it.
+     * @param bool $isDecision Whether it is about an operand that decides a condition.
      */
-    public function missBoundary(string $boundary, string $condition): void
+    public function missBoundary(string $boundary, string $condition, bool $isDecision): void
     {
-        $this->missed[$boundary . ' (' . (count($this->missed) + 1) . ')'] = $condition;
+        $this->miss($boundary . ' (' . (count($this->missed) + count($this->missedDecisions) + 1) . ')', $condition, $isDecision);
+    }
+
+    /**
+     * Records a condition that no input meets.
+     *
+     * @param string $description Description.
+     * @param string $condition Boolean SMT condition.
+     * @param bool $isDecision Whether it is about an operand that decides a condition.
+     */
+    public function miss(string $description, string $condition, bool $isDecision): void
+    {
+        if ($isDecision) {
+            $this->missedDecisions[$description] = $condition;
+        } else {
+            $this->missed[$description] = $condition;
+        }
     }
 
     /**
@@ -138,6 +169,7 @@ final class InputSelection
             $this->notes,
             array_map(fn (string $outcome): OutcomeCoverageData => $this->coverage[$outcome] ?? new OutcomeCoverageData($outcome, CoverageEnum::Unresolved), [...$outcomes, ...array_diff(array_keys($this->coverage), $outcomes)]),
             $this->missed,
+            $this->missedDecisions,
         );
     }
 }

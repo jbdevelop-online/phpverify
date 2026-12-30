@@ -184,15 +184,19 @@ final readonly class ObjectBuilder
      * @param array<string, string> $conditions Boolean SMT condition of what it is to do, by description.
      * @param VerifiedProjectData $project Verified project.
      * @param Stmt\Function_|Stmt\ClassMethod $function The function.
+     * @param array<string, string> $further Conditions to search for with the queries that the others leave.
      * @return MaterialData The same material if no object was found.
      */
-    public function extend(MaterialData $material, ExplorationData $exploration, array $conditions, VerifiedProjectData $project, Stmt\Function_|Stmt\ClassMethod $function): MaterialData
+    public function extend(MaterialData $material, ExplorationData $exploration, array $conditions, VerifiedProjectData $project, Stmt\Function_|Stmt\ClassMethod $function, array $further = []): MaterialData
     {
         $parameters = array_filter($exploration->signature->parameters, static fn (ExpressionData $parameter): bool => isset($material->objects[ObjectType::of($parameter->sort)->key ?? '']));
         $objects = $material->objects;
         $added = $notes = [];
-        foreach ($parameters === [] ? [] : $conditions as $purpose => $condition) {
-            $this->solver->proceed(max(self::LEAST_QUERIES, intdiv($this->limits->maxSetupSolverCalls(), count($conditions))));
+        $left = $this->limits->maxSetupSolverCalls();
+        $waiting = count($further);
+        foreach ($parameters === [] ? [] : [...$conditions, ...$further] as $purpose => $condition) {
+            $share = isset($conditions[$purpose]) ? max(self::LEAST_QUERIES, intdiv($this->limits->maxSetupSolverCalls(), count($conditions))) : intdiv(max(0, $left), $waiting--);
+            $this->solver->proceed($share);
             try {
                 foreach ($parameters as $name => $parameter) {
                     $key = ObjectType::of($parameter->sort)->key ?? '';
@@ -208,6 +212,8 @@ final readonly class ObjectBuilder
                 $notes[] = "No object allowing the {$purpose} was found with up to {$this->limits->maxSteps()} method calls.";
             } catch (GenerationLimitException $exception) {
                 $notes[] = "The search for an object allowing the {$purpose} was stopped. {$exception->getMessage()}";
+            } finally {
+                $left -= $share - $this->solver->remaining();
             }
         }
 

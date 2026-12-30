@@ -90,8 +90,9 @@ class InputGenerator
      * Adds an input for each outcome.
      *
      * Where one operand can decide a condition alone, only an input with which it does shows that it matters. If none
-     * is found, another one is used, and what is missing is an outcome of its own. Decisions take at most half of what
-     * the limit leaves, so that a condition with many operands does not displace all boundaries.
+     * is found, another one is used, and only then what is missing is an outcome of its own. No decision is sought once half of the
+     * inputs or solver queries that the outcomes leave are used, so that a condition with many operands does not displace
+     * all boundaries.
      *
      * @param InputSelection $selection Selection.
      * @param ExplorationData $exploration Explored function.
@@ -105,35 +106,47 @@ class InputGenerator
     private function addOutcomes(InputSelection $selection, ExplorationData $exploration, MaterialData $material, array $outcomes, array $fixed): array
     {
         $reached = [];
-        $share = null;
+        $share = $reserve = null;
         foreach ($outcomes as $purpose => $outcome) {
             if ($selection->isFull('outcomes')) {
                 break;
             }
-            if ($outcome->outcomes !== null && count($selection->inputs()) >= $share ??= intdiv(count($selection->inputs()) + $selection->limit, 2)) {
-                $selection->note('Further operands of conditions were not tried, so that other inputs keep their share of the limit.');
-                break;
+            if ($outcome->outcomes !== null) {
+                $share ??= intdiv(count($selection->inputs()) + $selection->limit, 2);
+                $reserve ??= intdiv($this->solver->remaining(), 2);
             }
             $others = self::others($outcomes, $purpose);
+            $isAloneMissing = false;
             foreach ([$purpose . self::ALONE => $outcome->alone, $purpose => $outcome->condition] as $sought => $condition) {
                 if ($condition === null || ($sought !== $purpose && $condition === $outcome->condition)) {
                     continue;
                 }
+                if ($outcome->outcomes !== null && (count($selection->inputs()) >= $share || $this->solver->remaining() <= $reserve)) {
+                    $selection->note('Further operands of conditions were not tried, so that other inputs keep their share of the limit.');
+                    break 2;
+                }
                 $present = $outcome->outcomes === null ? null : $this->meeting($exploration, $selection->inputs(), $condition, $others);
-                $found = $present === null ? $this->first($exploration, $material, $fixed, $condition, $others) : [$present->values, true];
+                $found = $present === null ? $this->first($exploration, $material, $fixed, $condition, $others, $outcome->outcomes === null ? 0 : $reserve) : [$present->values, true];
                 if ($found !== null && ($found[1] || $sought === $purpose)) {
                     $input = $selection->add(new InputData($found[0], $purpose));
                     $selection->record($purpose, $found[1] ? CoverageEnum::Covered : CoverageEnum::Unresolved, $found[1] ? $input : null);
                     if ($found[1]) {
                         $reached[$purpose] = $sought === $purpose ? new OutcomeData($condition, outcomes: $outcome->outcomes) : $outcome;
+                        if ($isAloneMissing) {
+                            $selection->reportMissing($purpose . self::ALONE);
+                        }
                     }
                     break;
                 }
-                if ($found !== null) {
-                    $selection->record($sought, CoverageEnum::Unresolved);
-                } elseif ($this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition))->status !== SolverStatus::Unsatisfiable) {
-                    $selection->missOutcome($sought, $condition);
-                } elseif ($sought === $purpose) {
+                $isPossible = $found !== null || $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition))->status !== SolverStatus::Unsatisfiable;
+                if ($sought !== $purpose) {
+                    $isAloneMissing = $isPossible;
+                    if ($isPossible && $found === null) {
+                        $selection->miss($sought, $condition, true);
+                    }
+                } elseif ($isPossible) {
+                    $selection->missOutcome($purpose, $condition, $outcome->outcomes !== null);
+                } else {
                     $selection->record($purpose, CoverageEnum::Unreachable);
                 }
             }
@@ -143,22 +156,25 @@ class InputGenerator
     }
 
     /**
-     * Records the decisions that were not sought, but that inputs chosen for other reasons show.
+     * Records the decisions that were not sought, but that inputs chosen for other reasons show, as far as the limits allow.
      *
      * @param InputSelection $selection Complete selection.
      * @param ExplorationData $exploration Explored function.
      * @param array<string, OutcomeData> $outcomes Outcomes by description.
-     * @throws GenerationLimitException When a limit is exceeded.
      */
     private function recordOthers(InputSelection $selection, ExplorationData $exploration, array $outcomes): void
     {
-        foreach ($outcomes as $purpose => $outcome) {
-            if ($outcome->outcomes !== null && !$selection->isKnown($purpose)) {
-                $input = $this->meeting($exploration, $selection->inputs(), $outcome->alone ?? $outcome->condition, self::others($outcomes, $purpose));
-                if ($input !== null) {
-                    $selection->record($purpose, CoverageEnum::Covered, $input);
+        try {
+            foreach ($outcomes as $purpose => $outcome) {
+                if ($outcome->outcomes !== null && !$selection->isKnown($purpose)) {
+                    $input = $this->meeting($exploration, $selection->inputs(), $outcome->alone ?? $outcome->condition, self::others($outcomes, $purpose));
+                    if ($input !== null) {
+                        $selection->record($purpose, CoverageEnum::Covered, $input);
+                    }
                 }
             }
+        } catch (GenerationLimitException $exception) {
+            $selection->note('Which further operands the inputs show was not established. ' . $exception->getMessage());
         }
     }
 
@@ -250,7 +266,7 @@ class InputGenerator
             if ($values !== null) {
                 $selection->add(new InputData($values, $purpose));
             } elseif (!$isMet && $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($exploration->precondition, $edge))) {
-                $selection->missBoundary($purpose, $edge);
+                $selection->missBoundary($purpose, $edge, $outcome->flipped !== null);
             }
             if ($outcome->flipped !== null && ($isMet || $values !== null)) {
                 $this->addCounterpart($selection, $exploration, $material, $outcome, $change, $purpose);
@@ -375,14 +391,15 @@ class InputGenerator
      * @param array<string, ValueInterface> $fixed Arguments that do not vary.
      * @param string $condition Boolean SMT condition of the outcome.
      * @param array<string, string> $others Boolean SMT condition of every other outcome.
+     * @param int $reserve Solver queries to leave, for which further attempts are given up.
      * @return array{array<string, ValueInterface>, bool}|null Arguments and whether they are certain, or null when none were found.
      * @throws UnsupportedException When a parameter's type has no supported values.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function first(ExplorationData $exploration, MaterialData $material, array $fixed, string $condition, array $others): ?array
+    private function first(ExplorationData $exploration, MaterialData $material, array $fixed, string $condition, array $others, int $reserve): ?array
     {
         $first = null;
-        for ($attempt = 0; $attempt < self::ATTEMPTS; ++$attempt) {
+        for ($attempt = 0; $attempt < self::ATTEMPTS && ($attempt === 0 || $this->solver->remaining() >= $reserve); ++$attempt) {
             $values = $this->witnesses->find($exploration, $condition, $material, $fixed);
             if ($values === null) {
                 break;

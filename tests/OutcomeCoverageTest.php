@@ -195,6 +195,54 @@ final class OutcomeCoverageTest extends GeneratedTestsTestCase
         self::assertContains('No input found for the return path 1, true, decided by one operand alone.', $plans['Range::f']->notes);
     }
 
+    public function testStatesForOperandsAreSoughtOnlyWithWhatTheOutcomesLeave(): void
+    {
+        $source = <<<'PHP'
+            #[Invariant('$this->n >= 0 && $this->n <= 100 && $this->m >= 0 && $this->m <= 100')]
+            final class Lock
+            {
+                private int $n = 0;
+                private int $m = 0;
+                #[Requires('$this->n < 100')]
+                #[Modifies('$this->n')]
+                #[Ensures('$this->n === \PHPVerify\old($this->n) + 1')]
+                public function first(): void { $this->n = $this->n + 1; }
+                #[Requires('$this->m < 100')]
+                #[Modifies('$this->m')]
+                #[Ensures('$this->m === \PHPVerify\old($this->m) + 1')]
+                public function second(): void { $this->m = $this->m + 1; }
+                #[Ensures('$result === ($this->n >= 6 || $this->m >= 6 ? 1 : 2)')]
+                public function state(): int { if ($this->n >= 6 || $this->m >= 6) { return 1; } return 2; }
+            }
+            PHP;
+
+        self::assertSame('covered', self::coverage($this->plansOf($source, new GenerationLimitsPolicy(setupSolverCalls: 300))['Lock::state'])['return path 1']);
+    }
+
+    public function testOperandsThatStayUncertainLeaveQueriesForBoundaries(): void
+    {
+        $plan = $this->plansOf('#[Ensures(\'$x > 0 || $result === 0\')] function any(int $x): int { return $x > 0 ? 1 : 0; } #[Ensures(\'$x > 0 || $result === ($b > 10 || $c > 11 ? 1 : 2)\')] function f(int $x, int $b, int $c): int { $any = any($x); if ($any === 1) { return 0; } if ($b > 10 || $c > 11) { return 1; } return 2; }')['f'];
+
+        self::assertSame(['boundary value 0 of $x'], array_map(static fn (TestCaseData $case): string => $case->input->purpose, $plan->cases));
+        self::assertStringContainsString('Further operands of conditions were not tried', implode("\n", $plan->notes));
+    }
+
+    public function testAnOperandWithoutAnyInputIsListedOnce(): void
+    {
+        $plan = $this->plansOf(self::range("#[Requires('\$n > 0')] #[Ensures('\$result === (\$this->start < 0 || \$n > 5 ? 1 : 2)')] public function f(int \$n): int { if (\$this->start < 0 || \$n > 5) { return 1; } return 2; }"))['Range::f'];
+
+        self::assertSame(['return path 1' => 'covered', 'return path 2' => 'covered', 'operand 1 making condition 1 true' => 'unresolved', 'operand 2 making condition 1 true' => 'covered'], self::coverage($plan));
+        self::assertSame(['No input found for the operand 1 making condition 1 true.'], array_values(preg_grep('/^No input found/', $plan->notes)));
+    }
+
+    public function testALimitReachedAfterTheLastInputIsNotReportedAsMissingInputs(): void
+    {
+        $plan = $this->plansOf('#[Ensures(\'$x > 0 || $result === 0\')] function any(int $x): int { return $x > 0 ? 1 : 0; } #[Ensures(\'$x > 0 || $result === ($b > 10 || $c > 11 || $d > 12 ? 1 : 2)\')] function f(int $x, int $b, int $c, int $d): int { $any = any($x); if ($any === 1) { return 0; } if ($b > 10 || $c > 11 || $d > 12) { return 1; } return 2; }')['f'];
+
+        self::assertContains('Which further operands the inputs show was not established. The limit of 300 solver queries was reached.', $plan->notes);
+        self::assertSame([], preg_grep('/^Further inputs were not tried/', $plan->notes));
+    }
+
     public function testAConditionWithManyOperandsLeavesInputsForBoundaries(): void
     {
         $operands = implode(' || ', array_map(static fn (int $n): string => "\$x === {$n}", range(30, 1)));
