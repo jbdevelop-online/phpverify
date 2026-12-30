@@ -239,7 +239,7 @@ final class StandaloneApplicationTest extends TestCase
     public function testVersionIsThatOfTheInstalledPackage(): void
     {
         self::assertSame('PHPVerify v1.2.3', (new PackageVersion('shop/application', 'v1.2.3'))->describe());
-        self::assertSame('PHPVerify development checkout', (new PackageVersion('jbumaniss/phpverify', 'dev-main'))->describe());
+        self::assertSame('PHPVerify development checkout', (new PackageVersion('phpverify/phpverify', 'dev-main'))->describe());
         self::assertSame('PHPVerify unknown version', (new PackageVersion('shop/application', null))->describe());
     }
 

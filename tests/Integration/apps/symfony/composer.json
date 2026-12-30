@@ -10,7 +10,7 @@
         "symfony/validator": "^6.4 || ^7.4 || ^8.0"
     },
     "require-dev": {
-        "jbumaniss/phpverify": "@dev"
+        "phpverify/phpverify": "@dev"
     },
     "autoload": {
         "psr-4": {

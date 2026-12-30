@@ -1,74 +1,37 @@
-# Releasing PHPVerify
+# Releasing
 
-Maintainer procedure for publishing a version. See [Versioning and compatibility](README.md#versioning-and-compatibility) for the rules that decide the version number.
+The Git tag `vX.Y.Z` is the only source of the version. Never move or recreate a published tag; correct a release with a new patch release. See [Versioning](docs/versioning.md) for choosing the number.
 
-## Version authority
+1. On a branch from `main`, move the `Unreleased` entries in `CHANGELOG.md` to a dated section, update its links, and update the documentation.
+2. Run the checks:
 
-The annotated Git tag `vX.Y.Z` is the only source of the version. Composer reads versions from tags, so `composer.json` and the source code contain no version field or constant. Do not add one.
+   ```bash
+   composer validate --strict
+   composer audit
+   composer test
+   php bin/phpverify verify examples/reservation.php
+   ```
 
-A published tag or GitHub release is never moved, deleted, re-created or rewritten. A defective release is corrected by a new patch release.
+3. Open a pull request, and merge it after review.
+4. Tag the merged commit:
 
-## 1. Choose the version
+   ```bash
+   git switch main
+   git pull --ff-only origin main
+   git tag -a vX.Y.Z -m "PHPVerify X.Y.Z"
+   git push origin vX.Y.Z
+   ```
 
-Compare the changes since the last tag against the compatibility rules:
+5. Create the GitHub release with the changelog section as its notes:
 
-- Before 1.0: bug fixes only → patch; new functionality, deprecations or a necessary breaking change → minor.
-- From 1.0: bug fixes only → patch; compatible functionality or deprecations → minor; breaking change or removal of deprecated functionality → major.
+   ```bash
+   gh release create vX.Y.Z --verify-tag --title "PHPVerify X.Y.Z" --notes-file <notes-file>
+   ```
 
-Changes to verification semantics, extension contracts, CLI arguments or exit codes are classified explicitly, even when no PHP signature changes. A fix that turns a previously verified result into unknown or disproved because the earlier result was unsound is announced under **Changed** or **Fixed** with its compatibility impact.
+6. Confirm that Packagist lists the version and that it installs in an empty project:
 
-## 2. Prepare the release
+   ```bash
+   composer require --dev phpverify/phpverify
+   ```
 
-On a branch from up-to-date `main`, or, for a patch release while `main` holds unreleased functionality, on a maintenance branch `release/vX.Y.Z` from the tag of the release it corrects:
-
-1. Move the entries under `## [Unreleased]` in `CHANGELOG.md` into a new `## [X.Y.Z] - YYYY-MM-DD` section, dated with the intended release date, and leave `## [Unreleased]` empty.
-2. Add migration notes for every breaking change or deprecation.
-3. Update the link references at the bottom of `CHANGELOG.md`.
-4. Update the release status and supported functionality in `README.md` if they changed.
-
-## 3. Verify
-
-Run from the repository root (prefix with `docker compose run --rm phpverify` when using Docker):
-
-```sh
-composer validate --strict
-composer test
-find bin src tests examples -type f \( -name '*.php' -o -path 'bin/*' \) -print0 | xargs -0 -n1 php -l
-php bin/phpverify verify examples/reservation.php
-git diff --check main...HEAD
-```
-
-All checks must pass. The example command must exit with status 0.
-
-## 4. Review and merge
-
-Open a pull request against `main` with the changelog section as its description. Merge only after review. A maintenance branch is merged into `main` too, so that `main` contains the correction and its changelog section.
-
-## 5. Tag
-
-Tag the merged commit on `main`, not the release branch. For a patch release from a maintenance branch, tag the verified last commit of that branch instead, since the merged commit contains unreleased functionality: replace the first two commands by `git switch release/vX.Y.Z` and `git pull --ff-only origin release/vX.Y.Z`.
-
-```sh
-git switch main
-git pull --ff-only origin main
-git log -1 --format='%H %s'
-git tag -a vX.Y.Z -m "PHPVerify X.Y.Z"
-git push origin vX.Y.Z
-```
-
-Confirm that `git ls-remote --tags origin vX.Y.Z` shows the tag and that no tag of that name existed before.
-
-## 6. Publish the GitHub release
-
-Create the release from the existing tag, using the changelog section as the notes:
-
-```sh
-gh release create vX.Y.Z --verify-tag --title "PHPVerify X.Y.Z" --notes-file <notes-file>
-```
-
-Releases before 1.0 are experimental: add `--prerelease` and state the current limitations in the notes.
-
-## 7. After the release
-
-- Check that Composer resolves the new version, for example with `composer show jbumaniss/phpverify --all` from a project that uses the package.
-- The package is not registered on Packagist. Until it is, consumers install it through a VCS repository entry (see the README).
+For the first release, submit the repository at [packagist.org](https://packagist.org/packages/submit) after pushing the tag, and enable automatic updates.

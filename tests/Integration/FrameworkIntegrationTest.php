@@ -97,8 +97,8 @@ final class FrameworkIntegrationTest extends TestCase
         $production = "{$directory}-no-dev";
         $console = $this->console($directory);
 
-        self::assertDirectoryExists("{$directory}/vendor/jbumaniss/phpverify");
-        self::assertDirectoryDoesNotExist("{$production}/vendor/jbumaniss");
+        self::assertDirectoryExists("{$directory}/vendor/phpverify/phpverify");
+        self::assertDirectoryDoesNotExist("{$production}/vendor/phpverify");
         self::assertDirectoryDoesNotExist("{$production}/vendor/nikic/php-parser");
         [$exit, $output] = $this->execute($production, [...$console, 'list', '--raw'], 'prod');
         self::assertSame([0, false], [$exit, str_contains($output, self::COMMAND)]);

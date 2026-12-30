@@ -11,7 +11,7 @@ use Composer\InstalledVersions;
  */
 final readonly class PackageVersion
 {
-    private const string PACKAGE = 'jbumaniss/phpverify';
+    private const string PACKAGE = 'phpverify/phpverify';
 
     /**
      * @param string $root Name of the root package.

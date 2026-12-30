@@ -8,7 +8,7 @@
         "laravel/framework": "^12.0 || ^13.0"
     },
     "require-dev": {
-        "jbumaniss/phpverify": "@dev"
+        "phpverify/phpverify": "@dev"
     },
     "autoload": {
         "psr-4": {
