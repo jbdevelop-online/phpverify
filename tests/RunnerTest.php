@@ -281,7 +281,7 @@ final class RunnerTest extends TestCase
         $account = '<?php namespace App; class Account { private int $n; #[\PHPVerify\Requires(\'$n >= 0\')] #[\PHPVerify\Ensures(\'$this->n === $n\')] public function __construct(int $n) { $this->n = $n; } #[\PHPVerify\Ensures(\'$result === $this->n\')] public function n(): int { return $this->n; } }';
         $use = '<?php namespace App; #[\PHPVerify\Ensures(\'$result === $a->n()\')] function read(Account $a): int { return $a->n(); }';
         $files = [];
-        foreach (['jbumaniss/phpverify' => dirname(__DIR__) . '/src', 'nikic/php-parser' => dirname(__DIR__) . '/vendor/nikic/php-parser/lib'] as $package => $directory) {
+        foreach (['phpverify/phpverify' => dirname(__DIR__) . '/src', 'nikic/php-parser' => dirname(__DIR__) . '/vendor/nikic/php-parser/lib'] as $package => $directory) {
             foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS)) as $path => $file) {
                 $files["vendor/{$package}/src" . substr((string) $path, strlen($directory))] = (string) file_get_contents((string) $path);
             }
