@@ -101,6 +101,17 @@ final class InheritanceTest extends TestCase
         $abstract = 'abstract class Box { %s public function __construct(private int $n) {} ' . "#[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }";
         yield 'abstract class whose constructor a possible subclass inherits' => [sprintf($abstract, ''), 'Box::n', $unknown, 'its constructor has no contract', $outline([], [])];
         yield 'object of a class that a possible subclass does not affect' => ['class Item { public int $n = 0; } ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $verified, null, $outline(null, ['m' => true])];
+        $overriding = static fn (string $class): array => [$class . ' ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f'];
+        $must = new ProjectEvidenceData(subclasses: ['' => [new ClassOutlineData('lib\sub', 'lib/a.php may extend it', ['run' => true], [], true, 'lib/a.php', ['run' => true], false)], 'item' => [], 'part' => []]);
+        yield 'possible subclass overriding a method the class does not have' => [...$overriding('class Item {}'), $verified, null, $must];
+        yield 'possible subclass overriding a method of the class' => [...$overriding('class Item { function Run() {} }'), $unknown, 'lib/a.php may extend it', $must];
+        yield 'possible subclass overriding a method of a parent' => [...$overriding('class Part { function run() {} } class Item extends Part {}'), $unknown, 'lib/a.php may extend it', $must];
+        yield 'possible subclass overriding a method of a known subclass' => [...$overriding('class Item {} class Part extends Item { function run() {} }'), $unknown, 'its subclass Part is not final either, and lib/a.php may extend it', $must];
+        $closing = static fn (string $members, string $parent = ''): string => "trait Runs { function go() {} } class Service {$parent} { {$members} #[\PHPVerify\Ensures('\$result === 1')] public function one(): int { return 1; } #[\PHPVerify\Ensures('\$result === 1')] public function two(): int { return \$this->one(); } }";
+        $mustReplace = new ProjectEvidenceData(subclasses: ['' => [new ClassOutlineData('lib\sub', 'lib/a.php may extend it', ['one' => true], [], false, 'lib/a.php', ['run' => true], false)], 'service' => []]);
+        yield 'call of a method that no loadable subclass replaces' => [$closing(''), 'Service::two', $verified, null, $mustReplace];
+        yield 'call of a method that a subclass overriding one of a trait may replace' => [$closing('use Runs { go as run; }'), 'Service::two', $unknown, 'lib/a.php may extend it', $mustReplace];
+        yield 'call of a method that a subclass overriding one of an unknown parent may replace' => [$closing('', 'extends Vendor\Service'), 'Service::two', $unknown, 'lib/a.php may extend it', $mustReplace];
         yield 'own parent is no subclass' => ["class Job extends Vendor\\Job { #[\\PHPVerify\\Ensures('\$result === 1')] public function one(): int { return 1; } #[\\PHPVerify\\Ensures('\$result === 1')] public function run(): int { return \$this->one(); } }", 'Job::run', $verified];
         yield 'object of an open class as a parameter' => ['class Item {} ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $unknown, 'it is not final', $none];
         yield 'object of a class nothing extends as a parameter' => ['class Item {} ' . self::TRUE . ' function f(Item $i): int { return 1; }', 'f', $verified];

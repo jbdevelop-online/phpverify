@@ -22,6 +22,7 @@ final class PHPVerifyBundle extends AbstractBundle
      * @param ContainerConfigurator $container Container being configured.
      * @param ContainerBuilder $builder Container builder.
      */
+    #[\Override]
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
         foreach ([VerifyCommand::class, GenerateTestsCommand::class] as $command) {

@@ -28,6 +28,7 @@ abstract class AbstractRunnerCommand extends Command
     }
 
     /** @inheritDoc */
+    #[\Override]
     protected function configure(): void
     {
         $this
@@ -44,6 +45,7 @@ abstract class AbstractRunnerCommand extends Command
      * @param OutputInterface $output Console output.
      * @return int Exit code of the run.
      */
+    #[\Override]
     public function run(InputInterface $input, OutputInterface $output): int
     {
         try {

@@ -17,6 +17,7 @@ final class PHPVerifyServiceProvider extends ServiceProvider
     /**
      * Binds the commands to the application's base directory.
      */
+    #[\Override]
     public function register(): void
     {
         $this->app->bind(VerifyCommand::class, static fn (Application $app): VerifyCommand => new VerifyCommand($app->basePath()));

@@ -39,6 +39,8 @@ final class ClassOutlineReader
             $this->properties($class),
             array_intersect_key($this->methods($class), array_fill_keys(self::IMPLICIT, true)) !== [] || $this->writes->walksObjects($class->stmts),
             $this->traits($class),
+            $this->overriding($class),
+            $class instanceof Stmt\Class_ && $class->isAbstract() && $class->implements !== [],
         ), (new NodeFinder())->find($nodes, static fn (Node $node): bool => $node instanceof Stmt\Class_ || $node instanceof Stmt\Trait_)));
     }
 
@@ -60,6 +62,33 @@ final class ClassOutlineReader
         }
 
         return array_fill_keys($names, true);
+    }
+
+    /**
+     * Lists the methods that PHP requires a class to inherit because it marks its own as overriding them.
+     *
+     * @param Stmt\ClassLike $class Class or trait.
+     * @return array<string, true> Lower-case names as keys; none where an interface or trait of the class may declare them instead.
+     */
+    private function overriding(Stmt\ClassLike $class): array
+    {
+        if (!$class instanceof Stmt\Class_ || $class->implements !== [] || $class->getTraitUses() !== []) {
+            return [];
+        }
+        $names = [];
+        foreach ($class->getMethods() as $method) {
+            foreach ($method->attrGroups as $group) {
+                foreach ($group->attrs as $attribute) {
+                    if ($attribute->name->toLowerString() === 'override') {
+                        $names[$method->name->toLowerString()] = true;
+                    }
+                }
+            }
+        }
+        /* PHP adds the interface Stringable. */
+        unset($names['__tostring']);
+
+        return $names;
     }
 
     /**

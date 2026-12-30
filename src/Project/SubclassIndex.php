@@ -14,8 +14,9 @@ use PHPVerify\Project\Data\OpenNamesData;
  *
  * A class can only be extended by code that names a parent. That name means the class declared under it, or one to which a
  * call of class_alias() visibly gives it. If the project shows neither, it may be another name of any class, whichever way
- * PHP is made to call class_alias(), so that no code needs to be recognised as such a call. Likewise a trait that nothing
- * declares may be another name of any trait of the project.
+ * PHP is made to call class_alias(), so that no code needs to be recognised as such a call. The methods it must inherit, or
+ * PHP does not load it, limit which classes these can be. Likewise a trait that nothing declares may be another name of any
+ * trait of the project.
  */
 final class SubclassIndex
 {
@@ -67,15 +68,18 @@ final class SubclassIndex
     {
         $outlines = $seen = [];
         while ($classes !== []) {
-            [$header, $file] = array_shift($classes);
-            $key = serialize([$header, $file]);
+            [$header, $file, $overriding] = array_shift($classes) + [2 => null];
+            $key = serialize([$header, $file, $overriding]);
             if (isset($seen[$key])) {
                 continue;
             }
             $seen[$key] = true;
-            array_push($outlines, ...$this->outline($header, $file, $reason($file)));
-            foreach ($header->name === null ? [] : [$header->name, ...$this->classes->otherNames($header->name)] as $name) {
-                array_push($classes, ...$this->classes->childrenOf($name));
+            $names = $header->name === null ? [] : [$header->name, ...$this->classes->otherNames($header->name)];
+            foreach ($this->outline($header, $file, $reason($file), $overriding) as $outline) {
+                $outlines[] = $outline;
+                foreach ($names as $name) {
+                    array_push($classes, ...array_map(static fn (array $child): array => [...$child, $outline->overriding], $this->classes->childrenOf($name)));
+                }
             }
         }
 
@@ -88,16 +92,17 @@ final class SubclassIndex
      * @param ClassHeaderData $header Head of the class.
      * @param string $file File declaring it.
      * @param string $reason Why it may be a subclass.
+     * @param array<string, true>|null $overriding Methods that the class at the start of its parents must inherit, as keys; null when it is that class.
      * @return non-empty-list<ClassOutlineData> One for each declaration with this head; one that tells nothing where the file cannot be parsed.
      */
-    private function outline(ClassHeaderData $header, string $file, string $reason): array
+    private function outline(ClassHeaderData $header, string $file, string $reason, ?array $overriding): array
     {
         $outlines = [];
         foreach ($this->classes->declarations($header, $file) as $class) {
-            $outlines[] = new ClassOutlineData($header->name, $reason, ...[...$this->withTraits($class), $file]);
+            $outlines[] = new ClassOutlineData($header->name, $reason, ...[...$this->withTraits($class), $file, $overriding ?? $class->overriding, $class->hasUnlisted]);
         }
 
-        return $outlines === [] ? [new ClassOutlineData($header->name, $reason, file: $file)] : $outlines;
+        return $outlines === [] ? [new ClassOutlineData($header->name, $reason, file: $file, overriding: $overriding ?? [])] : $outlines;
     }
 
     /**

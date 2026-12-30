@@ -231,6 +231,69 @@ final class RunnerTest extends TestCase
         yield 'installed package' => ['("class_" . "alias")("App\\\\Counter", "Base");', 'vendor/acme'];
     }
 
+    /** A class is loaded under a parent of any name only if that has the methods it marks as overriding. */
+    #[DataProvider('overridingClasses')]
+    public function testClassExtendsAnotherUnderAnyNameOnlyIfPhpFindsTheMethodsItOverrides(string $step, bool $loads, string $members = '', string $head = 'class Counter'): void
+    {
+        $counter = str_replace(['class Counter', 'protected int $n = 0;'], [$head, "protected int \$n = 0; {$members}"], self::COUNTER);
+        $this->files([
+            'composer.json' => '{}',
+            'src/Counter.php' => $counter . ' interface Runs { function run(); }',
+            'lib/Step.php' => "<?php {$step}",
+            'run.php' => '<?php require "src/Counter.php"; spl_autoload_register(function ($name) { class_alias(["Base" => "App\\Counter", "Other" => "Middle"][$name], $name); }); require "lib/Step.php"; echo (new Step())->n();',
+        ]);
+        $output = (string) shell_exec('cd ' . escapeshellarg($this->directory) . ' && ' . escapeshellarg(PHP_BINARY) . ' -d display_errors=1 run.php');
+        self::assertStringContainsString($loads ? '99' : 'has #[\Override] attribute, but no matching parent method exists', $output);
+
+        [$exit, $output] = $this->execute(['src/Counter.php']);
+
+        self::assertSame($loads ? 2 : 0, $exit, $output);
+        self::assertStringContainsString($loads ? 'which nothing in the project declares' : '1 verified', $output);
+    }
+
+    /** @return iterable<string, array{0: string, 1: bool, 2?: string, 3?: string}> */
+    public static function overridingClasses(): iterable
+    {
+        $n = 'protected int $n = 5; public function n(): int { return 99; }';
+        $run = '#[\Override] public function run() {}';
+        $step = "class Step extends Base { {$n} {$run} }";
+        yield 'method that the class does not have' => [$step, false];
+        yield 'method of the class' => [$step, true, 'public function run() {}'];
+        yield 'method of the class in other case' => [$step, true, 'public function RUN() {}'];
+        yield 'one of two methods' => ["class Step extends Base { {$n} {$run} #[\Override] public function stop() {} }", false, 'public function run() {}'];
+        yield 'interface of the class' => [$step, true, '', 'abstract class Counter implements Runs'];
+        yield 'abstract class without interfaces' => [$step, false, '', 'abstract class Counter'];
+        yield 'interface of a class that is not abstract' => [$step, false, 'public function count(): int { return 0; }', 'class Counter implements \Countable'];
+        yield 'interface of a parent' => [$step, true, '', 'abstract class Root implements Runs {} abstract class Counter extends Root'];
+        yield 'interface of the subclass' => ["class Step extends Base implements App\Runs { {$n} {$run} }", true];
+        yield 'trait of the subclass' => ["trait Runs { abstract function run(); } class Step extends Base { use Runs; {$n} {$run} }", true];
+        yield 'method that PHP finds in Stringable' => ["class Step extends Base { {$n} #[\Override] public function __toString(): string { return ''; } }", true];
+        yield 'attribute of another namespace' => ["class Step extends Base { {$n} #[Lib\Override] public function run() {} }", true];
+        yield 'imported attribute' => ["namespace { use Override as Same; class Step extends Base { {$n} #[Same] public function run() {} } }", false];
+        yield 'subclass of the overriding class' => ["class Command extends Base { {$run} } class Step extends Command { {$n} {$run} }", false];
+        yield 'method of a class between them' => ["class Middle extends Base { public function run() {} } class Step extends Other { {$n} {$run} }", true];
+        yield 'interface of a class between them' => ["abstract class Middle extends Base implements App\Runs {} class Step extends Other { {$n} {$run} }", true];
+        yield 'class between them that cannot be loaded' => ["class Middle extends Base { public function run() {} #[\Override] public function stop() {} } class Step extends Other { {$n} {$run} }", false];
+    }
+
+    public function testCommandsOfThisPackageConcernNoClassWhereTheirFrameworksAreNotInstalled(): void
+    {
+        $account = '<?php namespace App; class Account { private int $n; #[\PHPVerify\Requires(\'$n >= 0\')] #[\PHPVerify\Ensures(\'$this->n === $n\')] public function __construct(int $n) { $this->n = $n; } #[\PHPVerify\Ensures(\'$result === $this->n\')] public function n(): int { return $this->n; } }';
+        $use = '<?php namespace App; #[\PHPVerify\Ensures(\'$result === $a->n()\')] function read(Account $a): int { return $a->n(); }';
+        $files = [];
+        foreach (['jbumaniss/phpverify' => dirname(__DIR__) . '/src', 'nikic/php-parser' => dirname(__DIR__) . '/vendor/nikic/php-parser/lib'] as $package => $directory) {
+            foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS)) as $path => $file) {
+                $files["vendor/{$package}/src" . substr((string) $path, strlen($directory))] = (string) file_get_contents((string) $path);
+            }
+        }
+        $this->files(['composer.json' => '{}', 'src/Account.php' => $account, 'src/read.php' => $use, ...$files]);
+
+        [$exit, $output] = $this->execute(['src']);
+
+        self::assertSame(0, $exit, $output);
+        self::assertStringContainsString('3 verified', $output);
+    }
+
     #[DataProvider('indirectWrites')]
     public function testSubclassMayChangePropertiesThatItDoesNotName(string $statement, string $traits = ''): void
     {

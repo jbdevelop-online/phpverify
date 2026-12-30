@@ -30,6 +30,9 @@ final class ClassHierarchy
     /** @var array<string, array<string, true>> */
     private array $inheritable = [];
 
+    /** @var array<string, list<ClassOutlineData>> */
+    private array $possible = [];
+
     /** @var array<string, true> */
     private array $hindering = [];
 
@@ -202,7 +205,7 @@ final class ClassHierarchy
             $related = $this->family($extended);
             $reason = $this->unseen[$extended] ?? $this->outside->unlisted($extended);
             $files = [];
-            foreach ($reason === null ? $this->outside->subclassesOf($extended) : [] as $subclass) {
+            foreach ($reason === null ? $this->possibleSubclasses($extended) : [] as $subclass) {
                 if (!isset($related[$subclass->name ?? '']) && $matters($subclass, $extended)) {
                     $first ??= $subclass->reason;
                     $files[$subclass->file] = true;
@@ -218,6 +221,59 @@ final class ClassHierarchy
         }
 
         return null;
+    }
+
+    /**
+     * Lists the classes outside the source that PHP may load as subclasses of a class.
+     *
+     * One that must inherit a method can only extend the class if that, or another possible subclass between them, has it.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @return list<ClassOutlineData> Classes.
+     */
+    private function possibleSubclasses(string $class): array
+    {
+        if (isset($this->possible[$class])) {
+            return $this->possible[$class];
+        }
+        $possible = [];
+        $remaining = $this->outside->subclassesOf($class);
+        $methods = $this->inheritableMethods($class);
+        do {
+            $found = $methods === null ? $remaining : array_filter($remaining, static fn (ClassOutlineData $subclass): bool => array_diff_key($subclass->overriding, $methods) === []);
+            foreach ($found as $key => $subclass) {
+                $methods = $methods === null || $subclass->methods === null || $subclass->hasUnlisted ? null : $methods + $subclass->methods;
+                unset($remaining[$key]);
+            }
+            array_push($possible, ...$found);
+        } while ($found !== []);
+
+        return $this->possible[$class] = $possible;
+    }
+
+    /**
+     * Lists the methods that a subclass of a class may override.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @return array<string, true>|null Lower-case names as keys, private ones included; null when traits or interfaces may add others.
+     */
+    private function inheritableMethods(string $class): ?array
+    {
+        $declaration = $this->declaration($class);
+        if ($declaration === null || $this->unknownAncestor($class) !== null) {
+            return null;
+        }
+        $names = [];
+        foreach ([$declaration, ...array_map($this->declaration(...), $this->ancestors($class))] as $declaring) {
+            if ($declaring === null || $declaring->getTraitUses() !== [] || ($declaration->isAbstract() && $declaring->implements !== [])) {
+                return null;
+            }
+            foreach ($declaring->getMethods() as $method) {
+                $names[$method->name->toLowerString()] = true;
+            }
+        }
+
+        return $names;
     }
 
     /**
