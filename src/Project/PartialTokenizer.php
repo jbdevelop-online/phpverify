@@ -156,8 +156,8 @@ final readonly class PartialTokenizer
                 return [$index, $token, $open, false];
             }
             $open = $changed;
-            if ($token->id === T_CLOSE_TAG && Nesting::isDivided($tokens, $index, $open)) {
-                return [$index + 1, null, $open, true];
+            if ($token->id === T_CLOSE_TAG && Nesting::isDivided($tokens, $index)) {
+                return Nesting::isInString($open) ? throw new NestedTagException() : [$index + 1, null, $open, true];
             }
             if ($next !== null && !$token->is(T_INLINE_HTML) && $token->is([';', '}', T_CLOSE_TAG]) && strpbrk($open, '"`<(') === false) {
                 [$count, $after] = [$index + 1, $open];

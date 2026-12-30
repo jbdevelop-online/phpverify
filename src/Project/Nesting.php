@@ -69,17 +69,23 @@ final class Nesting
      *
      * @param list<PhpToken> $tokens Tokens.
      * @param int $index Position of a closing tag.
-     * @param string $open What is open after it.
      * @return bool True when it does.
-     * @throws NestedTagException When a string is open.
      */
-    public static function isDivided(array $tokens, int $index, string $open): bool
+    public static function isDivided(array $tokens, int $index): bool
     {
         $next = $tokens[$index + 1] ?? null;
-        if (!ShortTags::isIn($next) && ($next?->is(T_INLINE_HTML) !== true || !ShortTags::isIn($tokens[$index + 2] ?? null))) {
-            return false;
-        }
 
-        return strpbrk($open, '"`<') === false ? true : throw new NestedTagException();
+        return ShortTags::isIn($next) || ($next?->is(T_INLINE_HTML) === true && ShortTags::isIn($tokens[$index + 2] ?? null));
+    }
+
+    /**
+     * Tells whether a string is open.
+     *
+     * @param string $open What is open.
+     * @return bool True also in code inside a string.
+     */
+    public static function isInString(string $open): bool
+    {
+        return strpbrk($open, '"`<') !== false;
     }
 }

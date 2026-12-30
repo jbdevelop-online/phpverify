@@ -11,6 +11,7 @@ use PhpParser\Parser\Php8;
 use PhpParser\PhpVersion;
 use PhpToken;
 use PHPVerify\Project\Enum\ShortTags;
+use RangeException;
 
 /**
  * Parses sources whose meaning depends on short tags, by the rules of the newest supported version of PHP.
@@ -26,7 +27,7 @@ final class ShortTagParser
      * @param string $source PHP source.
      * @param ShortTags $tags What short tags mean.
      * @return list<PhpToken>|null Tokens, or null when it is no valid PHP.
-     * @throws NestedTagException When it cannot be told how PHP reads it.
+     * @throws NestedTagException When it cannot be told how PHP reads it, though it is valid up to there.
      */
     public function tokens(string $source, ShortTags $tags): ?array
     {
@@ -39,7 +40,7 @@ final class ShortTagParser
      * @param string $source PHP source.
      * @param ShortTags $tags What short tags mean.
      * @return list<Node>|null Top-level nodes, or null when it is no valid PHP.
-     * @throws NestedTagException When it cannot be told how PHP reads it.
+     * @throws NestedTagException When it cannot be told how PHP reads it, though it is valid up to there.
      */
     public function nodes(string $source, ShortTags $tags): ?array
     {
@@ -54,7 +55,7 @@ final class ShortTagParser
      * @param ShortTags $tags What short tags mean.
      * @param \Closure(Parser, array<Node>): T $result Selects the result.
      * @return T|null Result, or null when the source is no valid PHP.
-     * @throws NestedTagException When it cannot be told how PHP reads it.
+     * @throws NestedTagException When it cannot be told how PHP reads it, though it is valid up to there.
      */
     private function read(string $source, ShortTags $tags, \Closure $result): mixed
     {
@@ -64,6 +65,8 @@ final class ShortTagParser
             return $result($parser, $parser->parse($source) ?? []);
         } catch (Error) {
             return null;
+        } catch (RangeException) {
+            throw new NestedTagException();
         } finally {
             $parser->parse('');
         }

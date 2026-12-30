@@ -25,9 +25,6 @@ use PHPVerify\Analysis\Escape\Data\MemberData;
  */
 final class ObjectFlow
 {
-    /** Functions reading local variables by name. */
-    private const array READING_VARIABLES = ['compact', 'extract', 'get_defined_vars', 'func_get_args', 'func_get_arg', 'parse_str'];
-
     /** Methods PHP calls where the code shows no call. */
     private const array IMPLICIT_METHODS = ['__get', '__call', '__callstatic', '__invoke', 'offsetget', 'current', 'key', 'getiterator'];
 
@@ -152,7 +149,7 @@ final class ObjectFlow
                 $this->arrays += $variable instanceof Expr\Variable && is_string($variable->name) && $this->mayContain($value) ? [$variable->name => true] : [];
             }
         } while (count($this->variables) + count($this->arrays) > $known);
-        $hidden = $this->variables === [] && $this->arrays === [] && !($unit->isFunction && $this->family->runs($unit->class)) ? null : self::hiddenAccess($nodes);
+        $hidden = $this->variables === [] && $this->arrays === [] && !($unit->isFunction && $this->family->runs($unit->class)) ? null : LocalVariables::hiddenAccess($nodes);
         if ($hidden !== null) {
             return $hidden;
         }
@@ -164,18 +161,6 @@ final class ObjectFlow
         }
 
         return null;
-    }
-
-    /**
-     * Finds code that may use local variables without naming them.
-     *
-     * @param list<Node> $nodes Code.
-     * @return Node|null First such node, or null.
-     */
-    public static function hiddenAccess(array $nodes): ?Node
-    {
-        return (new NodeFinder())->findFirst($nodes, static fn (Node $node): bool => ($node instanceof Expr\Variable && !is_string($node->name)) || $node instanceof Expr\Include_ || $node instanceof Expr\Eval_
-            || ($node instanceof Expr\FuncCall && $node->name instanceof Node\Name && in_array(strtolower($node->name->getLast()), self::READING_VARIABLES, true)));
     }
 
     /**
@@ -289,6 +274,11 @@ final class ObjectFlow
         }
         $inside = $node instanceof Stmt\ClassLike ? SourceCode::key($node) : $class;
         array_unshift($parents, $node);
+        foreach (LocalVariables::compacted($node) ?? [] as $item) {
+            if ($this->visit($item, $parents, $class) !== null) {
+                return $node;
+            }
+        }
         foreach ($node->getSubNodeNames() as $name) {
             $children = $node->{$name};
             foreach (is_array($children) ? $children : [$children] as $child) {

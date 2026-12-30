@@ -77,7 +77,7 @@ final class TraceFlow
                 $this->declare($loop->keyVar, self::each($parts, static fn (TracePartEnum $part): ?TracePartEnum => $part->key()));
             }
         } while (count($this->variables, COUNT_RECURSIVE) > $known);
-        if ($this->variables !== [] && ObjectFlow::hiddenAccess($nodes) !== null) {
+        if ($this->variables !== [] && LocalVariables::hiddenAccess($nodes) !== null) {
             return $source;
         }
         foreach ($nodes as $node) {
@@ -204,6 +204,11 @@ final class TraceFlow
             return true;
         }
         array_unshift($parents, $node);
+        foreach (LocalVariables::compacted($node) ?? [] as $item) {
+            if ($this->isRevealed($item, $parents)) {
+                return true;
+            }
+        }
         foreach ($node->getSubNodeNames() as $name) {
             foreach (is_array($node->{$name}) ? $node->{$name} : [$node->{$name}] as $child) {
                 if ($child instanceof Node && $this->isRevealed($child, $parents)) {

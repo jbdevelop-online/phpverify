@@ -362,6 +362,33 @@ final class RunnerTest extends TestCase
         self::assertStringContainsString('lib/a.php, which has a short tag after code inside a string, may extend it', $output);
     }
 
+    #[DataProvider('filesWithAShortTagInAString')]
+    public function testShortTagAfterCodeInsideAStringMattersOnlyInAFileThatPhpMayLoad(string $source, bool $mayLoad): void
+    {
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, 'src/least.php' => '<?php namespace App; #[\PHPVerify\Ensures(\'$result <= $a\')] function least(int $a, int $b): int { return min($a, $b); }', 'docs/guide.md' => $source]);
+
+        foreach (['0', '1'] as $setting) {
+            [$exit, $output] = $this->php($setting, __DIR__ . '/../bin/phpverify', 'verify', 'src/Counter.php', 'src/least.php');
+
+            self::assertSame($mayLoad ? 2 : 0, $exit, $output);
+            self::assertStringContainsString($mayLoad ? 'docs/guide.md, which has a short tag after code inside a string, may extend it' : '2 verified', $output);
+            self::assertSame($mayLoad, str_contains($output, 'docs/guide.md may declare App\min()'), $output);
+        }
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function filesWithAShortTagInAString(): iterable
+    {
+        $nested = '"{$f(function () { ?><? 1; ?><?php })}"';
+        $rest = 'class Step extends \App\Counter { protected int $n = 5; } function min() {}';
+        yield 'documentation of this package' => [(string) file_get_contents(__DIR__ . '/../README.md') . "\nfunction min() {}", false];
+        yield 'text after an example' => ["<?php\nnamespace App;\n```\nSuch as `{$nested}`.\n{$rest}", false];
+        yield 'code that PHP accepts' => ["<?php namespace App; {$nested}; {$rest}", true];
+        yield 'statement that ends after the tag' => ["<?php namespace App; try { {$nested}; } finally {} {$rest}", true];
+        yield 'error after the tag' => ["<?php namespace App; {$nested}; {$rest} )", true];
+        yield 'error only where short tags start code' => ["<? ) ?><?php namespace App; {$nested}; {$rest}", true];
+    }
+
     /** @return array{int, string} Exit code and output of the running PHP with a setting of short_open_tag. */
     private function php(string $setting, string ...$arguments): array
     {

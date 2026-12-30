@@ -17,11 +17,17 @@ use PHPVerify\Project\Enum\ShortTags;
  *
  * Outside code, the next opening tag of that meaning starts code. PHP itself splits the code, up to a closing tag that a
  * short one follows. The source is never changed, so a tag in a comment or string stays what it is.
+ *
+ * Where a short tag follows code inside a string, the tokens end with one that no parser knows. A parser rejects it with a
+ * RangeException, but only once it accepted everything before, so that an earlier syntax error is still found.
  */
 final class ShortTagLexer extends Lexer
 {
     /** Opening tag after which PHP continues in code, and which takes the place of a short one. */
     public const string OPENING = '<?php ';
+
+    /** Identifier of the token that stands for everything of which it cannot be told how PHP reads it. Those of parsers may be negative too, but small. */
+    private const int UNKNOWN = PHP_INT_MIN;
 
     /** Bytes in which the end of code is looked for first. */
     private const int SHORTEST = 1 << 8;
@@ -37,17 +43,14 @@ final class ShortTagLexer extends Lexer
         $this->lexer = new Emulative($version);
     }
 
-    /**
-     * @inheritDoc
-     * @throws NestedTagException When it cannot tell how PHP reads the source.
-     */
+    /** @inheritDoc */
     public function tokenize(string $code, ?ErrorHandler $errorHandler = null): array
     {
         $text = SourceText::of($code);
         $tokens = [];
         $line = 1;
         for ($offset = 0; ($start = $text->find($this->tags->pattern(), $offset)) !== null; $offset = $end) {
-            $end = $this->end($text, $start);
+            [$end, $isKnown] = $this->end($text, $start);
             if ($start > $offset) {
                 $tokens[] = $html = new Token(T_INLINE_HTML, substr($code, $offset, $start - $offset), $line, $offset);
                 $line = $html->getEndLine();
@@ -63,6 +66,11 @@ final class ShortTagLexer extends Lexer
                 $tokens[] = $token;
             }
             $line += ($last?->line ?? 1) - 1;
+            if (!$isKnown) {
+                $tokens[] = new Token(self::UNKNOWN, substr($code, $end), $line, $end);
+
+                return $tokens;
+            }
         }
         if ($offset < strlen($code)) {
             $tokens[] = $html = new Token(T_INLINE_HTML, substr($code, $offset), $line, $offset);
@@ -78,9 +86,9 @@ final class ShortTagLexer extends Lexer
      *
      * @param SourceText $text Source.
      * @param int $start Position of the opening tag.
-     * @return int Position after the closing tag, or the end of the source.
+     * @return array{int, bool} Position after the closing tag, or the end of the source, and whether it can be told how PHP reads what follows.
      */
-    private function end(SourceText $text, int $start): int
+    private function end(SourceText $text, int $start): array
     {
         for ($length = self::SHORTEST; true; $length *= 2) {
             $part = $text->part($start, $length);
@@ -90,14 +98,14 @@ final class ShortTagLexer extends Lexer
             foreach ($tokens as $index => $token) {
                 $open = $token->is(T_HALT_COMPILER) ? null : Nesting::after($open, $token);
                 if ($open === null) {
-                    return $text->size;
+                    return [$text->size, true];
                 }
-                if ($token->id === T_CLOSE_TAG && Nesting::isDivided($tokens, $index, $open)) {
-                    return $start + $tokens[$index + 1]->pos - $added;
+                if ($token->id === T_CLOSE_TAG && Nesting::isDivided($tokens, $index)) {
+                    return [$start + $tokens[$index + 1]->pos - $added, !Nesting::isInString($open)];
                 }
             }
             if ($start + $length >= $text->size) {
-                return $text->size;
+                return [$text->size, true];
             }
         }
     }

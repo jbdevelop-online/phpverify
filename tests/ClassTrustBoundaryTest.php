@@ -326,6 +326,14 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'reference captured by a closure' => [$attack('$x = null; $f = function () use (&$x) { reach($x); }; $x = $p; $f();')];
         yield 'global variable' => [$attack('global $g; $g = $p; use_it();', 'function use_it(): void { reach($GLOBALS["g"]); }')];
         yield 'compact' => [$attack('reach(\compact("p"));')];
+        yield 'compact of listed names' => [$attack('reach(\compact("n", ["m", ["p"]]));')];
+        yield 'compact of a name given by name' => [$attack('reach(\compact(var_name: "p"));')];
+        yield 'compact of a computed name' => [$attack('$n = "p"; reach(\compact("n", $n));')];
+        yield 'compact of a computed name in a list' => [$attack('$n = "p"; reach(\compact(["n", $n]));')];
+        yield 'compact of unpacked names' => [$attack('$n = ["p"]; reach(\compact(...$n));')];
+        yield 'compact of names unpacked in a list' => [$attack('$n = ["p"]; reach(\compact(["n", ...$n]));')];
+        yield 'compact of variadic objects' => [$attack('all($p);', 'function all(Purse ...$ps): void { reach(\compact("ps")); }')];
+        yield 'compact of the object itself' => ['final class Holder { public function __construct(private Purse $held) {} public function all(): array { return \compact("this"); } } function attack(Purse $p): void { foreach ((array) (new Holder($p))->all()["this"] as $x) { reach($x); } }'];
         yield 'all variables' => [$attack('reach(\get_defined_vars());')];
         yield 'all arguments' => [$attack('reach(\func_get_args());')];
         yield 'variable variable' => [$attack('$n = "p"; reach($$n);')];
@@ -517,6 +525,8 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'string static' => [$caught('reach(\call_user_func([$e, \strrev("ecarTteg")]));')];
         yield 'destructured' => [$caught('[$x] = [$e]; reach((array) $x);')];
         yield 'compact' => [$caught('reach((array) \compact("e")["e"]);')];
+        yield 'compact beside another name' => [$caught('$x = 1; $a = \compact("x", "e"); reach((array) $a["e"]);')];
+        yield 'compact of a computed name' => [$caught('$n = "e"; reach((array) \compact($n)["e"]);')];
         yield 'returned as an interface of PHP' => ['function text(\Throwable $e): \Stringable { return $e; } ' . $caught('reach((array) text($e));')];
         yield 'returned as an exception by a computed function' => ['function made(): \LogicException { return new \LogicException(); } function text(callable $c): \Stringable { return $c(); } function attack(Purse $p): void { reach((array) text("ma" . "de")); }'];
     }
@@ -689,6 +699,10 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
     public static function kept(): iterable
     {
         yield 'nothing' => ['function f(): void {}'];
+        yield 'named variables other than the object' => ['function f(Purse $p): array { $n = $p->n(); $m = 1; return \compact("n", ["m"]); }'];
+        yield 'named variables other than a caught exception' => ['namespace App; function f(string $id): mixed { $x = 0; try { g(); } catch (\Exception $e) { $x = 1; } return \view("page", compact("id", "x")); } function g(): void {}'];
+        yield 'computed function beside named variables' => ['function call(string $t): array { $f = "handle_{$t}"; $x = [$f()]; return \compact("x"); }'];
+        yield 'named variables other than a call stack' => ['function depth(Purse $p): array { $t = \debug_backtrace(); $n = \count($t); return \compact("n"); }'];
         yield 'variadic parameter that callers outside may fill' => ['function total(Purse ...$ps): int { $first = $ps[0] ?? new Purse(1); $n = $first->n() + ($ps[1] ?? $first)->n(); foreach ($ps as $k => $p) { if ($p instanceof Purse && isset($ps[$k])) { $n += $p->n(); } } return $n; }'];
         yield 'variadic parameter filled and passed on' => ['function total(int $n, Purse ...$ps): int { $all = $ps ?: null; return $all === null ? $n : one($all[0]); } function one(Purse $p): int { return $p->n(); } function f(): int { return total(1, new Purse(1), new Purse(2)) + total(n: 1, x: new Purse(3)); }'];
         yield 'variadic parameter of another type' => ['function sum(int ...$ns): array { return $ns; } function f(Purse $p): array { return sum($p->n()); }'];

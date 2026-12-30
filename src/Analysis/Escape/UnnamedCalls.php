@@ -45,7 +45,7 @@ final class UnnamedCalls
     public function __construct(private readonly CodeUnitData $unit, private readonly SourceCode $source, private readonly array $revealing, private readonly bool $reflects, private readonly InvocationReader $invocations = new InvocationReader(), private readonly CallableVariableScanner $closures = new CallableVariableScanner())
     {
         $nodes = $unit->nodes();
-        $isHidden = !$unit->isFunction || ObjectFlow::hiddenAccess($nodes) !== null;
+        $isHidden = !$unit->isFunction || LocalVariables::hiddenAccess($nodes) !== null;
         $uses = [];
         foreach ((new NodeFinder())->findInstanceOf($nodes, Node::class) as $node) {
             if ($node instanceof Expr\Variable && is_string($node->name)) {

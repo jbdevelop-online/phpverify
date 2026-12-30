@@ -7,7 +7,7 @@ namespace PHPVerify\Project;
 use RuntimeException;
 
 /**
- * Raised where a short tag follows code inside a string, as in `"{$f(function () { ?><? })}"`, after which the source is not read.
+ * Raised where a short tag follows code inside a string, as in `"{$f(function () { ?><? })}"`, so that it cannot be told how PHP reads what follows.
  */
 final class NestedTagException extends RuntimeException
 {
