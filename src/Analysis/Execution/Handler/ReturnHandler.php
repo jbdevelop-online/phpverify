@@ -44,7 +44,7 @@ class ReturnHandler implements StatementHandlerInterface, VariableEffectsInterfa
     {
         $expression = $statement instanceof Stmt\Return_ ? $statement->expr : null;
         foreach ($expression === null ? [$this->withoutValue($state, $context)] : $context->evaluations($expression, $state) as $evaluation) {
-            $value = $expression === null ? $evaluation->value : $evaluation->value->convertTo($context->returnSort());
+            $value = $expression === null ? $evaluation->value : $evaluation->value->assignedTo($context->returnSort());
             $path = $context->obligations()->assumeSafe($evaluation->state->path, $value);
             $context->completions()->complete(CompletionData::return($evaluation->state->withPath($path), $value->withoutSafety()));
         }
@@ -53,7 +53,7 @@ class ReturnHandler implements StatementHandlerInterface, VariableEffectsInterfa
     }
 
     /**
-     * Evaluates `return;`, which PHP allows in void functions and constructors.
+     * Evaluates `return;`, which PHP allows in void functions, constructors and functions without a return type.
      *
      * @param SymbolicStateData $state State before the return.
      * @param ExecutionContextInterface $context Context knowing the return type.
@@ -64,7 +64,7 @@ class ReturnHandler implements StatementHandlerInterface, VariableEffectsInterfa
     {
         return new EvaluationData($state, match (true) {
             $context->returnSort() instanceof VoidType => VoidType::value(),
-            $context->returnSort() instanceof NullType => NullType::value(),
+            $context->returnSort() instanceof NullType, NullType::value()->convertsTo($context->returnSort()) => NullType::value()->convertTo($context->returnSort()),
             default => throw new UnsupportedException("Unsupported return without a value in a function returning {$context->returnSort()->name()}."),
         });
     }

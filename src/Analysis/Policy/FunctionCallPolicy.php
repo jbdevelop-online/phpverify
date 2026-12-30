@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Policy;
 
 use PhpParser\Node\Arg;
 use PhpParser\Node\Expr\CallLike;
+use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\FuncCall;
 use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Identifier;
@@ -30,6 +31,22 @@ class FunctionCallPolicy
         $name = $call->name instanceof Name\FullyQualified ? $call->name->toLowerString() : null;
 
         return $name !== null && !str_contains($name, '\\') && $this->hasPlainArguments($call) ? $name : null;
+    }
+
+    /**
+     * Tells whether a call certainly passes an argument by reference to a function of PHP, which may give the variable its first value.
+     *
+     * @param Expr $call Name-resolved call node.
+     * @param int $position Position of the argument.
+     * @return bool False for other functions.
+     */
+    public function passesReference(Expr $call, int $position): bool
+    {
+        $name = $call instanceof FuncCall ? $this->globalFunction($call) : null;
+        $parameters = $name !== null && function_exists($name) && (new \ReflectionFunction($name))->isInternal() ? (new \ReflectionFunction($name))->getParameters() : [];
+        $parameter = $parameters[$position] ?? ($parameters === [] || !end($parameters)->isVariadic() ? null : end($parameters));
+
+        return $parameter?->isPassedByReference() ?? false;
     }
 
     /**

@@ -46,7 +46,7 @@ use PHPVerify\Analysis\Type\VariableTypesInterface;
 class ExecutionEngine
 {
     /** @var list<StatementHandlerInterface> */
-    private readonly array $handlers;
+    private readonly StatementHandlers $handlers;
 
     private readonly SymbolicSizeBudget $size;
 
@@ -60,7 +60,7 @@ class ExecutionEngine
         ?array $handlers = null,
         private readonly VariableTypesInterface $variableTypes = new UndeclaredVariableTypes(),
     ) {
-        $this->handlers = $handlers ?? $this->defaultHandlers();
+        $this->handlers = new StatementHandlers($handlers ?? $this->defaultHandlers());
         $this->size = new SymbolicSizeBudget($this->limits());
     }
 
@@ -148,6 +148,18 @@ class ExecutionEngine
     }
 
     /**
+     * Finds every construct of a body that is not supported by its kind.
+     *
+     * @param list<Stmt> $statements Function body.
+     * @param \Closure(Expr): void $assertCallable Throws for a call that is not supported whatever the types are.
+     * @return list<UnsupportedException> One for each, with its line, in source order.
+     */
+    public function obstacles(array $statements, \Closure $assertCallable): array
+    {
+        return (new ObstacleScanner($this->handlers, $this->compiler))->scan($statements, $assertCallable);
+    }
+
+    /**
      * Returns the size budget shared by the exploration of a body and the contracts instantiated for it.
      *
      * @return SymbolicSizeBudget Budget of the function being verified.
@@ -155,6 +167,16 @@ class ExecutionEngine
     public function size(): SymbolicSizeBudget
     {
         return $this->size;
+    }
+
+    /**
+     * Tells whether the body analysed last contains conversions whose result is left open.
+     *
+     * @return bool True when it does.
+     */
+    public function approximates(): bool
+    {
+        return $this->compiler->evaluation()->approximates();
     }
 
     /**

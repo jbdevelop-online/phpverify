@@ -6,11 +6,14 @@ namespace PHPVerify\Generation;
 
 use PhpParser\Node\Stmt;
 use PhpParser\ParserFactory;
+use PhpParser\PrettyPrinter\Standard;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Generation\Data\InputData;
+use PHPVerify\Generation\Data\MaterialData;
 use PHPVerify\Generation\Data\ObservedValueData;
 use PHPVerify\Generation\Data\OutcomeCoverageData;
 use PHPVerify\Generation\Data\SkippedInputData;
@@ -27,6 +30,7 @@ use PHPVerify\Project\Data\VerifiedProjectData;
 use PHPVerify\Solver\Solver;
 use PHPVerify\SourceVerifier;
 use PHPVerify\Verification\Data\ExplorationData;
+use PHPVerify\Verification\Data\ReturnPathData;
 use PHPVerify\VerificationStatus;
 
 /**
@@ -77,10 +81,10 @@ final readonly class TestPlanner
         $bounded = new GenerationSolver($solver, $limits);
         $contracts ??= new ContractReader((new ParserFactory())->createForHostVersion());
         $literals = new LiteralReader($contracts, $limits);
-        $inputs = new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates));
+        $inputs = new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates, new SmallestValueProposer($bounded, $limits)));
         $repetitions = new RepetitionGuard($limits);
 
-        return new self($verifier, $bounded, $literals, ObjectBuilder::create($verifier, $bounded, $limits, $contracts, $literals, $inputs), $inputs, new ExpectationOracle(new ValueEstablisher($bounded, $limits)), $repetitions, new StateProber($verifier, $contracts, $repetitions, $limits), $limits);
+        return new self($verifier, $bounded, $literals, ObjectBuilder::create($verifier, $bounded, $limits, $contracts, $literals, $inputs), $inputs, new ExpectationOracle(new ValueEstablisher(new ValueProposer($bounded, $limits))), $repetitions, new StateProber($verifier, $contracts, $repetitions, $limits), $limits);
     }
 
     /**
@@ -105,10 +109,12 @@ final readonly class TestPlanner
                 array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
                 $this->literals->read($declaration->function, $project->scope->classes()),
                 $project,
+                $declaration->function,
             );
+            $material = $this->withVisibleChanges($material, $exploration, $declaration, $project);
             $this->solver->proceed();
             $selection = $this->inputs->generate($exploration, $material);
-            $extended = $this->objects->extend($material, $exploration, $selection->missed, $project);
+            $extended = $this->objects->extend($material, $exploration, $selection->missed, $project, $declaration->function, $selection->missedDecisions);
             if ($extended !== $material) {
                 $material = $extended;
                 $this->solver->proceed();
@@ -140,6 +146,26 @@ final readonly class TestPlanner
         $outcomes = array_map(static fn (OutcomeCoverageData $outcome): OutcomeCoverageData => $outcome->among($tested), $selection->outcomes);
 
         return new TestPlanData($declaration, $cases, $skipped, [...array_values($material->obstacles), ...$material->notes, ...$selection->notes, ...$notes], $material->complete && $this->solver->hasDecided(), $outcomes);
+    }
+
+    /**
+     * Adds objects that show what the declaration changes: a test in which every observation stays the same would accept a call that does nothing.
+     *
+     * @param MaterialData $material Objects there are.
+     * @param ExplorationData $exploration Explored declaration.
+     * @param VerifiedDeclarationData $declaration Declaration of $project.
+     * @param VerifiedProjectData $project Verified project.
+     * @return MaterialData Objects for the inputs.
+     */
+    private function withVisibleChanges(MaterialData $material, ExplorationData $exploration, VerifiedDeclarationData $declaration, VerifiedProjectData $project): MaterialData
+    {
+        foreach ($exploration->constructed === null ? $this->states->changes($declaration, $project, $exploration) : [] as $change) {
+            $this->solver->proceed();
+            $changed = SmtBuilder::or(...array_map(static fn (ReturnPathData $path): string => SmtBuilder::and($path->point->path, $path->point->value->term), $change->exploration->returns));
+            $material = $this->objects->ensure($material, $change->exploration, 'visible change of `' . (new Standard())->prettyPrintExpr($change->expression) . '`', $changed, $project, $declaration->function);
+        }
+
+        return $material;
     }
 
     /**

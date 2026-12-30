@@ -9,6 +9,7 @@ use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use PHPVerify\Contract\ClassRegistry;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\SignatureReader;
 use PHPVerify\FunctionVerifier;
 use PHPVerify\Solver\Z3Solver;
@@ -80,10 +81,10 @@ final class ObjectTest extends TestCase
             function present(?Point $p): bool { return $p !== null; }
             PHP, 'present', $verified];
 
-        yield 'objects are not used as conditions' => [<<<'PHP'
+        yield 'objects are true in conditions' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === 1')]
             function truthy(Point $p): int { if ($p) { return 1; } return 2; }
-            PHP, 'truthy', $unknown, 'Expected Bool, got Point.'];
+            PHP, 'truthy', $verified];
 
         yield 'read in an unreachable branch is not checked' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === 1')]
@@ -184,15 +185,15 @@ final class ObjectTest extends TestCase
             function remove(Point $p): int { unset($p->x); return 1; }
             PHP, 'remove', $unknown];
 
-        yield 'presence test of a property is unsupported' => [<<<'PHP'
+        yield 'presence test of a property' => [<<<'PHP'
             #[\PHPVerify\Ensures('true')]
             function present(Point $p): bool { return isset($p->x); }
-            PHP, 'present', $unknown, 'Unsupported operand of a presence test'];
+            PHP, 'present', $verified];
 
-        yield 'coalescing a property still requires it to be initialized' => [<<<'PHP'
+        yield 'coalescing a property that may not be initialized' => [<<<'PHP'
             #[\PHPVerify\Ensures('true')]
             function fallback(Point $p): int { return $p->x ?? 0; }
-            PHP, 'fallback', $unknown, 'Cannot establish operation safety.'];
+            PHP, 'fallback', $verified];
 
         yield 'calls pass and return references' => [<<<'PHP'
             #[\PHPVerify\Ensures('$result === $p')]
@@ -217,16 +218,17 @@ final class ObjectTest extends TestCase
      */
     public static function unsupportedClasses(): iterable
     {
-        yield 'non-final class' => ['class Open {}', 'Open', 'only final classes are supported'];
-        yield 'abstract class' => ['abstract class Base {}', 'Base', 'only final classes are supported'];
-        yield 'class extending another' => ['class Base {} final class Child extends Base {}', 'Child', 'class inheritance is not supported'];
+        yield 'non-final class' => ['class Open {}', 'Open', 'it is not final, and it is not established that no other code extends it'];
+        yield 'abstract class' => ['abstract class Base {}', 'Base', 'it is not final, and it is not established that no other code extends it'];
+        yield 'class extending one that is not declared' => ['final class Child extends Base {}', 'Child', 'it extends Base, which the analysed source does not declare exactly once'];
+        yield 'class with a subclass using a trait' => ['trait T {} class Base {} final class Child extends Base { use T; }', 'Base', 'traits are not supported, as in its subclass Child'];
         yield 'interface' => ['interface Shape {}', 'Shape', 'interface types are not supported, since implementations outside the analysed source could break their contracts'];
-        yield 'undeclared class' => ['', 'Missing', 'only final classes declared in the analysed source are supported'];
+        yield 'undeclared class' => ['', 'Missing', 'only classes declared in the analysed source are supported'];
         yield 'class declared twice' => ['namespace A { final class Twice {} } namespace A { final class Twice {} }', '\A\Twice', 'declared more than once'];
         yield 'trait use' => ['trait T {} final class WithTrait { use T; }', 'WithTrait', 'traits are not supported'];
         yield 'magic getter' => ['final class Magic { public function __get(string $n): int { return 1; } }', 'Magic', 'magic method __get is not supported'];
         yield 'destructor' => ['final class Finalizer { public function __destruct() {} }', 'Finalizer', 'magic method __destruct is not supported'];
-        yield 'untyped property' => ['final class Loose { public $x; }', 'Loose', 'Unsupported untyped property Loose::$x.'];
+        yield 'property of an unsupported type' => ['final class Loose { public iterable $x; }', 'Loose', 'Unsupported type iterable.'];
         yield 'self type' => ['final class Me { public static function m(self $o): int { return 1; } }', 'self', 'relative class name self is not supported'];
     }
 
@@ -250,7 +252,7 @@ final class ObjectTest extends TestCase
         $parser = (new ParserFactory())->createForHostVersion();
         $solver = new Z3Solver(getenv('PHPVERIFY_Z3') ?: 'z3');
         $functions = new readonly class ($parser, $solver) extends FunctionVerifier {
-            protected function classes(array $nodes): ClassRegistry
+            protected function classes(array $nodes, ProjectEvidenceData $outside): ClassRegistry
             {
                 return new class ($nodes) extends ClassRegistry {
                     protected function unsupportedDeclaration(Stmt\Class_ $declaration): ?string

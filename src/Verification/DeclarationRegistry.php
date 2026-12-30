@@ -11,8 +11,13 @@ use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
 use PHPVerify\Analysis\Enum\VisibilityEnum;
+use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Policy\FunctionCallPolicy;
+use PHPVerify\Contract\ClassHierarchy;
 use PHPVerify\Ensures;
+use PHPVerify\Modifies;
+use PHPVerify\Requires;
+use PHPVerify\Throws;
 
 /**
  * Unconditionally declared functions and static methods of classes and enums of the name-resolved source, and the calls that certainly invoke them.
@@ -31,14 +36,18 @@ class DeclarationRegistry
     /** @var array<int, string> */
     private array $classOfMethod = [];
 
-    /** @var array<string, Stmt\ClassMethod> */
+    /** @var array<int, true> Object ids of the methods that traits declare. */
+    private array $traitMethods = [];
+
+    /** @var array<string, Stmt\ClassMethod|null> */
     private array $implicitConstructors = [];
 
     /**
      * @param list<Node> $nodes Name-resolved top-level nodes of the source.
      * @param FunctionCallPolicy $functions Policy deciding which name a call certainly invokes.
+     * @param ClassHierarchy $hierarchy Inheritance between the classes of the source.
      */
-    public function __construct(array $nodes, private readonly FunctionCallPolicy $functions)
+    public function __construct(array $nodes, private readonly FunctionCallPolicy $functions, private readonly ClassHierarchy $hierarchy)
     {
         foreach ($nodes as $node) {
             $this->index($node);
@@ -62,14 +71,35 @@ class DeclarationRegistry
 
         $callerClass = $caller instanceof Stmt\ClassMethod ? $this->classOf($caller) : null;
         $target = $call instanceof Expr\StaticCall ? $this->functions->staticMethod($call, $callerClass) : null;
-        $method = $target === null ? null : $this->methods[$target[0]][$target[1]] ?? null;
+        $method = $target === null ? null : $this->staticMethod(...$target);
 
-        return $method !== null && $this->accessible($method, $target[0], $caller) ? $method : null;
+        return $method !== null && $this->accessible($method, $this->classOf($method) ?? $target[0], $caller) ? $method : null;
+    }
+
+    /**
+     * Finds the static method a class has under a name, unless a trait may provide another one.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @param string $name Lower-case method name.
+     * @return Stmt\ClassMethod|null Method the class declares or inherits, or null when that is not certain or it is not static.
+     */
+    private function staticMethod(string $class, string $name): ?Stmt\ClassMethod
+    {
+        foreach ([$class, ...$this->hierarchy->ancestors($class)] as $declaring) {
+            if (array_key_exists($name, $this->methods[$declaring] ?? [])) {
+                return $this->methods[$declaring][$name];
+            }
+            if ($this->hierarchy->declaration($declaring)?->getTraitUses() !== []) {
+                return null;
+            }
+        }
+
+        return null;
     }
 
     /**
      * Tells whether PHP lets a declaration call a method, constructors included: a public method from anywhere, a
-     * private or protected one only from its own class, since supported classes are final and inherit nothing.
+     * private one only from its own class, a protected one also from classes related to it by inheritance.
      *
      * @param Stmt\ClassMethod $method Called method.
      * @param string $class Lower-case fully qualified name of the class declaring the method.
@@ -78,7 +108,9 @@ class DeclarationRegistry
      */
     public function accessible(Stmt\ClassMethod $method, string $class, Stmt\Function_|Stmt\ClassMethod $caller): bool
     {
-        return VisibilityEnum::of($method)->admits($class, $caller instanceof Stmt\ClassMethod ? $this->classOf($caller) : null);
+        $scope = $caller instanceof Stmt\ClassMethod ? $this->classOf($caller) : null;
+
+        return VisibilityEnum::of($method)->admits($class, $scope, isset($this->hierarchy->family($scope)[$class]));
     }
 
     /**
@@ -113,16 +145,76 @@ class DeclarationRegistry
     }
 
     /**
-     * Returns the constructor that stands for creating objects of a class from its property defaults alone.
+     * Returns the class declaring a method whose contract is to be verified.
      *
-     * It is an empty public constructor with the postcondition `true`, so verifying it tells whether the defaults establish what every constructor must.
+     * @param Stmt\ClassMethod $method Method declaration.
+     * @return string Lower-case fully qualified class name.
+     * @throws UnsupportedException When it is declared in a trait, or in a class without a name or one declared conditionally.
+     */
+    public function declaringClass(Stmt\ClassMethod $method): string
+    {
+        return $this->classOf($method) ?? throw new UnsupportedException(isset($this->traitMethods[spl_object_id($method)])
+            ? 'Unsupported method of a trait: what it does depends on the class that uses it.'
+            : 'Unsupported method of an anonymous class or of a class declared inside a function or condition: only classes that are certainly declared under one name are analysed.');
+    }
+
+    /**
+     * Returns the constructor that stands for creating objects of a class that declares none.
+     *
+     * It passes its arguments to the inherited constructor, if there is one, whose preconditions, changes and exceptions
+     * it repeats, and has the postcondition `true`. So verifying it tells whether the defaults and the inherited
+     * constructor establish what every constructor must.
      *
      * @param string $class Lower-case fully qualified class name.
-     * @return Stmt\ClassMethod|null Constructor that no source declares, or null when the class declares or may inherit one.
+     * @return Stmt\ClassMethod|null Constructor that no source declares, or null when the class declares one or it is not certain which one it inherits.
      */
     public function implicitConstructor(string $class): ?Stmt\ClassMethod
     {
-        return $this->implicitConstructors[$class] ?? null;
+        if (!array_key_exists($class, $this->implicitConstructors)) {
+            $this->implicitConstructors[$class] = $this->createConstructor($class);
+        }
+
+        return $this->implicitConstructors[$class];
+    }
+
+    /**
+     * Creates the constructor of a class that declares none.
+     *
+     * @param string $class Lower-case fully qualified class name.
+     * @return Stmt\ClassMethod|null Constructor, or null when the class declares one or it is not certain which one it inherits.
+     */
+    private function createConstructor(string $class): ?Stmt\ClassMethod
+    {
+        $declaration = $this->hierarchy->declaration($class);
+        $inherited = null;
+        foreach ([$class, ...$this->hierarchy->ancestors($class)] as $ancestor) {
+            $inherited ??= $this->hierarchy->declaration($ancestor)?->getMethod('__construct');
+            if ($inherited === null && $this->hierarchy->declaration($ancestor)?->getTraitUses() !== []) {
+                return null;
+            }
+        }
+        if ($declaration === null || $declaration->getMethod('__construct') !== null || $inherited?->isPrivate() === true || ($inherited === null && $this->hierarchy->unknownAncestor($class) !== null)) {
+            return null;
+        }
+
+        $established = new Node\AttributeGroup([new Node\Attribute(new Node\Name\FullyQualified(Ensures::class), [new Node\Arg(new Node\Scalar\String_('true'))])]);
+        $repeated = array_map(static fn (string $attribute): string => strtolower($attribute), [Requires::class, Throws::class, Modifies::class]);
+        $attributes = array_filter(array_merge(...array_map(static fn (Node\AttributeGroup $group): array => $group->attrs, $inherited->attrGroups ?? [])), static fn (Node\Attribute $attribute): bool => in_array($attribute->name->toLowerString(), $repeated, true));
+        $parameters = array_map(static fn (Node\Param $parameter): Node\Param => new Node\Param($parameter->var, $parameter->default, $parameter->type, $parameter->byRef, $parameter->variadic, $parameter->getAttributes()), $inherited->params ?? []);
+        $call = new Expr\StaticCall(new Node\Name('parent'), '__construct', array_map(static fn (Node\Param $parameter): Node\Arg => new Node\Arg($parameter->var), $parameters));
+        $lines = ['startLine' => $declaration->getStartLine(), 'endLine' => $declaration->getStartLine()];
+        $constructor = new Stmt\ClassMethod('__construct', [
+            'flags' => $inherited === null ? Modifiers::PUBLIC : $inherited->flags & Modifiers::VISIBILITY_MASK,
+            'attrGroups' => [$established, ...array_map(static fn (Node\Attribute $attribute): Node\AttributeGroup => new Node\AttributeGroup([$attribute]), array_values($attributes))],
+            'params' => $parameters,
+            'stmts' => $inherited === null ? [] : [new Stmt\Expression($call, $lines)],
+        ], $lines);
+        if ($inherited?->getDocComment() !== null) {
+            $constructor->setDocComment($inherited->getDocComment());
+        }
+        $this->classOfMethod[spl_object_id($constructor)] = $class;
+
+        return $constructor;
     }
 
     /**
@@ -136,6 +228,7 @@ class DeclarationRegistry
             $node instanceof Stmt\Namespace_ => array_map($this->index(...), $node->stmts),
             $node instanceof Stmt\Function_ && $node->namespacedName !== null => $this->addFunction($node->namespacedName->toLowerString(), $node),
             ($node instanceof Stmt\Class_ || $node instanceof Stmt\Enum_) && $node->namespacedName !== null => $this->addClass($node->namespacedName->toLowerString(), $node),
+            $node instanceof Stmt\Trait_ => $this->traitMethods += array_fill_keys(array_map(spl_object_id(...), $node->getMethods()), true),
             default => null,
         };
     }
@@ -165,13 +258,6 @@ class DeclarationRegistry
             $this->classOfMethod[spl_object_id($method)] = $class;
             $name = $method->name->toLowerString();
             $this->methods[$class][$name] = $ambiguous || !$method->isStatic() || array_key_exists($name, $this->methods[$class]) ? null : $method;
-        }
-
-        if ($declaration instanceof Stmt\Class_ && $declaration->getMethod('__construct') === null && $declaration->extends === null && $declaration->getTraitUses() === []) {
-            $established = new Node\AttributeGroup([new Node\Attribute(new Node\Name\FullyQualified(Ensures::class), [new Node\Arg(new Node\Scalar\String_('true'))])]);
-            $constructor = new Stmt\ClassMethod('__construct', ['flags' => Modifiers::PUBLIC, 'attrGroups' => [$established]], ['startLine' => $declaration->getStartLine(), 'endLine' => $declaration->getStartLine()]);
-            $this->implicitConstructors[$class] = $constructor;
-            $this->classOfMethod[spl_object_id($constructor)] = $class;
         }
 
         if ($ambiguous) {

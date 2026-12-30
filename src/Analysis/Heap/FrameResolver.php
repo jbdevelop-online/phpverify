@@ -47,7 +47,7 @@ class FrameResolver
         $type = ObjectType::of($value->sort) ?? throw new UnsupportedException("Unsupported modification target {$target->describe()}: only objects can be modified.");
         $property = $target->property === null ? null : $type->model()->property($target->property);
         if ($target->property !== null && $property === null) {
-            throw new UnsupportedException("Unsupported modification target {$target->describe()}: {$type->name()} declares no such property.");
+            throw new UnsupportedException("Unsupported modification target {$target->describe()}: " . ($type->model()->unavailable[$target->property] ?? "{$type->name()} declares no such property."));
         }
 
         return $value->sort instanceof NullableType

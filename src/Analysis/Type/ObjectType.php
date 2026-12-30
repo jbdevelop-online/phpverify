@@ -6,6 +6,7 @@ namespace PHPVerify\Analysis\Type;
 
 use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\ExpressionData;
+use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
@@ -105,9 +106,75 @@ final readonly class ObjectType implements TypeInterface
         return SmtBuilder::apply('=', $left, $right);
     }
 
+    /**
+     * Returns the type of the same objects as instances of a class they inherit from.
+     *
+     * @param string $key Lower-case fully qualified name of the class.
+     * @return self|null Type, or null when this class is not that class and does not extend it.
+     */
+    public function as(string $key): ?self
+    {
+        foreach ($this->model()->lineage() as $class) {
+            if ($class->key === $key) {
+                return new self($class->key, $class->name, $this->classes);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Lists the types of the same objects as instances of the class and of each class it extends.
+     *
+     * @return non-empty-list<self> This type first.
+     */
+    public function lineage(): array
+    {
+        return array_map(fn (ClassModelData $class): self => new self($class->key, $class->name, $this->classes), $this->model()->lineage());
+    }
+
+    /**
+     * Lists the types of the known subclasses an object of the type may be of.
+     *
+     * @return list<self> Types; none where others may exist, since then no code relies on which one it is.
+     */
+    public function subtypes(): array
+    {
+        return $this->model()->ids === null ? [] : array_map(fn (ClassModelData $class): self => new self($class->key, $class->name, $this->classes), $this->classes->descendants($this->key));
+    }
+
+    /**
+     * Lists the properties a change of a whole object may concern, whichever subclass it is of.
+     *
+     * @return list<PropertyModelData> Properties of the class, the classes it extends and its known subclasses, one for each heap slot.
+     */
+    public function slots(): array
+    {
+        $slots = [];
+        foreach (array_merge(...array_map(static fn (ClassModelData $class): array => $class->slots(), $this->instances())) as $property) {
+            $slots[$property->slot()] ??= $property;
+        }
+
+        return array_values($slots);
+    }
+
+    /**
+     * Lists the known classes an object of the type may be of.
+     *
+     * @return non-empty-list<ClassModelData> The class itself first.
+     */
+    public function instances(): array
+    {
+        return [$this->model(), ...$this->classes->descendants($this->key)];
+    }
+
     /** @inheritDoc */
     public function accept(ExpressionData $value): ExpressionData
     {
-        return $value->requireSort($this);
+        $object = $value->isPresent() ? $value->withoutNull() : $value;
+
+        return $object->sort instanceof self && !$object->sort->equals($this) && $object->sort->as($this->key) !== null
+            ? new ExpressionData($this, $object->term, $object->safe)
+            : $value->requireSort($this);
     }
 }

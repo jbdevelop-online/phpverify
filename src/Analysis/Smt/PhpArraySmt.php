@@ -22,6 +22,9 @@ final class PhpArraySmt
 
     private const int MAX = PHP_INT_MAX;
 
+    /** More elements than PHP can give an array: its hash tables end at 2^31 and an append beyond that ends the process. */
+    private const int CAPACITY = 1 << 32;
+
     /**
      * Lists the datatype declarations the terms use, after those of SmtBuilder::preamble()'s Nullable.
      *
@@ -174,6 +177,17 @@ final class PhpArraySmt
     }
 
     /**
+     * Tells whether a condition is the one of has(), whose parts say nothing about the array one by one.
+     *
+     * @param string $term Boolean SMT term.
+     * @return bool True for the condition that a position is one of the array's and holds the key.
+     */
+    public static function isPresence(string $term): bool
+    {
+        return preg_match('/^\(and \(<= 0 (\S+)\) \(< \1 \(arr_count .+\)\) \(= \(select \(arr_keys .+\) \1\) .+\)\)$/s', $term) === 1;
+    }
+
+    /**
      * Returns the value of a key, meaningful where the key is present.
      *
      * @param string $array SMT array term.
@@ -310,6 +324,42 @@ final class PhpArraySmt
     }
 
     /**
+     * Builds what an array still has in common with an earlier one after nothing but appends to it.
+     *
+     * Appending to an array whose next key is its count keeps that so, and keeps a list a list. The next key then stays
+     * far below PHP_INT_MAX, since PHP cannot hold as many elements.
+     *
+     * @param string $array SMT array term.
+     * @param string $earlier Term of the array before the appends.
+     * @return string Boolean SMT term.
+     */
+    public static function extended(string $array, string $earlier): string
+    {
+        $isDense = static fn (string $a): string => SmtBuilder::apply('=', self::appendInteger($a), self::count($a));
+
+        return SmtBuilder::and(
+            SmtBuilder::apply('<=', self::count($earlier), self::count($array)),
+            SmtBuilder::implies($isDense($earlier), SmtBuilder::and(
+                $isDense($array),
+                SmtBuilder::apply('<=', self::count($array), SmtBuilder::integer(self::CAPACITY)),
+                SmtBuilder::implies(self::isList($earlier), self::isList($array)),
+            )),
+        );
+    }
+
+    /**
+     * Builds the condition that all keys of an array satisfy one.
+     *
+     * @param string $array Array term.
+     * @param \Closure(string): string $condition Gives the condition for the term of a key.
+     * @return string Boolean SMT term.
+     */
+    public static function allKeys(string $array, \Closure $condition): string
+    {
+        return self::forAllPositions($array, static fn (string $a, string $i): string => $condition(self::keyAt($a, $i)), self::isSymbol($array));
+    }
+
+    /**
      * Builds the condition that every key is an int, or that every key is a string.
      *
      * @param string $array SMT array term.
@@ -320,7 +370,7 @@ final class PhpArraySmt
     {
         $constructor = $integers ? 'ikey' : 'skey';
 
-        return self::forAllPositions($array, static fn (string $a, string $i): string => "((_ is {$constructor}) " . self::keyAt($a, $i) . ')', self::isSymbol($array));
+        return self::allKeys($array, static fn (string $key): string => "((_ is {$constructor}) {$key})");
     }
 
     /**
@@ -329,27 +379,98 @@ final class PhpArraySmt
      *
      * @param string $array SMT array term.
      * @param \Closure(string): string $valueDomain Domain of one value term.
+     * @param int|null $most Most elements, which makes the constraint free of quantifiers; null for any number.
      * @return string Boolean SMT term.
      */
-    public static function wellFormed(string $array, \Closure $valueDomain): string
+    public static function wellFormed(string $array, \Closure $valueDomain, ?int $most = null): string
     {
+        $entry = static fn (string $array, string $i): string => self::bind(
+            [self::keyAt($array, $i)],
+            static fn (string $k): string => SmtBuilder::and(
+                SmtBuilder::apply('=', "(select (arr_pos {$array}) {$k})", $i),
+                $valueDomain(self::valueAt($array, $i)),
+                SmtBuilder::implies(
+                    self::isIntKey($k),
+                    SmtBuilder::or(SmtBuilder::apply('<', "(key_int {$k})", "(arr_next {$array})"), SmtBuilder::apply('=', "(arr_next {$array})", SmtBuilder::integer(self::MAX))),
+                ),
+            ),
+        );
+        $entries = $most === null
+            ? static fn (string $a): string => self::forAllPositions($a, $entry, self::isSymbol($array))
+            : static fn (string $a): string => SmtBuilder::and(...array_map(static fn (int $i): string => SmtBuilder::implies(SmtBuilder::apply('<', (string) $i, self::count($a)), $entry($a, (string) $i)), array_keys(array_fill(0, $most, true))));
+
         return self::bind([$array], static fn (string $a): string => SmtBuilder::and(
             SmtBuilder::apply('<=', '0', self::count($a)),
-            SmtBuilder::apply('<=', self::count($a), SmtBuilder::integer(self::MAX)),
+            SmtBuilder::apply('<=', self::count($a), SmtBuilder::integer($most ?? self::MAX)),
             SmtBuilder::apply('<=', SmtBuilder::integer(self::MIN), "(arr_next {$a})"),
             SmtBuilder::apply('<=', "(arr_next {$a})", SmtBuilder::integer(self::MAX)),
-            self::forAllPositions($a, static fn (string $array, string $i): string => self::bind(
-                [self::keyAt($array, $i)],
-                static fn (string $k): string => SmtBuilder::and(
-                    SmtBuilder::apply('=', "(select (arr_pos {$array}) {$k})", $i),
-                    $valueDomain(self::valueAt($array, $i)),
-                    SmtBuilder::implies(
-                        self::isIntKey($k),
-                        SmtBuilder::or(SmtBuilder::apply('<', "(key_int {$k})", "(arr_next {$array})"), SmtBuilder::apply('=', "(arr_next {$array})", SmtBuilder::integer(self::MAX))),
-                    ),
-                ),
-            ), self::isSymbol($array)),
+            $entries($a),
         ));
+    }
+
+    /**
+     * Represents the values of an array in another way, keeping keys and order.
+     *
+     * @param string $array Array term.
+     * @param \Closure(string): string $value Gives the new term of a value.
+     * @param string $valueSort Sort of the new terms.
+     * @return string Array term.
+     */
+    public static function mapped(string $array, \Closure $value, string $valueSort): string
+    {
+        return self::bind([$array], static function (string $a) use ($value, $valueSort): string {
+            $i = SmtBuilder::unusedName('i!', [$a]);
+
+            return self::make($valueSort, "(arr_keys {$a})", "(lambda (({$i} Int)) " . $value(self::valueAt($a, $i)) . ')', "(arr_pos {$a})", self::count($a), "(arr_next {$a})");
+        });
+    }
+
+    /**
+     * Builds the list of the keys or values of an array, in its order.
+     *
+     * @param string $array Array term.
+     * @param bool $keys Whether of its keys.
+     * @param string $valueSort Sort of the elements of the list, which represents keys as they are.
+     * @return string Array term.
+     */
+    public static function listed(string $array, bool $keys, string $valueSort): string
+    {
+        return self::bind([$array], static fn (string $a): string => self::make(
+            $valueSort,
+            '(lambda ((i!key Int)) (ikey i!key))',
+            $keys ? "(arr_keys {$a})" : "(arr_values {$a})",
+            '(lambda ((k!key Key)) (ite ((_ is ikey) k!key) (key_int k!key) (- 1)))',
+            self::count($a),
+            SmtBuilder::select(SmtBuilder::apply('=', self::count($a), '0'), SmtBuilder::integer(self::MIN), self::count($a)),
+        ));
+    }
+
+    /**
+     * Builds the condition that all values of an array satisfy one.
+     *
+     * @param string $array Array term.
+     * @param \Closure(string): string $condition Gives the condition for the term of a value.
+     * @return string Boolean SMT term.
+     */
+    public static function allValues(string $array, \Closure $condition): string
+    {
+        return self::forAllPositions($array, static fn (string $a, string $i): string => $condition(self::valueAt($a, $i)), self::isSymbol($array));
+    }
+
+    /**
+     * Builds the condition that some value of an array satisfies one.
+     *
+     * @param string $array Array term.
+     * @param \Closure(string): string $condition Gives the condition for the term of a value.
+     * @return string Boolean SMT term.
+     */
+    public static function someValue(string $array, \Closure $condition): string
+    {
+        return self::bind([$array], static function (string $a) use ($condition): string {
+            $i = SmtBuilder::unusedName('i!', [$a, $condition('v')]);
+
+            return SmtBuilder::exists([$i => 'Int'], SmtBuilder::and(SmtBuilder::apply('<=', '0', $i), SmtBuilder::apply('<', $i, self::count($a)), $condition(self::valueAt($a, $i))));
+        });
     }
 
     /**

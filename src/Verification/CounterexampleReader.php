@@ -12,8 +12,8 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
-use PHPVerify\Generation\ModelReader;
-use PHPVerify\Generation\Value\ScalarValue;
+use PHPVerify\Analysis\Value\ModelReader;
+use PHPVerify\Analysis\Value\ScalarValue;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Verification\Data\ExplorationData;
 

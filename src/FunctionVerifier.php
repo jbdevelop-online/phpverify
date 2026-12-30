@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace PHPVerify;
 
 use PhpParser\Error;
-use PhpParser\Node;
 use PhpParser\Node\Stmt;
+use PhpParser\Node;
+use PhpParser\Node\Expr;
+use PhpParser\Node\Name;
 use PhpParser\NodeFinder;
 use PhpParser\Parser;
 use PHPVerify\Analysis\Compiler\ContractExpressionCompiler;
@@ -20,6 +22,8 @@ use PHPVerify\Analysis\Data\ReturnPointData;
 use PHPVerify\Analysis\Data\ThrowPointData;
 use PHPVerify\Analysis\Enum\ObligationEnum;
 use PHPVerify\Analysis\Enum\SortEnum;
+use PHPVerify\Analysis\Escape\DestructorAnalysis;
+use PHPVerify\Analysis\Escape\SourceCode;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionEngine;
 use PHPVerify\Analysis\Heap\ArrayWrapperScanner;
@@ -30,6 +34,7 @@ use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\Analysis\Heap\ReflectionScanner;
 use PHPVerify\Analysis\Semantics\MathematicalIntegerSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\SourceTreeInterface;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ClassRegistry;
@@ -37,6 +42,7 @@ use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\Data\ContractExpressionData;
 use PHPVerify\Contract\Data\ContractsData;
 use PHPVerify\Contract\Data\LexicalScopeData;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\Data\SignatureData;
 use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\Contract\LoopContractReader;
@@ -61,11 +67,13 @@ use PHPVerify\Verification\DeclarationRegistry;
 use PHPVerify\Verification\DefaultInitialization;
 use PHPVerify\Verification\ExceptionalContract;
 use PHPVerify\Verification\ExitObligations;
-use PHPVerify\Verification\ForeignWriteScanner;
+use PHPVerify\Verification\ForeignWrites;
 use PHPVerify\Verification\InvariantChecker;
+use PHPVerify\Verification\LoadedTree;
 use PHPVerify\Verification\ObligationChecker;
 use PHPVerify\Verification\ResultWriter;
 use PHPVerify\Verification\ScopeClassTrust;
+use PHPVerify\Verification\ReleaseChecker;
 use PHPVerify\Verification\VerificationScope;
 
 /**
@@ -244,7 +252,7 @@ readonly class FunctionVerifier
     private function permitsNoChange(Stmt\ClassMethod $method, VerificationScope $scope): bool
     {
         try {
-            $class = $scope->classes()->model($scope->declarations()->classOf($method) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.'));
+            $class = $scope->classes()->model($scope->declarations()->declaringClass($method));
 
             if (!$this->unchanged->offsetExists($class)) {
                 $this->unchanged->offsetSet($class, $this->establishesNoChange($class, $method, $scope));
@@ -269,10 +277,10 @@ readonly class FunctionVerifier
     {
         $this->contractCompiler->names()->begin($scope->classes()->enums(), $class->key, $scope->classes()->constants());
         $state = $this->beginHeap($method, $scope) ?? throw new UnsupportedException('Unsupported transition: object state is not available.');
-        $type = $scope->classes()->objectType(new Node\Name\FullyQualified($class->name));
+        $type = $scope->classes()->receiverType($class->key);
         $receiver = new ExpressionData($type, $this->signatures->naming()->receiverSymbol());
         $permitted = SmtBuilder::and(...array_values($this->invariants()->transitions($receiver, $state)));
-        $initialized = SmtBuilder::and(...array_values(array_map(static fn (PropertyModelData $property): string => $state->isInitialized($property, $receiver->term), $class->properties)));
+        $initialized = SmtBuilder::and(...array_map(static fn (PropertyModelData $property): string => $state->isInitialized($property, $receiver->term), $class->slots()));
         $violation = SmtBuilder::and($initialized, $this->heaps->facts(), SmtBuilder::not($permitted));
 
         return $this->solver->check([$receiver->term => $type->smtSort(), ...$this->heaps->symbols()], $violation)->status === SolverStatus::Unsatisfiable;
@@ -282,22 +290,30 @@ readonly class FunctionVerifier
      * Creates the scope in which declarations analysed together may call each other.
      *
      * @param list<Node> $nodes Name-resolved top-level nodes of the analysed source, of one file or several.
+     * @param ProjectEvidenceData|null $outside What is known about other code; null knows nothing.
+     * @param list<SourceTreeInterface>|null $source The whole source where $nodes are only the part contracts may depend on; null when they are all.
      * @return VerificationScope Scope without results, resolving calls with the engine's function call policy.
      */
-    public function scope(array $nodes): VerificationScope
+    public function scope(array $nodes, ?ProjectEvidenceData $outside = null, ?array $source = null): VerificationScope
     {
-        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions()), $this->classes($nodes), (new ForeignWriteScanner())->locate($nodes));
+        $classes = $this->classes($nodes, $outside ?? ProjectEvidenceData::none());
+
+        $code = new SourceCode($source ?? [new LoadedTree($nodes)]);
+        $releases = new ReleaseChecker(new DestructorAnalysis($code, $classes->hierarchy()->unseenOverride(...)));
+
+        return new VerificationScope(new DeclarationRegistry($nodes, $this->engine->functions(), $classes->hierarchy()), $classes, new ForeignWrites($code), $releases);
     }
 
     /**
      * Creates the registry of the classes declared in the analysed source; override to admit or reject class features.
      *
      * @param list<Node> $nodes Name-resolved top-level nodes of the analysed source, of one file or several.
+     * @param ProjectEvidenceData $outside What is known about other code.
      * @return ClassRegistry Registry mapping property types with the signature reader's type mapper.
      */
-    protected function classes(array $nodes): ClassRegistry
+    protected function classes(array $nodes, ProjectEvidenceData $outside): ClassRegistry
     {
-        return new ClassRegistry($nodes, $this->signatures->types(), contracts: $this->contracts);
+        return new ClassRegistry($nodes, $this->signatures->types(), contracts: $this->contracts, outside: $outside);
     }
 
     /**
@@ -322,7 +338,50 @@ readonly class FunctionVerifier
         try {
             return $this->verifySupported($function, $scope);
         } catch (UnsupportedException | Error $exception) {
-            return ResultWriter::result($function, VerificationStatus::Unknown, $exception->getMessage(), $exception instanceof UnsupportedException ? $exception->sourceLine() : null);
+            $result = ResultWriter::result($function, VerificationStatus::Unknown, $exception->getMessage(), $exception instanceof UnsupportedException ? $exception->sourceLine() : null);
+
+            return $result->besides($this->obstacles($function, $scope, $result));
+        }
+    }
+
+    /**
+     * Lists the unsupported constructs of a function that its result does not name.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
+     * @param VerificationScope|null $scope Source declarations, or null.
+     * @param VerificationResult $result Result naming the construct at which the analysis stopped.
+     * @return array<int, list<string>> Distinct messages by line.
+     */
+    private function obstacles(Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope, VerificationResult $result): array
+    {
+        $found = [];
+        foreach ($this->engine->obstacles($function->stmts ?? [], fn (Expr $call) => $this->assertCallable($call, $function, $scope)) as $obstacle) {
+            $line = (int) $obstacle->sourceLine();
+            $isNamed = str_starts_with($result->message, $obstacle->getMessage()) && in_array($result->causeLine, [null, $line], true);
+            if (!$isNamed && !in_array($obstacle->getMessage(), $found[$line] ?? [], true)) {
+                $found[$line][] = $obstacle->getMessage();
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * Requires a call by name to have a contract or a model.
+     *
+     * @param Expr $call Call of any kind; only functions called by their name are judged.
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function containing it.
+     * @param VerificationScope|null $scope Source declarations, or null.
+     * @throws UnsupportedException When neither is known.
+     */
+    private function assertCallable(Expr $call, Stmt\Function_|Stmt\ClassMethod $function, ?VerificationScope $scope): void
+    {
+        if (!$call instanceof Expr\FuncCall || !$call->name instanceof Name || $this->engine->builtins()->find($call->name->toString()) !== null) {
+            return;
+        }
+        $callee = $scope?->declarations()->resolve($call, $function);
+        if ($callee === null || !$this->contracts->hasContract($callee)) {
+            throw new UnsupportedException("Unsupported call to {$call->name->toString()}()");
         }
     }
 
@@ -488,6 +547,7 @@ readonly class FunctionVerifier
     private function prepared(Stmt\Function_|Stmt\ClassMethod $function, Stmt\Function_|Stmt\ClassMethod $body, ?VerificationScope $scope, bool $complete, ?ClassTrustInterface $trust): PreparedAnalysisData
     {
         $this->engine->size()->begin();
+        $this->contractCompiler->evaluation()->begin(SmtBuilder::true());
         $signatures = $scope === null ? $this->signatures : $this->signatures->withEnums($scope->classes()->enums())->withClasses($scope->classes());
         $self = $function instanceof Stmt\ClassMethod ? $scope?->declarations()->classOf($function) : null;
         foreach ([$this->engine->names(), $this->contractCompiler->names()] as $names) {
@@ -501,14 +561,15 @@ readonly class FunctionVerifier
             $this->heaps->describe(array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $signature->parameters)));
         }
         foreach ($signature->defaults as $name => $default) {
-            $this->constant($default)->convertTo($signature->parameters[$name]->sort);
+            $this->constant($default)->assignedTo($signature->parameters[$name]->sort);
         }
+        $scope?->releases()?->assertHarmless($function, $signature, $this->modelsUsedBy($function, $scope));
         $contracts = $this->contracts->read($function);
         if ($function instanceof Stmt\ClassMethod) {
             $scope?->classes()->assertTransitionsChecked($function);
         }
         if ($entry === null && $contracts->modifies !== []) {
-            throw new UnsupportedException('Unsupported modification target: object state is not available.');
+            throw new UnsupportedException('Unsupported modification target: the analysed source declares no class whose objects could change.');
         }
         if ($entry !== null) {
             $this->heaps->restrict($this->frameResolver()->resolve($contracts->modifies, $signature->parameters, $entry->next));
@@ -532,8 +593,8 @@ readonly class FunctionVerifier
         $prepared = $this->prepared($function, $function, $scope, $admission, $trust);
         [$signature, $contracts, $entry, $calls, $precondition] = [$prepared->signature, $prepared->contracts, $prepared->entry, $prepared->calls, $prepared->precondition];
         $abstracts = $this->implementedContracts($function, $scope);
-        $compatibility = $this->compatibility($prepared->signatures);
-        $this->assertEntryCompatible($compatibility, $abstracts, $signature, $contracts, $entry);
+        $compatibility = $this->compatibility($prepared->signatures, $scope);
+        $this->assertEntryCompatible($compatibility, $abstracts, $signature, $contracts, $entry, $scope);
         $constructors = new ConstructorAnalysis($this->heaps, new DefaultInitialization($this->constant(...)));
         $construction = SignatureReader::isConstructor($function) ? $constructors->begin($function, $scope, $signature, $entry) : null;
         $inductive = $this->inductive->offsetExists($function);
@@ -571,6 +632,7 @@ readonly class FunctionVerifier
                 ...($calls?->hasAbstracted() === true ? [AbstractionEnum::CalleeContracts] : []),
                 ...($loops->hasAbstracted() ? [AbstractionEnum::LoopInvariants] : []),
                 ...($this->heaps->observes($signature->parameters) ? [AbstractionEnum::SuppliedObjects] : []),
+                ...($this->engine->approximates() || $this->contractCompiler->evaluation()->approximates() ? [AbstractionEnum::OpenConversions] : []),
             ],
             $result,
             $construction?->object,
@@ -600,8 +662,20 @@ readonly class FunctionVerifier
             $this->signatures->naming()->heapPrefix(),
             $function instanceof Stmt\ClassMethod ? $scope->declarations()->classOf($function) : null,
             $trust ?? $this->classTrust($scope),
-            $scope->classes()->modelsUsedBy($function, [...$scope->declarations()->callees($function), ...$scope->classes()->methodsCalledBy($function)]),
+            $this->modelsUsedBy($function, $scope),
         );
+    }
+
+    /**
+     * Lists the classes whose objects a function may handle, by itself or through what it calls.
+     *
+     * @param Stmt\Function_|Stmt\ClassMethod $function Function.
+     * @param VerificationScope $scope Source declarations.
+     * @return list<ClassModelData> Models of the classes.
+     */
+    private function modelsUsedBy(Stmt\Function_|Stmt\ClassMethod $function, VerificationScope $scope): array
+    {
+        return $scope->classes()->modelsUsedBy($function, [...$scope->declarations()->callees($function), ...$scope->classes()->methodsCalledBy($function)]);
     }
 
     /**
@@ -633,8 +707,8 @@ readonly class FunctionVerifier
             return $signature;
         }
 
-        $key = $scope?->declarations()->classOf($function) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.');
-        $type = $scope->classes()->enums()->find($key) ?? $scope->classes()->objectType(new Node\Name\FullyQualified($scope->classes()->model($key)->name));
+        $key = $scope?->declarations()->declaringClass($function) ?? throw new UnsupportedException('Unsupported instance method: its class is not part of a verified source.');
+        $type = $scope->classes()->enums()->find($key) ?? $scope->classes()->receiverType($scope->classes()->model($key)->key);
         $symbol = $this->signatures->naming()->receiverSymbol();
 
         return new SignatureData(
@@ -739,7 +813,7 @@ readonly class FunctionVerifier
      */
     private function throwables(?VerificationScope $scope): ThrowableRegistry
     {
-        return ($scope?->classes() ?? $this->classes([]))->throwables();
+        return ($scope?->classes() ?? $this->classes([], ProjectEvidenceData::none()))->throwables();
     }
 
     /**
@@ -764,7 +838,7 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Returns the statements to explore: a constructor returns null when its body completes.
+     * Returns the statements to explore: a constructor and a function without a return type return null when the body completes.
      *
      * @param Stmt\Function_|Stmt\ClassMethod $function Function declaration.
      * @return list<Stmt> Body statements.
@@ -773,7 +847,7 @@ readonly class FunctionVerifier
     {
         $statements = $function->stmts ?? [];
 
-        return SignatureReader::isConstructor($function)
+        return SignatureReader::isConstructor($function) || $function->returnType === null
             ? [...$statements, new Stmt\Return_(new Node\Expr\ConstFetch(new Node\Name('null')))]
             : $statements;
     }
@@ -876,9 +950,9 @@ readonly class FunctionVerifier
      * @param SignatureReader $signatures Signature reader resolving the source's class types.
      * @return ContractCompatibility Checker sharing this verifier's readers and contract compiler.
      */
-    protected function compatibility(SignatureReader $signatures): ContractCompatibility
+    protected function compatibility(SignatureReader $signatures, ?VerificationScope $scope): ContractCompatibility
     {
-        return new ContractCompatibility($signatures, $this->contracts, $this->engine->integers(), $this->contractCompiler->heaps(), $this->clauses->all(...), $this->frameResolver(), $this->contractCompiler->queries());
+        return new ContractCompatibility($signatures, $this->contracts, $this->engine->integers(), $this->contractCompiler->heaps(), $this->clauses->all(...), $this->frameResolver(), $this->contractCompiler->queries(), $scope?->declarations());
     }
 
     /**
@@ -891,7 +965,7 @@ readonly class FunctionVerifier
      * @param HeapData|null $entry Entry heap.
      * @throws UnsupportedException When compatibility cannot be established.
      */
-    private function assertEntryCompatible(ContractCompatibility $compatibility, array $abstracts, SignatureData $signature, ContractsData $contracts, ?HeapData $entry): void
+    private function assertEntryCompatible(ContractCompatibility $compatibility, array $abstracts, SignatureData $signature, ContractsData $contracts, ?HeapData $entry, ?VerificationScope $scope): void
     {
         foreach ($abstracts as $abstract) {
             $heap = $entry ?? throw new UnsupportedException('Unsupported implementation: object state is not available.');
@@ -899,7 +973,7 @@ readonly class FunctionVerifier
             $symbols = [...$signature->symbols, ...$this->heaps->symbols()];
             $check = $this->solver->check($symbols, SmtBuilder::and($this->domain($signature, $entry), $this->heaps->facts(), $conflict));
             if ($check->status !== SolverStatus::Unsatisfiable) {
-                throw new UnsupportedException("Cannot establish contract compatibility with {$this->interfaceName($abstract)}: the implementation may require more or change more than the interface allows. {$check->diagnostic}");
+                throw new UnsupportedException("Cannot establish contract compatibility with {$this->interfaceName($abstract, $scope)}: the implementation may require more or change more than it allows. {$check->diagnostic}");
             }
         }
     }
@@ -929,14 +1003,15 @@ readonly class FunctionVerifier
     }
 
     /**
-     * Names an interface method for messages.
+     * Names an implemented or overridden method for messages.
      *
-     * @param Stmt\ClassMethod $abstract Interface method.
+     * @param Stmt\ClassMethod $abstract Interface or parent method.
+     * @param VerificationScope|null $scope Source declarations, or null.
      * @return string Description such as `interface method area()`.
      */
-    private function interfaceName(Stmt\ClassMethod $abstract): string
+    private function interfaceName(Stmt\ClassMethod $abstract, ?VerificationScope $scope): string
     {
-        return 'interface method ' . $abstract->name->toString() . '()';
+        return ($scope?->declarations()->classOf($abstract) === null ? 'interface' : 'parent') . ' method ' . $abstract->name->toString() . '()';
     }
 
     /**

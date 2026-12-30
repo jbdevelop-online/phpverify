@@ -8,6 +8,8 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\HeapData;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Value\ScalarValue;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Data\ObjectStateData;
 use PHPVerify\Generation\Data\SetupCallData;
 
@@ -61,7 +63,8 @@ final readonly class ObjectValue implements ValueInterface
         $references = [self::reference($symbol)];
         $conditions = [self::isPresent($symbol)];
         foreach ($this->objects as $position => $object) {
-            foreach ($object->type->model()->properties as $name => $property) {
+            $conditions[] = $heap->isExactly($object->type->model(), $references[$position]);
+            foreach ($object->type->model()->state() as $name => $property) {
                 $value = new ExpressionData($property->type, $heap->read($property, $references[$position]));
                 $conditions[] = $heap->isInitialized($property, $references[$position]);
                 $held = $object->held[$name] ?? null;
@@ -114,11 +117,29 @@ final readonly class ObjectValue implements ValueInterface
         return implode("\n", array_map(static function (ObjectStateData $object): string {
             $properties = array_map(
                 static fn (string $name): string => "{$name}: " . (isset($object->held[$name]) ? "#{$object->held[$name]}" : self::exact($object->values[$name])),
-                array_keys($object->type->model()->properties),
+                array_keys($object->type->model()->state()),
             );
 
             return "{$object->type->key} " . implode(', ', $properties);
         }, $this->objects));
+    }
+
+    /**
+     * Identifies the kind of state: objects of one kind differ only in numbers, strings, floats and the contents of arrays.
+     *
+     * @return string Identity among kinds.
+     */
+    public function kind(): string
+    {
+        return implode("\n", array_map(static fn (ObjectStateData $object): string => "{$object->type->key} " . implode(', ', array_map(
+            static fn (string $name): string => "{$name}: " . match (true) {
+                isset($object->held[$name]) => "#{$object->held[$name]}",
+                $object->values[$name] instanceof ScalarValue && !is_bool($object->values[$name]->value) => get_debug_type($object->values[$name]->value),
+                $object->values[$name] instanceof ArrayValue => $object->values[$name]->elements === [] ? 'empty' : 'array',
+                default => $object->values[$name]->code(),
+            },
+            array_keys($object->type->model()->state()),
+        )), $this->objects));
     }
 
     /**

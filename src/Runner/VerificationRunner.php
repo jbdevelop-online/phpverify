@@ -31,14 +31,16 @@ final readonly class VerificationRunner
      * @param ConfigurationLoader $configurations Reads the configuration.
      * @param SourceFinder $sources Finds the source files.
      * @param SolverEnvironment|null $solver Z3 executable that $verifier uses, to report when it cannot start; null when it uses another solver.
-     * @param FunctionDeclarationFinder $functions Finds the functions that other code of the project declares.
+     * @param ProjectEvidenceFinder $functions Finds the functions that other code of the project declares.
+     * @param ResourceGuard $guard Reports a run that PHP stops.
      */
     public function __construct(
         ?SourceVerifier $verifier = null,
         private ConfigurationLoader $configurations = new ConfigurationLoader(),
         private SourceFinder $sources = new SourceFinder(),
         ?SolverEnvironment $solver = null,
-        private FunctionDeclarationFinder $functions = new FunctionDeclarationFinder(),
+        private ProjectEvidenceFinder $functions = new ProjectEvidenceFinder(),
+        private ResourceGuard $guard = new ResourceGuard(),
     ) {
         $this->solver = $verifier === null ? $solver ?? new SolverEnvironment() : $solver;
         $this->verifier = $verifier ?? new SourceVerifier($this->solver->solver());
@@ -54,10 +56,11 @@ final readonly class VerificationRunner
     public function run(RunRequestData $request, ReportOutputInterface $output): int
     {
         $format = ReportFormat::tryFrom($request->format);
+        $reporter = ($format ?? ReportFormat::Text)->reporter();
         $report = $format === null
             ? new ReportData([], [ReportFormat::unknown($request->format)])
-            : $this->verify($request);
-        ($format ?? ReportFormat::Text)->reporter()->report($report, $output);
+            : $this->guard->during(fn (): ReportData => $this->verify($request), static fn (ProblemData $problem) => $reporter->report(new ReportData([], [$problem]), $output));
+        $reporter->report($report, $output);
 
         return $report->status()->exitCode();
     }
@@ -72,13 +75,18 @@ final readonly class VerificationRunner
     {
         $run = $this->project($request);
 
-        if ($run->project === null || $this->solver === null) {
-            return new ReportData(array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $run->project->files ?? []), $run->problems);
+        if ($run->project === null) {
+            return new ReportData([], $run->problems);
         }
-        $refined = ReachableViolationFinder::create($this->verifier, $this->solver->solver())->refine($run->project);
-        $failure = $this->solver->failure('the verification is incomplete');
+        $project = $this->solver === null ? $run->project : ReachableViolationFinder::create($this->verifier, $this->solver->solver())->refine($run->project);
+        $failure = $this->solver?->failure('the verification is incomplete');
 
-        return new ReportData(array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $refined->files), $failure === null ? $run->problems : [...$run->problems, $failure]);
+        return new ReportData(
+            array_map(static fn (VerifiedFileData $file): FileResultData => $file->results(), $project->files),
+            $failure === null ? $run->problems : [...$run->problems, $failure],
+            ...$project->scope->foreignWrites()->concerned(),
+            extending: $project->scope->classes()->hierarchy()->hindering(),
+        );
     }
 
     /**
@@ -91,15 +99,16 @@ final readonly class VerificationRunner
     {
         try {
             $configuration = $this->configurations->load($request);
+            $this->solver?->begin($configuration->cache === null ? null : (new PathResolver($request->workingDirectory))->absolute($configuration->cache));
         } catch (ConfigurationException $exception) {
             return new ProjectRunData(null, [new ProblemData($exception->getMessage())]);
         }
 
         $selection = $this->sources->find($configuration, $request->workingDirectory);
-        $this->solver?->begin();
         try {
-            $functions = $this->functions->find($selection->files, $configuration, $request->workingDirectory);
-            $project = $this->verifier->verifiedProject($selection->files, $selection->problems === [] ? $functions : $functions->lacking('a selected path cannot be read'));
+            $source = $this->verifier->read($selection->files);
+            $functions = $this->functions->find($source, $configuration, $request->workingDirectory);
+            $project = $this->verifier->verifiedSource($source, $selection->problems === [] ? $functions : $functions->lacking('a selected path cannot be read'));
         } catch (Throwable $exception) {
             return new ProjectRunData(null, [...$selection->problems, new ProblemData("Verification failed: {$exception->getMessage()}")]);
         }

@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Smt;
 
+use PHPVerify\Analysis\Semantics\FloatSemantics;
+
 /**
  * Builds SMT-LIB terms; syntax is fixed by the SMT-LIB standard, so this class holds no policy.
  */
 final class SmtBuilder
 {
+    /** Function choosing between a condition and a stronger one. */
+    private const string EXAMPLED = 'exampled';
+
     /**
      * Returns the SMT-LIB true literal.
      *
@@ -27,6 +32,17 @@ final class SmtBuilder
     public static function false(): string
     {
         return 'false';
+    }
+
+    /**
+     * Returns a Boolean literal.
+     *
+     * @param bool $value Value.
+     * @return string SMT term.
+     */
+    public static function boolean(bool $value): string
+    {
+        return $value ? self::true() : self::false();
     }
 
     /**
@@ -162,6 +178,40 @@ final class SmtBuilder
     }
 
     /**
+     * Builds the condition that a string consists of bytes, without a quantifier; solvers prove less with it than with byteString().
+     *
+     * @param string $term SMT string term.
+     * @return string Boolean SMT term.
+     */
+    public static function isByteString(string $term): string
+    {
+        return self::apply('str.in_re', $term, '(re.* (re.range "\u{0}" "\u{ff}"))');
+    }
+
+    /**
+     * Builds a condition that a solver may replace by a stronger one when it looks for an example.
+     *
+     * @param string $condition Boolean SMT term.
+     * @param string $stronger Boolean SMT term that implies it.
+     * @return string Boolean SMT term, which must not be negated.
+     */
+    public static function exampled(string $condition, string $stronger): string
+    {
+        return self::apply(self::EXAMPLED, $condition, $stronger);
+    }
+
+    /**
+     * Tells whether a formula has such conditions.
+     *
+     * @param string $formula Boolean SMT term.
+     * @return bool True when it does.
+     */
+    public static function isExampled(string $formula): bool
+    {
+        return str_contains($formula, '(' . self::EXAMPLED . ' ');
+    }
+
+    /**
      * Builds the constraint that a string consists of bytes: characters in the range 0 to 255.
      *
      * @param string $term SMT string term.
@@ -217,13 +267,31 @@ final class SmtBuilder
     }
 
     /**
-     * Lists the declarations every script using these terms must contain before its constants.
+     * Lists the declarations a script using these terms must contain before its constants.
      *
+     * @param string $script Rest of the script, which decides whether those of rarer terms are needed.
+     * @param bool $examples Whether to replace conditions by the stronger ones given with exampled().
      * @return list<string> SMT-LIB declarations.
      */
-    public static function preamble(): array
+    public static function preamble(string $script, bool $examples = false): array
     {
-        return ['(declare-datatypes (T) ((Nullable null (some (some_value T)))))', ...PhpArraySmt::declarations()];
+        $optional = [
+            'Value' => ValueSmt::declaration(),
+            'approx_int' => '(declare-fun approx_int (String) Int)',
+            'approx_float' => '(declare-fun approx_float (String) ' . FloatSemantics::SORT . ')',
+            'approx_round' => '(declare-fun approx_round (' . FloatSemantics::SORT . ' Int) ' . FloatSemantics::SORT . ')',
+            'approx_format' => '(declare-fun approx_format (' . FloatSemantics::SORT . ' Int String String) String)',
+            'approx_match' => '(declare-fun approx_match (String String) Value)',
+            'open_int' => '(declare-fun open_int (Int) Int)',
+            'open_value' => '(declare-fun open_value (Int) Value)',
+            'open_string' => '(declare-fun open_string (Int) String)',
+            ...StringSmt::declarations(),
+            self::EXAMPLED => '(define-fun ' . self::EXAMPLED . ' ((all Bool) (example Bool)) Bool ' . ($examples ? 'example)' : 'all)'),
+        ];
+        $needsValues = str_contains($script, 'val.') || str_contains($script, 'of.') || str_contains($script, 'approx_match') || str_contains($script, 'open_value');
+        $needed = array_filter($optional, static fn (string $name): bool => str_contains($script, $name) || ($needsValues && $name === 'Value'), ARRAY_FILTER_USE_KEY);
+
+        return ['(declare-datatypes (T) ((Nullable null (some (some_value T)))))', ...PhpArraySmt::declarations(), ...array_values($needed)];
     }
 
     /**

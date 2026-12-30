@@ -89,8 +89,10 @@ final readonly class AnalysisHeaps
             $type = ObjectType::of(array_shift($types));
             if ($type !== null && !isset($known[$type->key])) {
                 $known[$type->key] = true;
-                array_map(static fn (HeapScope $heaps) => $heaps->touch($type->model()), $this->scopes);
-                array_unshift($types, ...array_values(array_map(static fn (PropertyModelData $property): TypeInterface => $property->type, $type->model()->properties)));
+                foreach ($type->instances() as $class) {
+                    array_map(static fn (HeapScope $heaps) => $heaps->touch($class), $this->scopes);
+                }
+                array_unshift($types, ...array_values(array_map(static fn (PropertyModelData $property): TypeInterface => $property->type, $type->slots())));
             }
         }
     }

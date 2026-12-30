@@ -9,6 +9,7 @@ use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Smt\SmtTerm;
 
 /**
  * Shared semantics of values that are an int or a byte string, represented as `(ikey i)` or `(skey s)`.
@@ -16,7 +17,7 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
  * Identity, truthiness and string conversion are those of the int or string held. Subtypes decide which strings
  * they admit and how a value becomes the key PHP stores when it is used as an array offset.
  */
-abstract readonly class AbstractIntStringType implements TypeInterface, IdentityComparableInterface
+abstract readonly class AbstractIntStringType implements TypeInterface, IdentityComparableInterface, NarrowableInterface
 {
     /**
      * Builds the condition that a held string is admitted.
@@ -116,5 +117,32 @@ abstract readonly class AbstractIntStringType implements TypeInterface, Identity
     public function identical(string $left, string $right): string
     {
         return SmtBuilder::apply('=', $left, $right);
+    }
+
+    /**
+     * Returns a value as an int and as a string, each meaningful where the value is one.
+     *
+     * @param ExpressionData $value Value of this type.
+     * @return array{ExpressionData, ExpressionData} Int and string.
+     */
+    public function alternatives(ExpressionData $value): array
+    {
+        return [
+            new ExpressionData(SortEnum::Int, "(key_int {$value->term})", $value->safe),
+            new ExpressionData(new ByteStringType(), "(key_str {$value->term})", $value->safe),
+        ];
+    }
+
+    /** @inheritDoc */
+    public function narrow(ExpressionData $value, array $facts): ExpressionData
+    {
+        $isInteger = PhpArraySmt::isIntKey($value->term);
+        [$integer, $string] = $this->alternatives($value);
+
+        return match (true) {
+            array_filter($facts, static fn (string $fact): bool => SmtTerm::implies($fact, $isInteger)) !== [] => $integer,
+            array_filter($facts, static fn (string $fact): bool => SmtTerm::excludes($fact, $isInteger)) !== [] => $string,
+            default => $value,
+        };
     }
 }

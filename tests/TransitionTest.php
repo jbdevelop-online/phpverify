@@ -17,6 +17,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Contract\ClassRegistry;
 use PHPVerify\Contract\ContractReader;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\Enum\ContractKindEnum;
 use PHPVerify\FunctionVerifier;
 use PHPVerify\Solver\Solver;
@@ -262,7 +263,7 @@ final class TransitionTest extends TestCase
         yield 'transition on a method' => ["final class A { #[\\PHPVerify\\Transition('true')] #[\\PHPVerify\\Ensures('true')] public function run(): int { return 1; } }", 'run', VerificationStatus::Unknown, 'declare it on the class'];
         yield 'transition on an enum' => ["#[\\PHPVerify\\Transition('true')] enum E { case A; #[\\PHPVerify\\Ensures('true')] public function run(): int { return 1; } }", 'run', VerificationStatus::Unknown, 'Unsupported transition on E'];
         yield 'transition on an implemented interface' => ["#[\\PHPVerify\\Transition('true')] interface Base {} interface I extends Base {} " . str_replace('final class Counter', 'final class Counter implements I', self::counter($read)), 'run', VerificationStatus::Unknown, 'Unsupported transition on Base'];
-        yield 'class that is not final' => [str_replace('final class', 'class', self::counter($read)), 'run', VerificationStatus::Unknown, 'only final classes'];
+        yield 'class that is not final' => [str_replace('final class', 'class', self::counter($read)), 'run', VerificationStatus::Unknown, 'a subclass that is not analysed may replace its constructor'];
         yield 'compound assignment' => [self::counter("#[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('true')] public function run(): int { \$this->n += 1; return 1; }"), 'run', VerificationStatus::Unknown, 'operation safety'];
         yield 'destructuring into a property' => [self::counter("#[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('true')] public function run(): int { [\$this->n] = [0]; return 1; }"), 'run', VerificationStatus::Unknown, 'Only assignments to local variables'];
         yield 'iterating into a property' => [self::counter("#[\\PHPVerify\\Modifies('\$this')] #[\\PHPVerify\\Ensures('true')] public function run(): int { foreach ([0] as \$this->n) {} return 1; }"), 'run', VerificationStatus::Unknown, 'Unsupported'];
@@ -442,7 +443,7 @@ final class TransitionTest extends TestCase
     public function testClassesCanOverrideWhichTransitionsAreSupported(): void
     {
         $restricted = new readonly class ($this->parser(), $this->solver()) extends FunctionVerifier {
-            protected function classes(array $nodes): ClassRegistry
+            protected function classes(array $nodes, ProjectEvidenceData $outside): ClassRegistry
             {
                 return new class ($nodes, contracts: new ContractReader((new ParserFactory())->createForHostVersion())) extends ClassRegistry {
                     protected function assertTransitionSupported(Node\Expr $transition, array $properties): void

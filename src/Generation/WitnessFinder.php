@@ -7,29 +7,34 @@ namespace PHPVerify\Generation;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Smt\PhpArraySmt;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ArrayType;
+use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Value\ScalarValue;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Data\MaterialData;
 use PHPVerify\Generation\Exception\GenerationLimitException;
+use PHPVerify\Generation\Exception\UnestablishedException;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
-use PHPVerify\Generation\Value\ScalarValue;
-use PHPVerify\Generation\Value\ValueInterface;
-use PHPVerify\Solver\SolverStatus;
+use PHPVerify\Generation\Value\ArrayValue;
 use PHPVerify\Verification\Data\ExplorationData;
 
 /**
  * Finds arguments that satisfy the preconditions and a goal, such as the condition of one path.
  *
- * Every argument is the first candidate for which the rest can still be completed, so the choice depends only on
- * the candidates and on satisfiability, never on which of several models a solver returns.
+ * Every argument is the first candidate for which the rest can still be completed. Where there is none, the solver
+ * proposes a value, which counts only once it is confirmed to satisfy the condition.
  */
 class WitnessFinder
 {
     /**
      * @param GenerationSolver $solver Decides which candidates are possible.
      * @param CandidateValuePolicy $candidates Values to try in order.
-     * @param ModelReader $models Reads values the solver proposes, which are only taken when no other is possible.
+     * @param ValueProposer $values Proposes values where no candidate is possible.
      */
-    public function __construct(private readonly GenerationSolver $solver, private readonly CandidateValuePolicy $candidates, private readonly ModelReader $models = new ModelReader()) {}
+    public function __construct(private readonly GenerationSolver $solver, private readonly CandidateValuePolicy $candidates, private readonly ValueProposer $values) {}
 
     /**
      * Finds arguments.
@@ -51,8 +56,10 @@ class WitnessFinder
         if ($chosen === null && $candidates === [] && $fixed !== []) {
             return null;
         }
-        foreach ($chosen === null ? $candidates : [] as $name => $values) {
-            $value = $this->firstPossible($exploration, $formula, $name, $values) ?? $this->nearestToZero($exploration, $formula, $parameters[$name]);
+        $closed = array_filter($candidates, static fn (string $name): bool => ObjectType::of($parameters[$name]->sort) !== null, ARRAY_FILTER_USE_KEY);
+        foreach ($chosen === null ? $closed + $candidates : [] as $name => $values) {
+            unset($closed[$name]);
+            $value = $this->firstPossible($exploration, SmtBuilder::and($formula, ...$this->alternatives($exploration, $closed)), $name, $values) ?? $this->proposed($exploration, $formula, $name, array_search($name, array_keys($parameters), true) ?: 0, $material);
             if ($value === null) {
                 return null;
             }
@@ -101,6 +108,24 @@ class WitnessFinder
     }
 
     /**
+     * Builds the conditions that objects chosen later are among the candidates, since there are no others.
+     *
+     * Values of other types are chosen after them, as solvers can propose further ones.
+     *
+     * @param ExplorationData $exploration Explored function.
+     * @param array<string, list<ValueInterface>> $candidates Candidates by parameter name.
+     * @return list<string> Boolean SMT conditions.
+     */
+    private function alternatives(ExplorationData $exploration, array $candidates): array
+    {
+        return array_map(
+            static fn (string $name, array $values): string => SmtBuilder::or(...array_map(static fn (ValueInterface $value): string => $value->equals($exploration->signature->parameters[$name], $exploration->entry), $values)),
+            array_keys($candidates),
+            $candidates,
+        );
+    }
+
+    /**
      * Finds the first candidate that satisfies a condition, by bisection.
      *
      * @param ExplorationData $exploration Explored function.
@@ -128,63 +153,48 @@ class WitnessFinder
     }
 
     /**
-     * Finds the possible integer with the least absolute value when no candidate is possible, as for `$x % 1000 === 77`.
+     * Finds the smallest possible value when no candidate is possible, as for `$x % 1000 === 77` or the key of an element.
+     *
+     * An array of the least length has usual elements where these are possible.
      *
      * @param ExplorationData $exploration Explored function.
-     * @param string $formula Condition to satisfy.
-     * @param ExpressionData $parameter Symbolic parameter.
-     * @return ValueInterface|null Integer, or null for other types and impossible conditions.
+     * @param string $formula Boolean SMT condition.
+     * @param string $name Parameter name.
+     * @param int $position Its position, by which usual values differ.
+     * @param MaterialData $material Literals and objects to use.
+     * @return ValueInterface|null Value, or null when none was found.
      * @throws GenerationLimitException When a limit is exceeded.
      */
-    private function nearestToZero(ExplorationData $exploration, string $formula, ExpressionData $parameter): ?ValueInterface
+    private function proposed(ExplorationData $exploration, string $formula, string $name, int $position, MaterialData $material): ?ValueInterface
     {
-        if (!$parameter->sort->equals(SortEnum::Int)) {
+        $parameter = $exploration->signature->parameters[$name];
+        $array = NullableType::innerOf($parameter->sort);
+        try {
+            if ($array instanceof ArrayType) {
+                $present = $parameter->withoutNull();
+                $length = $this->values->propose($exploration->symbols, $formula, new ExpressionData(SortEnum::Int, PhpArraySmt::count($present->term)));
+                $usual = $this->firstPossible($exploration, $formula, $name, $this->candidates->arraysOf($array, $length instanceof ScalarValue ? (int) $length->value : 0, $position, $material));
+                if ($usual !== null) {
+                    return $usual;
+                }
+            }
+            $value = self::written($this->values->propose($exploration->symbols, $formula, $parameter));
+        } catch (UnestablishedException) {
             return null;
         }
-        $only = $this->onlyPossible($exploration, $formula, $parameter);
-        if ($only !== null) {
-            return $only;
-        }
-        $within = fn (int $bound): bool => $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and(
-            $formula,
-            SmtBuilder::apply('<=', SmtBuilder::integer(-$bound), $parameter->term),
-            SmtBuilder::apply('<=', $parameter->term, SmtBuilder::integer($bound)),
-        ));
-        $high = 1;
-        while (!$within($high)) {
-            if ($high === PHP_INT_MAX) {
-                return null;
-            }
-            $high = $high > intdiv(PHP_INT_MAX, 1024) ? PHP_INT_MAX : $high * 1024;
-        }
-        $low = 0;
-        while ($low < $high) {
-            $middle = $low + intdiv($high - $low, 2);
-            $within($middle) ? $high = $middle : $low = $middle + 1;
-        }
 
-        return $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($formula, SmtBuilder::apply('=', $parameter->term, SmtBuilder::integer($low))))
-            ? new ScalarValue($low)
-            : new ScalarValue(-$low);
+        return $this->solver->isSatisfiable($exploration->symbols, SmtBuilder::and($formula, $value->equals($parameter, $exploration->entry))) ? $value : null;
     }
 
     /**
-     * Finds the integer a condition determines, as `$x === $this->capacity - $this->used` does, which saves the search for the least.
+     * Gives arrays the next keys they have when written as literals.
      *
-     * @param ExplorationData $exploration Explored function.
-     * @param string $formula Condition to satisfy.
-     * @param ExpressionData $parameter Symbolic parameter.
-     * @return ScalarValue|null Integer, or null when several are possible or the solver names none.
-     * @throws GenerationLimitException When a limit is exceeded.
+     * @param ValueInterface $value Proposed value.
+     * @return ValueInterface Value as a test writes it.
      */
-    private function onlyPossible(ExplorationData $exploration, string $formula, ExpressionData $parameter): ?ScalarValue
+    private static function written(ValueInterface $value): ValueInterface
     {
-        $value = $this->models->read((string) $this->solver->check($exploration->symbols, $formula)->model, $parameter->term, $parameter->sort);
-
-        return $value instanceof ScalarValue
-            && $this->solver->check($exploration->symbols, SmtBuilder::and($formula, SmtBuilder::not($value->equals($parameter))))->status === SolverStatus::Unsatisfiable
-                ? $value
-                : null;
+        return $value instanceof ArrayValue ? ArrayValue::literal(array_map(self::written(...), $value->elements)) : $value;
     }
 
     /**

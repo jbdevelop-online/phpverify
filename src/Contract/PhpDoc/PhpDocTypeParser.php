@@ -11,16 +11,19 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\EnumModelsInterface;
+use PHPVerify\Analysis\Type\FloatType;
 use PHPVerify\Analysis\Type\IntStringType;
 use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\UnionType;
 use PHPVerify\Contract\Data\DeclaredTypeData;
 
 /**
  * Parses a restricted PHPDoc type language into declared types; override scalars() or generic() to extend it.
  *
- * Supported are int, bool, string, `int|string` and its synonym array-key, `?T`, `T|null`, `list<T>`,
- * `non-empty-list<T>`, `array<T>`, `array<K, T>` and `non-empty-array<K, T>` with K one of int, string, array-key or
+ * Supported are int, bool, float, string, mixed, unions such as `int|string` and its synonym array-key, `?T`, `T[]`,
+ * shapes such as `array{id: int, name?: string}`, `list<T>`, `non-empty-list<T>`, `array<T>`, `array<K, T>` and `non-empty-array<K, T>` with K one of int, string, array-key or
  * int|string, and enums of the source written with their fully qualified name, as in `list<\App\Suit>`. `int|string` declares any int or string, "5" included, not a stored key. Refinements of element types,
  * as in `list<list<int>>`, are not assumed; refinements of the outer type are.
  */
@@ -40,6 +43,21 @@ class PhpDocTypeParser
         $copy->enums = $enums;
 
         return $copy;
+    }
+
+    /**
+     * Parses a type if it is in the supported language.
+     *
+     * @param string $type PHPDoc type.
+     * @return DeclaredTypeData|null Declared type with its refinements, or null.
+     */
+    public function find(string $type): ?DeclaredTypeData
+    {
+        try {
+            return $this->parse($type);
+        } catch (UnsupportedException) {
+            return null;
+        }
     }
 
     /**
@@ -65,7 +83,14 @@ class PhpDocTypeParser
      */
     protected function scalars(): array
     {
-        return ['int' => SortEnum::Int, 'bool' => SortEnum::Bool, 'string' => new ByteStringType()];
+        return [
+            'int' => SortEnum::Int,
+            'bool' => SortEnum::Bool,
+            'float' => new FloatType(),
+            'string' => new ByteStringType(),
+            'mixed' => UnionType::mixed(),
+            'array' => new ArrayType(UnionType::mixed()),
+        ];
     }
 
     /**
@@ -117,7 +142,7 @@ class PhpDocTypeParser
     }
 
     /**
-     * Parses a union of at most a type and null.
+     * Parses a union; refinements of its members are not assumed, except those of a single type beside null.
      *
      * @param list<string> $tokens Tokens.
      * @param int $position Current token, advanced past the union.
@@ -137,10 +162,29 @@ class PhpDocTypeParser
 
         return match (true) {
             count($members) === 1 => $members[0],
-            count($members) === 2 && self::isIntStringUnion($members) => new DeclaredTypeData(new IntStringType()),
             count($members) === 2 && count($others) === 1 && $others[0] instanceof DeclaredTypeData => self::nullable($others[0]),
-            default => throw self::unsupported($source),
+            default => new DeclaredTypeData(UnionType::of(array_map(static fn (DeclaredTypeData|string $member): TypeInterface => $member instanceof DeclaredTypeData ? $member->type : new NullType(), $members))),
         };
+    }
+
+    /**
+     * Parses a type and the `[]` after it, each of which makes it the type of an array's values.
+     *
+     * @param list<string> $tokens Tokens.
+     * @param int $position Current token, advanced past the type.
+     * @param string $source Whole type, for messages.
+     * @return DeclaredTypeData|string Declared type, or the keyword null.
+     * @throws UnsupportedException For unsupported types.
+     */
+    private function atom(array $tokens, int &$position, string $source): DeclaredTypeData|string
+    {
+        $type = $this->single($tokens, $position, $source);
+        while (($tokens[$position] ?? null) === '[]') {
+            ++$position;
+            $type = $this->generic('array', [$type], $source);
+        }
+
+        return $type;
     }
 
     /**
@@ -152,9 +196,14 @@ class PhpDocTypeParser
      * @return DeclaredTypeData|string Declared type, or the keyword null.
      * @throws UnsupportedException For unsupported names.
      */
-    private function atom(array $tokens, int &$position, string $source): DeclaredTypeData|string
+    private function single(array $tokens, int &$position, string $source): DeclaredTypeData|string
     {
         $token = strtolower($tokens[$position++] ?? '');
+        if ($token === '(') {
+            $inner = $this->union($tokens, $position, $source);
+
+            return ($tokens[$position++] ?? null) === ')' ? $inner : throw self::unsupported($source);
+        }
         if ($token === '?') {
             $inner = $this->atom($tokens, $position, $source);
 
@@ -163,6 +212,10 @@ class PhpDocTypeParser
 
         if (($tokens[$position] ?? null) === '<') {
             return $this->generic($token, $this->arguments($tokens, $position, $source), $source);
+        }
+
+        if ($token === 'array' && ($tokens[$position] ?? null) === '{') {
+            return $this->shape($tokens, $position, $source);
         }
 
         $enum = str_starts_with($token, '\\') ? $this->enums?->find(substr($token, 1)) : null;
@@ -197,17 +250,54 @@ class PhpDocTypeParser
     }
 
     /**
-     * Tells whether two union members are int and string, in either order.
+     * Parses the fields of a shape, the type of arrays with exactly these keys.
      *
-     * @param list<DeclaredTypeData|string> $members Union members.
-     * @return bool True for int|string.
+     * @param list<string> $tokens Tokens.
+     * @param int $position Position of `{`, advanced past `}`.
+     * @param string $source Whole type, for messages.
+     * @return DeclaredTypeData Array type; its refinements require the fields and exclude other keys.
+     * @throws UnsupportedException For open and empty shapes and malformed ones.
      */
-    private static function isIntStringUnion(array $members): bool
+    private function shape(array $tokens, int &$position, string $source): DeclaredTypeData
     {
-        $types = array_map(static fn (DeclaredTypeData|string $member): ?string => $member instanceof DeclaredTypeData ? $member->type->name() : null, $members);
-        sort($types);
+        $required = $all = [];
+        do {
+            ++$position;
+            if (($tokens[$position] ?? null) === '}' && $all !== []) {
+                break;
+            }
+            $key = self::shapeKey($tokens, $position);
+            $isOptional = $key !== null && $tokens[$position + 1] === '?';
+            $position += $key === null ? 0 : ($isOptional ? 3 : 2);
+            $key ??= count($all);
+            $type = $this->union($tokens, $position, $source);
+            if (isset($all[$key])) {
+                throw self::unsupported($source);
+            }
+            $all[$key] = $type instanceof DeclaredTypeData ? $type->type : new NullType();
+            $required += $isOptional ? [] : [$key => $all[$key]];
+        } while (($tokens[$position] ?? null) === ',');
+        if (($tokens[$position++] ?? null) !== '}') {
+            throw self::unsupported($source);
+        }
+        $type = new ArrayType(UnionType::of(array_values($all)));
 
-        return $types === ['Int', 'String'];
+        return new DeclaredTypeData($type->withFields($all, array_fill_keys(array_keys(array_diff_key($all, $required)), true)), [static fn (string $term): string => $type->hasShape($term, $all, $required)]);
+    }
+
+    /**
+     * Reads the key of a field.
+     *
+     * @param list<string> $tokens Tokens.
+     * @param int $position Position of the field.
+     * @return int|string|null Key, or null when the field has none.
+     */
+    private static function shapeKey(array $tokens, int $position): int|string|null
+    {
+        $name = $tokens[$position] ?? '';
+        $hasKey = ($tokens[$position + 1] ?? null) === ':' || (($tokens[$position + 1] ?? null) === '?' && ($tokens[$position + 2] ?? null) === ':');
+
+        return $hasKey ? array_key_first([trim($name, '\'"') => true]) : null;
     }
 
     /**
@@ -249,7 +339,7 @@ class PhpDocTypeParser
      */
     private static function tokens(string $type): array
     {
-        preg_match_all('/\\\\?[A-Za-z_][A-Za-z0-9_\-]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*|[<>,|?]|\S/', $type, $matches);
+        preg_match_all('/\\\\?[A-Za-z_][A-Za-z0-9_\-]*(?:\\\\[A-Za-z_][A-Za-z0-9_]*)*|\d+|\'[^\'\\\\]*\'|"[^"\\\\]*"|\[\]|\S/', $type, $matches);
 
         return $matches[0];
     }

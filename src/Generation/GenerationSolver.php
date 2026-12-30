@@ -58,6 +58,16 @@ final class GenerationSolver
     }
 
     /**
+     * Returns how many queries the current step may still ask.
+     *
+     * @return int Number of queries.
+     */
+    public function remaining(): int
+    {
+        return max(0, $this->limit - $this->calls);
+    }
+
+    /**
      * Records that an answer needed for the current function was not obtained.
      */
     public function leaveOpen(): void

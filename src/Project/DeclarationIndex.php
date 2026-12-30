@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace PHPVerify\Project;
 
-use PhpParser\Node;
-use PhpParser\Node\Name;
 use PhpParser\Node\Stmt;
-use PhpParser\NodeFinder;
-use PHPVerify\Contract\Data\FunctionEvidenceData;
-use PHPVerify\Contract\Data\LexicalScopeData;
+use PhpParser\Node;
+use PHPVerify\Contract\Data\ClassOutlineData;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Contract\FunctionNameResolver;
 
 /**
@@ -25,27 +23,57 @@ final class DeclarationIndex
     /** @var list<Node> */
     private readonly array $nodes;
 
+    private readonly ProjectEvidenceData $outside;
+
     /**
-     * @param list<list<Node>> $files Name-resolved top-level nodes of each file.
-     * @param FunctionEvidenceData $outside What is known about the functions that code outside these files declares.
+     * @param ProjectSource $source Files.
+     * @param ProjectEvidenceData $outside What is known about code outside these files.
      */
-    public function __construct(array $files, FunctionEvidenceData $outside)
+    public function __construct(ProjectSource $source, ProjectEvidenceData $outside)
     {
-        $declared = array_map($this->declaredNames(...), $files);
-        $counts = array_count_values(array_merge(...array_map(array_keys(...), $declared)));
+        $syntax = new SourceSyntax();
+        $unparsed = array_filter($source->files, static fn (SourceFile $file): bool => $file->error !== null && $syntax->mayLoad($file->file->source));
+        $open = $unparsed === [] ? null : $source->openNames();
+        foreach ($unparsed as $file) {
+            $text = new DeclarationText($file->file->source);
+            $outside = $open === null ? $outside : $outside->with($file->file->path, $text->functions($open));
+        }
+        $this->outside = $outside->gap === null && $outside->subclasses === null ? $outside->withSubclasses(self::subclasses($source)) : $outside;
+        $counts = $all = [];
+        foreach ($source->files as $file) {
+            foreach (self::keys($file) as $key) {
+                $counts[$key] = ($counts[$key] ?? 0) + 1;
+            }
+            $all += $file->summary->functions ?? [];
+        }
         $shared = array_filter($counts, static fn (int $count): bool => $count > 1);
-        $functions = array_map(FunctionNameResolver::declaredIn(...), $files);
-        $all = array_merge(...$functions);
-        foreach ($files as $index => $nodes) {
-            $this->resolveFunctions($nodes, new FunctionNameResolver($functions[$index], $all, $outside));
+        foreach ($source->files as $file) {
+            $file->resolveFunctions(new FunctionNameResolver($file->summary->functions ?? [], $all, $outside));
         }
 
-        $nodes = array_merge(...$files);
+        $nodes = array_merge(...array_map(static fn (SourceFile $file): array => $file->nodes(), $source->relevant));
         $this->nodes = $shared === [] ? $nodes : [...$nodes, ...$this->ambiguous($nodes, $shared)];
     }
 
     /**
-     * Returns the top-level nodes of all files, listing a declaration with an ambiguous name twice so that
+     * Lists the classes that may extend one of the source although the analysis does not see it, where no other code exists.
+     *
+     * @param ProjectSource $source Files.
+     * @return array<string, list<ClassOutlineData>> Classes by the one they may extend; under an empty name those that may extend any.
+     */
+    private static function subclasses(ProjectSource $source): array
+    {
+        $files = array_column(array_map(static fn (SourceFile $file): array => [$file->file->path, $file], $source->files), 1, 0);
+        $classes = new DeclaredClasses(static fn (string $path): SourceText => SourceText::of($files[$path]->file->source));
+        foreach ($files as $path => $file) {
+            $classes->add((string) $path, SourceText::of($file->file->source));
+        }
+
+        return (new SubclassIndex($classes))->subclasses($source->openNames(), array_map(static fn (): bool => true, array_filter($files, static fn (SourceFile $file): bool => $file->isSettled)));
+    }
+
+    /**
+     * Returns the top-level nodes of the files a contract may depend on, listing a declaration with an ambiguous name twice so that
      * registries, which never resolve a repeated name, do not resolve it.
      *
      * @return list<Node> Nodes in file order.
@@ -56,33 +84,27 @@ final class DeclarationIndex
     }
 
     /**
-     * Lists the names one file declares, functions apart from classes, interfaces, traits and enums.
+     * Returns what is known about code that is not analysed, files of the source that cannot be parsed included.
      *
-     * @param list<Node> $nodes Nodes of the file.
-     * @return array<string, true> Keys of the declared names, conditional and nested declarations included.
+     * @return ProjectEvidenceData Evidence.
      */
-    private function declaredNames(array $nodes): array
+    public function outside(): ProjectEvidenceData
     {
-        $names = [];
-        foreach ((new NodeFinder())->find($nodes, static fn (Node $node): bool => self::key($node) !== null) as $node) {
-            $names[(string) self::key($node)] = true;
-        }
-
-        return $names;
+        return $this->outside;
     }
 
     /**
-     * Resolves the unqualified function calls of a file, and lets its contracts resolve theirs in the same way.
+     * Lists the names one file declares, functions apart from classes, interfaces, traits and enums.
      *
-     * @param list<Node> $nodes Nodes of the file.
-     * @param FunctionNameResolver $functions Resolver for the file.
+     * @param SourceFile $file File.
+     * @return list<string> Keys of the declared names, conditional and nested declarations included.
      */
-    private function resolveFunctions(array $nodes, FunctionNameResolver $functions): void
+    private static function keys(SourceFile $file): array
     {
-        $functions->resolve($nodes);
-        foreach ((new NodeFinder())->find($nodes, static fn (Node $node): bool => LexicalScopeData::of($node) !== null) as $node) {
-            LexicalScopeData::of($node)?->withFunctions($functions)->record($node);
-        }
+        return [
+            ...array_map(static fn (int|string $name): string => "function {$name}", array_keys($file->summary->functions ?? [])),
+            ...array_map(static fn (int|string $name): string => "class {$name}", array_keys($file->summary->classes ?? [])),
+        ];
     }
 
     /**
@@ -113,20 +135,9 @@ final class DeclarationIndex
     private static function key(Node $node): ?string
     {
         return match (true) {
-            $node instanceof Stmt\Function_ && $node->namespacedName !== null => self::functionKey($node->namespacedName),
+            $node instanceof Stmt\Function_ && $node->namespacedName !== null => 'function ' . $node->namespacedName->toLowerString(),
             $node instanceof Stmt\ClassLike && $node->namespacedName !== null => 'class ' . $node->namespacedName->toLowerString(),
             default => null,
         };
-    }
-
-    /**
-     * Returns the key of a function name.
-     *
-     * @param Name $name Fully qualified function name.
-     * @return string Key.
-     */
-    private static function functionKey(Name $name): string
-    {
-        return 'function ' . $name->toLowerString();
     }
 }

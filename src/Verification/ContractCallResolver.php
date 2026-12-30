@@ -16,6 +16,7 @@ use PHPVerify\Analysis\Compiler\QueryScope;
 use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Data\CallExceptionData;
 use PHPVerify\Analysis\Data\CallInstanceData;
+use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\FrameData;
 use PHPVerify\Analysis\Data\FrameEntryData;
@@ -135,7 +136,11 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
     public function instantiateIn(Expr $call, array $arguments, SymbolicStateData $state): CallInstanceData
     {
         return $this->builtin($call, $arguments)
-            ?? ($call instanceof Expr\New_ ? $this->construct($call, $arguments, $state) : $this->invoke($call, $arguments, $state));
+            ?? match (true) {
+                $call instanceof Expr\New_ => $this->construct($call, $arguments, $state),
+                self::callsParent($call) && $call->name instanceof Node\Identifier && $call->name->toLowerString() === '__construct' => $this->constructParent($arguments, $state),
+                default => $this->invoke($call, $arguments, $state),
+            };
     }
 
     /**
@@ -151,25 +156,30 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
     private function invoke(Expr $call, array $arguments, SymbolicStateData $state): CallInstanceData
     {
         $before = ($state->heap ?? throw new \LogicException('No heap.'))->asEntry();
-        [$callee, $receiver, $arguments] = $call instanceof Expr\MethodCall ? $this->method($call, $arguments, $this->caller) : [$this->callee($call), null, $arguments];
+        [$callee, $receiver, $arguments] = match (true) {
+            $call instanceof Expr\MethodCall => $this->method($call, $arguments, $this->caller),
+            self::callsParent($call) => $this->parentMethod($call, $arguments, $state),
+            default => [$this->callee($call), null, $arguments],
+        };
         $name = $this->scope->result($callee)?->name ?? $callee->name->toString();
-        $signature = $this->signatures->read($callee, $this->integers);
+        $signature = $this->signatures->readDeclaration($callee, $this->integers);
         $contracts = $this->contracts->read($callee);
         $scope = $this->parameters($signature, $arguments, $name);
-        $bound = $receiver === null ? $scope : [...$scope, 'this' => PropertyFetchRule::reference($receiver)->withoutSafety()];
+        $object = $receiver === null ? null : PropertyFetchRule::reference($receiver)->withoutSafety();
+        $bound = $object === null ? $scope : [...$scope, 'this' => $this->declaredReceiver($object, $callee)];
         $requires = $this->heaps->within($before, fn (): ExpressionData => $this->contract($callee, $contracts->requires, $bound), $state->path);
         $frame = $this->frames->resolve($contracts->modifies, $bound, $before->next);
         [$after, $changed] = $this->observable($frame, $signature) ? $this->effects($frame, $before) : [$before, SmtBuilder::true()];
         $result = $this->result($signature);
         $ensures = $this->heaps->within($after, fn (): ExpressionData => $this->contract($callee, $contracts->ensures, $signature->withResult($bound, $this->signatures->naming()->resultVariable(), $result)), $state->path);
         $present = $receiver === null ? SmtBuilder::true() : SmtBuilder::not($receiver->sort->nullness($receiver->term));
-        $passed = array_values($bound);
+        $passed = $object === null ? array_values($scope) : [...array_values($scope), $object];
 
         return new CallInstanceData(
             SmtBuilder::and($present, $signature->refinement($scope), $requires->safe, $requires->term),
             $result,
             SmtBuilder::and($changed, $this->heaps->valueFacts($result, $after, $this->integers), $signature->returnRefinement($result->term), $ensures->safe, $ensures->term, $this->invariantsOf([...$passed, $result], $after, $state->path), $this->transitionOf($bound, $after, $state->path)),
-            $this->exceptions($callee, $contracts->throws, $bound, $frame, $before, $state),
+            $this->exceptions($callee, $contracts->throws, $bound, $frame, $before, $state, $passed),
             $after->withEntry($state->heap),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
             $this->invariantsOf($passed, $before, $state->path),
@@ -209,11 +219,11 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
 
         [$method, $receiver, $arguments] = $this->method($call, $operands, $this->queries->owner() ?? $this->caller);
         $name = $method->name->toString();
-        $signature = $this->signatures->read($method, $this->integers);
+        $signature = $this->signatures->readDeclaration($method, $this->integers);
         $value = $this->returnedValue($method, $signature);
         $object = PropertyFetchRule::reference($receiver);
         $parameters = $this->parameters($signature, $arguments, $name);
-        $bound = [...array_map(static fn (ExpressionData $parameter): ExpressionData => $parameter->withoutSafety(), $parameters), 'this' => $object->withoutSafety()];
+        $bound = [...array_map(static fn (ExpressionData $parameter): ExpressionData => $parameter->withoutSafety(), $parameters), 'this' => $this->declaredReceiver($object->withoutSafety(), $method)];
         $path = $this->heaps->path();
         $requires = $this->heaps->within($heap, fn (): ExpressionData => $this->contract($method, $this->contracts->read($method)->requires, $bound), $path);
         $returned = $this->heaps->within($heap, fn (): ExpressionData => $this->queries->ownedBy($method, static fn (): ExpressionData => $compiler->compileSideEffectFree($value, $bound)), $path)->convertTo($signature->returnSort);
@@ -221,7 +231,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
         $result = $returned->withSafety(SmtBuilder::and(
             $object->safe,
             ...array_map(static fn (ExpressionData $parameter): string => $parameter->safe, array_values($parameters)),
-            ...[...$typed, $signature->refinement($bound), $requires->safe, $requires->term, $this->invariantsOf(array_values($bound), $heap, $path)],
+            ...[...$typed, $signature->refinement($bound), $requires->safe, $requires->term, $this->invariantsOf([...array_values($bound), $object->withoutSafety()], $heap, $path)],
         ));
         $this->size->reserve($result->term, $result->safe);
 
@@ -289,15 +299,15 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
      * @return list<CallExceptionData> Outcomes covering every permitted exception.
      * @throws UnsupportedException When a condition is unsupported.
      */
-    private function exceptions(Stmt\Function_|Stmt\ClassMethod $callee, array $throws, array $scope, FrameData $frame, HeapData $before, SymbolicStateData $state): array
+    private function exceptions(Stmt\Function_|Stmt\ClassMethod $callee, array $throws, array $scope, FrameData $frame, HeapData $before, SymbolicStateData $state, array $passed): array
     {
-        return array_map(function (ExceptionalOutcomeData $outcome) use ($callee, $scope, $frame, $before, $state): CallExceptionData {
+        return array_map(function (ExceptionalOutcomeData $outcome) use ($callee, $scope, $frame, $before, $state, $passed): CallExceptionData {
             [$after, $changed] = $frame->entries === [] ? [$before, SmtBuilder::true()] : $this->effects($frame, $before);
             $ensures = $this->heaps->within($after, fn (): ExpressionData => $this->contract($callee, $outcome->ensures, $scope), $state->path);
 
             return new CallExceptionData(
                 $outcome->exception,
-                SmtBuilder::and($changed, $ensures->safe, $ensures->term, $this->invariantsOf(array_values($scope), $after, $state->path), $this->transitionOf($scope, $after, $state->path)),
+                SmtBuilder::and($changed, $ensures->safe, $ensures->term, $this->invariantsOf($passed, $after, $state->path), $this->transitionOf($scope, $after, $state->path)),
                 $after->withEntry($state->heap ?? throw new \LogicException('No heap.')),
             );
         }, $this->outcomes($throws));
@@ -316,7 +326,8 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
     }
 
     /**
-     * Resolves an instance method call through the receiver's class or enum, which is final, so the call is bound statically.
+     * Resolves an instance method call through the receiver's class or enum. The contract of the method found there
+     * holds whichever method runs, because every one that may override it is verified against that contract too.
      *
      * @param Expr\MethodCall $call Instance method call.
      * @param list<ExpressionData> $operands Receiver, then the arguments.
@@ -328,13 +339,96 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
     {
         $receiver = $operands[0] ?? throw new \LogicException('No receiver.');
         $name = $call->name instanceof Node\Identifier ? $call->name->toString() : '';
-        $method = $this->scope->classes()->instanceMethod($receiver->sort, $name);
+        $method = $this->scope->classes()->instanceMethod($receiver->sort, $name, $from instanceof Stmt\ClassMethod ? $this->scope->declarations()->classOf($from) : null);
         $class = $method === null ? null : $this->scope->declarations()->classOf($method);
         if ($method === null || $class === null || !$this->scope->declarations()->accessible($method, $class, $from)) {
-            throw new UnsupportedException("Unsupported call to ->{$name}(): the receiver's class must declare an accessible instance method of that name.");
+            throw new UnsupportedException("Unsupported call to ->{$name}(): the receiver's class must have an accessible instance method of that name in the verified source.");
+        }
+        foreach ($this->scope->classes()->overriding($receiver->sort, $method) as $overriding) {
+            $this->verified($overriding, $this->scope->classes()->receiverType($this->scope->declarations()->classOf($overriding) ?? throw new \LogicException('No class.'))->name() . '::' . $name);
+        }
+        $name = PropertyFetchRule::reference($receiver)->sort->name() . '::' . $name;
+
+        return [$method->isAbstract() && ObjectType::of($receiver->sort) !== null ? $this->specified($method, $name) : $this->verified($method, $name), $receiver, array_slice($operands, 1)];
+    }
+
+    /**
+     * Requires an abstract method to have a contract, which its implementations are verified against.
+     *
+     * @param Stmt\ClassMethod $method Abstract method.
+     * @param string $name Method name for messages.
+     * @return Stmt\ClassMethod The method.
+     * @throws UnsupportedException When it has no contract.
+     */
+    private function specified(Stmt\ClassMethod $method, string $name): Stmt\ClassMethod
+    {
+        return $this->contracts->hasContract($method) ? $method : throw new UnsupportedException("Call to {$name}() cannot be verified: {$name} has no contract.");
+    }
+
+    /**
+     * Tells whether a call names a method through `parent`.
+     *
+     * @param Expr $call Call.
+     * @return bool True for a static call syntax on `parent`.
+     */
+    private static function callsParent(Expr $call): bool
+    {
+        return $call instanceof Expr\StaticCall && $call->class instanceof Node\Name && $call->class->toLowerString() === 'parent';
+    }
+
+    /**
+     * Resolves a call of an inherited method through `parent`, which PHP binds to that method whichever class the object is of.
+     *
+     * @param Expr $call Call.
+     * @param list<ExpressionData> $arguments Arguments.
+     * @param SymbolicStateData $state State at the call.
+     * @return array{Stmt\ClassMethod, ExpressionData, list<ExpressionData>} Verified method, `$this` and arguments.
+     * @throws UnsupportedException When there is no certain, accessible instance method, or the object is being constructed.
+     */
+    private function parentMethod(Expr $call, array $arguments, SymbolicStateData $state): array
+    {
+        $name = $call instanceof Expr\StaticCall && $call->name instanceof Node\Identifier ? $call->name->toString() : '';
+        $receiver = $state->variables['this'] ?? null;
+        $parent = $receiver === null ? null : $this->parentType($receiver);
+        $method = $parent === null || !$call instanceof Expr\StaticCall || !$this->positional->bindsByPosition($call) ? null : $this->scope->classes()->instanceMethod($parent, $name);
+        $class = $method === null ? null : $this->scope->declarations()->classOf($method);
+        if ($receiver === null || $parent === null || $method === null || $class === null || !$this->scope->declarations()->accessible($method, $class, $this->caller)) {
+            throw new UnsupportedException("Unsupported call to parent::{$name}(): the verified source must declare the parent class with an accessible instance method of that name.");
+        }
+        if ($this->heaps->constructing() !== null) {
+            throw new UnsupportedException("Unsupported call to parent::{$name}(): the object is still being constructed.");
         }
 
-        return [$this->verified($method, PropertyFetchRule::reference($receiver)->sort->name() . '::' . $name), $receiver, array_slice($operands, 1)];
+        return [$this->verified($method, "{$parent->name()}::{$name}"), $receiver, $arguments];
+    }
+
+    /**
+     * Returns the type `parent` denotes in the code of a class.
+     *
+     * @param ExpressionData $receiver Value of `$this`.
+     * @return ObjectType|null Type, or null without a known parent class.
+     */
+    private function parentType(ExpressionData $receiver): ?ObjectType
+    {
+        $type = ObjectType::of($receiver->sort);
+        $parent = $type?->model()->parent;
+
+        return $parent === null ? null : $type->as($parent->key);
+    }
+
+    /**
+     * Returns a receiver as an object of the class declaring the called method, as whose object its contract describes it.
+     *
+     * @param ExpressionData $receiver Receiver that is not null.
+     * @param Stmt\Function_|Stmt\ClassMethod $callee Called method.
+     * @return ExpressionData Receiver of that class; an enum case unchanged.
+     */
+    private function declaredReceiver(ExpressionData $receiver, Stmt\Function_|Stmt\ClassMethod $callee): ExpressionData
+    {
+        $class = $callee instanceof Stmt\ClassMethod ? $this->scope->declarations()->classOf($callee) : null;
+        $type = $class === null ? null : ObjectType::of($receiver->sort)?->as($class);
+
+        return $type === null ? $receiver : $receiver->convertTo($type);
     }
 
     /**
@@ -439,12 +533,15 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
         $type = $this->scope->classes()->objectType($call->class instanceof Node\Name ? $call->class : throw new UnsupportedException('Unsupported object creation of a dynamic or anonymous class.'));
         $class = $type->model();
         $this->heaps->touch($class);
-        $constructor = $class->method('__construct');
-        if ($constructor !== null && !$this->scope->declarations()->accessible($constructor, $type->key, $this->caller)) {
+        if ($class->declaration->isAbstract()) {
+            throw new UnsupportedException("Unsupported creation: {$class->name} is abstract.");
+        }
+        $constructor = $this->scope->constructor($class) ?? throw new UnsupportedException("Unsupported creation: the constructor {$class->name} inherits is private or not certain.");
+        if (!$this->scope->declarations()->accessible($constructor, $type->key, $this->caller)) {
             throw new UnsupportedException("Unsupported creation: {$class->name}::__construct() is " . ($constructor->isPrivate() ? 'private' : 'protected') . ' and not accessible here.');
         }
 
-        return $constructor === null
+        return $this->inheritedConstructor($class) === null
             ? $this->defaultConstruct($type, $arguments, $heap)
             : $this->contractConstruct($type, $this->verified($constructor, $class->name . '::__construct'), $arguments, $state, $heap);
     }
@@ -557,33 +654,127 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
      */
     private function contractConstruct(ObjectType $type, Stmt\ClassMethod $constructor, array $arguments, SymbolicStateData $state, HeapData $heap): CallInstanceData
     {
-        $name = $type->name() . '::__construct';
         $signature = $this->signatures->read($constructor, $this->integers);
-        $contracts = $this->contracts->read($constructor);
-        $scope = $this->parameters($signature, $arguments, $name);
-        $before = $heap->asEntry();
-        $requires = $this->heaps->within($before, fn (): ExpressionData => $this->contract($constructor, $contracts->requires, $scope), $state->path);
-        $frame = $this->frames->resolve($contracts->modifies, $scope, $before->next);
-        [$changed, $effects] = $frame->entries === [] ? [$before, SmtBuilder::true()] : $this->effects($frame, $before);
-        [$reference, $after, $allocated] = $changed->allocate($type->model(), $this->fresh('Int'));
-        $facts = [$effects, $allocated];
-        foreach ($type->model()->properties as $property) {
-            $value = new ExpressionData($property->type, $this->fresh($property->type->smtSort()));
-            $after = $after->withStored($property, $reference, $value->term);
-            $facts[] = SmtBuilder::and($this->heaps->valueFacts($value, $after, $this->integers), $property->refinement($value->term));
+        $scope = $this->parameters($signature, $arguments, $type->name() . '::__construct');
+        [$reference, $allocated, $fact] = $heap->allocate($type->model());
+        $initial = (new DefaultInitialization($this->constant))->initialize($type->model(), $allocated, $reference, array_map(static fn (ExpressionData $parameter): ExpressionData => $parameter->withoutSafety(), $scope));
+        $call = $this->initialize($this->inheritedConstructor($type->model()) ?? throw new \LogicException('No constructor.'), new ExpressionData($type, $reference), $scope, $signature, $state, $initial);
+
+        return new CallInstanceData(
+            $call->precondition,
+            $call->result,
+            SmtBuilder::and($fact, $call->assumption, $this->invariantsOf([$call->result], $call->heap ?? throw new \LogicException('No heap.'), $state->path)),
+            array_map(static fn (CallExceptionData $exception): CallExceptionData => new CallExceptionData($exception->exception, SmtBuilder::and($fact, $exception->assumption), $exception->heap), $call->exceptions),
+            $call->heap,
+            $call->framed,
+            $call->invariants,
+        );
+    }
+
+    /**
+     * Returns the constructor whose code creating an object of a class runs first: its own or the nearest inherited one.
+     *
+     * @param ClassModelData $class Class.
+     * @return Stmt\ClassMethod|null Declared constructor, or null when neither the class nor one it extends has any.
+     */
+    private function inheritedConstructor(ClassModelData $class): ?Stmt\ClassMethod
+    {
+        foreach ($class->lineage() as $ancestor) {
+            if (isset($ancestor->methods['__construct'])) {
+                return $ancestor->methods['__construct'];
+            }
         }
 
-        $object = new ExpressionData($type, $reference);
-        $ensures = $this->heaps->within($after, fn (): ExpressionData => $this->contract($constructor, $contracts->ensures, [...$scope, 'this' => $object]), $state->path);
+        return null;
+    }
+
+    /**
+     * Models `parent::__construct()` in a constructor.
+     *
+     * The inherited constructor was verified for a new object, so the state it handles must still be that of one.
+     *
+     * @param list<ExpressionData> $arguments Arguments.
+     * @param SymbolicStateData $state State at the call.
+     * @return CallInstanceData Instantiated contract, without a value.
+     * @throws UnsupportedException Outside a constructor, or when the inherited constructor is not certain, accessible and verified.
+     */
+    private function constructParent(array $arguments, SymbolicStateData $state): CallInstanceData
+    {
+        $object = $state->variables['this'] ?? null;
+        $heap = $state->heap;
+        if ($object === null || $heap === null || $this->heaps->constructing() !== $object->term) {
+            throw new UnsupportedException('Unsupported call to parent::__construct(): only a constructor may call it.');
+        }
+        $parent = $this->parentType($object) ?? throw new UnsupportedException('Unsupported call to parent::__construct(): the verified source does not declare the parent class exactly once.');
+        $constructor = $this->scope->constructor($parent->model());
+        $declared = $this->inheritedConstructor($parent->model());
+        if ($constructor === null || $declared === null || !$this->scope->declarations()->accessible($constructor, $parent->key, $this->caller)) {
+            throw new UnsupportedException("Unsupported call to parent::__construct(): {$parent->name()} has no certain, accessible constructor.");
+        }
+        $name = "{$parent->name()}::__construct";
+        $this->verified($constructor, $name);
+        $signature = $this->signatures->read($constructor, $this->integers);
+        $scope = $this->parameters($signature, $arguments, $name);
+        $initial = (new DefaultInitialization($this->constant))->initialize($parent->model(), $heap, $object->term, array_map(static fn (ExpressionData $parameter): ExpressionData => $parameter->withoutSafety(), $scope), false);
+        $unchanged = array_map(static fn (PropertyModelData $property): string => SmtBuilder::and(
+            SmtBuilder::apply('=', $heap->isInitialized($property, $object->term), $initial->isInitialized($property, $object->term)),
+            SmtBuilder::implies($initial->isInitialized($property, $object->term), SmtBuilder::apply('=', $heap->read($property, $object->term), $initial->read($property, $object->term))),
+        ), $parent->model()->slots());
+        $call = $this->initialize($declared, new ExpressionData($parent, $object->term), $scope, $signature, $state, $heap);
+
+        return new CallInstanceData(
+            SmtBuilder::and($call->precondition, ...$unchanged),
+            VoidType::value(),
+            $call->assumption,
+            $call->exceptions,
+            $call->heap,
+            $call->framed,
+            $call->invariants,
+        );
+    }
+
+    /**
+     * Models a constructor initializing the part of an object that its class and the classes it extends declare.
+     *
+     * @param Stmt\ClassMethod $constructor Declared constructor whose contract describes the result.
+     * @param ExpressionData $object Object of its class or a subclass, whose other properties keep their state.
+     * @param array<string, ExpressionData> $scope Converted arguments by the parameter names of the called constructor, which are those of the declared one.
+     * @param SignatureData $signature Signature of the called constructor.
+     * @param SymbolicStateData $state State at the call.
+     * @param HeapData $initial Object state in which the constructor runs.
+     * @return CallInstanceData Instantiated contract, whose value is the object.
+     */
+    private function initialize(Stmt\ClassMethod $constructor, ExpressionData $object, array $scope, SignatureData $signature, SymbolicStateData $state, HeapData $initial): CallInstanceData
+    {
+        $this->abstracted = true;
+        $this->verified($constructor, ($this->scope->declarations()->classOf($constructor) ?? '') . '::__construct');
+        $contracts = $this->contracts->read($constructor);
+        $before = $initial->asEntry();
+        $requires = $this->heaps->within($before, fn (): ExpressionData => $this->contract($constructor, $contracts->requires, $scope), $state->path);
+        $frame = $this->frames->resolve($contracts->modifies, $scope, $before->next);
+        [$after, $effects] = $this->effects($frame, $before);
+
+        $built = $this->declaredReceiver($object, $constructor);
+        $type = ObjectType::of($built->sort) ?? throw new \LogicException('Not an object.');
+        $facts = [$effects];
+        foreach ($type->model()->slots() as $property) {
+            $value = new ExpressionData($property->type, $this->fresh($property->type->smtSort()));
+            $after = $after->withStored($property, $built->term, $value->term);
+            $facts[] = SmtBuilder::and($this->heaps->valueFacts($value, $after, $this->integers), $property->refinement($value->term));
+        }
+        $ensures = $this->heaps->within($after, fn (): ExpressionData => $this->contract($constructor, $contracts->ensures, [...$scope, 'this' => $built]), $state->path);
+        $entry = $state->heap ?? throw new \LogicException('No heap.');
+        $passed = array_values($scope);
+        $abandoned = new FrameData([...$frame->entries, new FrameEntryData($type, $built->term, SmtBuilder::true(), null)], $before->next);
 
         return new CallInstanceData(
             SmtBuilder::and($signature->refinement($scope), $requires->safe, $requires->term),
             $object,
-            SmtBuilder::and(...[...$facts, $ensures->safe, $ensures->term, $this->invariantsOf([...array_values($scope), $object], $after, $state->path)]),
-            $this->exceptions($constructor, $contracts->throws, $scope, $frame, $before, $state),
-            $after->withEntry($heap),
+            SmtBuilder::and(...[...$facts, $ensures->safe, $ensures->term, $this->invariantsOf($passed, $after, $state->path), $this->invariants?->established($built, $after, $state->path) ?? SmtBuilder::true()]),
+            $this->exceptions($constructor, $contracts->throws, $scope, $abandoned, $before, $state, $passed),
+            $after->withEntry($entry),
             SmtBuilder::and(...array_map(fn (FrameEntryData $entry): string => $this->permits($entry), $frame->entries)),
-            $this->invariantsOf(array_values($scope), $before, $state->path),
+            $this->invariantsOf($passed, $before, $state->path),
         );
     }
 
@@ -665,7 +856,7 @@ final class ContractCallResolver implements ObjectCallResolverInterface, QueryRe
     private function argument(ExpressionData $argument, TypeInterface $type, string $callee, string $parameter): ExpressionData
     {
         try {
-            return $argument->convertTo($type);
+            return $argument->assignedTo($type);
         } catch (UnsupportedException) {
             throw new UnsupportedException("Call to {$callee}() passes a value of another type to \${$parameter}.");
         }

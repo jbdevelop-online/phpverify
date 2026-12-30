@@ -55,6 +55,18 @@ final class SmtTerm
     }
 
     /**
+     * Tells whether a condition holds only where another one does, as its form shows.
+     *
+     * @param string $condition Boolean SMT term.
+     * @param string $implied Boolean SMT term.
+     * @return bool True when the condition requires the other one literally.
+     */
+    public static function implies(string $condition, string $implied): bool
+    {
+        return str_contains($condition, $implied) && in_array([$implied, true], self::literals($condition), true);
+    }
+
+    /**
      * Lists the conditions a condition consists of, each with the value it must have.
      *
      * @param string $condition Boolean SMT term.
@@ -75,6 +87,19 @@ final class SmtTerm
     }
 
     /**
+     * Lists the names a term uses, operators and numerals included.
+     *
+     * @param string $term SMT term.
+     * @return list<string> Distinct names; the content of string literals is left out.
+     */
+    public static function names(string $term): array
+    {
+        preg_match_all('/[^\s()"]+/', (string) preg_replace('/"[^"]*"/', ' ', $term), $matches);
+
+        return array_values(array_unique($matches[0]));
+    }
+
+    /**
      * Tells whether a term is an integer literal as SmtBuilder::integer() writes it.
      *
      * @param string $term SMT term.
@@ -83,6 +108,41 @@ final class SmtTerm
     public static function isInteger(string $term): bool
     {
         return preg_match('/^(\d+|\(- \d+\))$/D', $term) === 1;
+    }
+
+    /**
+     * Returns the value of an integer literal.
+     *
+     * @param string $term SMT term.
+     * @return int|null Value, or null for another term and a number outside the range of int.
+     */
+    public static function integerValue(string $term): ?int
+    {
+        $value = self::isInteger($term) ? filter_var((string) preg_replace('/^\(- (\d+)\)$/D', '-$1', $term), FILTER_VALIDATE_INT) : false;
+
+        return $value === false ? null : $value;
+    }
+
+    /**
+     * Returns the bytes of a string literal.
+     *
+     * @param string $term SMT term.
+     * @return string|null Bytes, or null for another term and a string with characters that are no bytes.
+     */
+    public static function stringValue(string $term): ?string
+    {
+        if (preg_match('/^"(?:[^"]|"")*"$/D', $term) !== 1) {
+            return null;
+        }
+        $isBytes = true;
+        $value = preg_replace_callback('/\\\\u(?:\{([0-9a-fA-F]{1,5})\}|([0-9a-fA-F]{4}))/', static function (array $match) use (&$isBytes): string {
+            $code = (int) hexdec($match[1] !== '' ? $match[1] : $match[2]);
+            $isBytes = $isBytes && $code < 256;
+
+            return chr($code % 256);
+        }, str_replace('""', '"', substr($term, 1, -1)));
+
+        return $isBytes ? $value : null;
     }
 
     /**

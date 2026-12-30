@@ -16,7 +16,7 @@ use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\CommonType;
 
 /**
- * Compiles array literals by storing their items in order into the empty array, as PHP builds them.
+ * Compiles array literals: directly where all keys are literals, otherwise by storing the items in order into the empty array, as PHP builds them.
  *
  * Items may have int or string keys or none; a later item with the same key replaces the value in place.
  * The values must share a type, optionally nullable; references and spreads are not supported.
@@ -72,8 +72,13 @@ class ArrayLiteralRule implements ExpressionRuleInterface, EvaluationOrderInterf
             CommonType::of(array_map(static fn (array $entry): ExpressionData => $entry[1], $entries))
                 ?? throw new UnsupportedException('Unsupported array literal: its values have no common type.'),
         );
+        $literal = $type->literalOfItems($entries);
+        if ($literal !== null) {
+            return $literal;
+        }
         $array = $type->accept($array);
         foreach ($entries as [$key, $value]) {
+            $type = $array->sort instanceof ArrayType ? $array->sort : $type;
             $array = $type->writeOffset($array, $key, $value);
         }
 

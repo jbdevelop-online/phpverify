@@ -43,14 +43,16 @@ final readonly class LiteralReader
         $nodes = [...array_map($this->contracts->parse(...), $expressions), ...$function->stmts ?? []];
         $finder = new NodeFinder();
         $nodes = [...$nodes, ...$classes === null ? [] : $this->constantValues($finder->findInstanceOf($nodes, Node\Expr\ClassConstFetch::class), $classes->constants())];
-        $negated = array_map(static fn (Node\Expr\UnaryMinus $minus): ?int => $minus->expr instanceof Scalar\Int_ ? -$minus->expr->value : null, $finder->findInstanceOf($nodes, Node\Expr\UnaryMinus::class));
+        $negated = array_map(static fn (Node\Expr\UnaryMinus $minus): int|float|null => $minus->expr instanceof Scalar\Int_ || $minus->expr instanceof Scalar\Float_ ? -$minus->expr->value : null, $finder->findInstanceOf($nodes, Node\Expr\UnaryMinus::class));
         $integers = array_map(static fn (Scalar\Int_ $integer): int => $integer->value, $finder->findInstanceOf($nodes, Scalar\Int_::class));
+        $floats = array_map(static fn (Scalar\Float_ $float): float => $float->value, $finder->findInstanceOf($nodes, Scalar\Float_::class));
         $strings = array_map(static fn (Scalar\String_ $string): string => $string->value, $finder->findInstanceOf($nodes, Scalar\String_::class));
         $backing = $classes === null ? [] : $this->backingValues($finder->findInstanceOf($nodes, Node\Expr\StaticCall::class), $function, $classes->enums());
 
         return new LiteralsData(
             array_slice(array_values(array_unique([...$integers, ...array_filter([...$negated, ...$backing], is_int(...))])), 0, $this->limits->maxLiterals()),
             array_slice(array_values(array_unique([...$strings, ...array_filter($backing, is_string(...))])), 0, $this->limits->maxLiterals()),
+            array_slice(array_values(array_unique([...$floats, ...array_filter($negated, is_float(...))])), 0, $this->limits->maxLiterals()),
         );
     }
 

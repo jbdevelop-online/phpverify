@@ -10,7 +10,7 @@ use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\Completion\CatchFrame;
 use PHPVerify\Analysis\Execution\Completion\FinallyBarrier;
-use PHPVerify\Analysis\Execution\Completion\FinallyFrame;
+use PHPVerify\Analysis\Execution\Completion\DeferringFrame;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Execution\VariableEffectsInterface;
@@ -58,7 +58,7 @@ class TryHandler implements StatementHandlerInterface, VariableEffectsInterface
             return $this->catching($statement, $state, $context);
         }
 
-        $frame = new FinallyFrame();
+        $frame = new DeferringFrame();
         $states = $context->completions()->within($frame, fn (): array => $this->catching($statement, $state, $context));
         $states = $this->finally($statement->finally, $states, $context);
         foreach ($frame->pending() as $completion) {

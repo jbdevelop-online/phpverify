@@ -8,6 +8,8 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\Escape\MethodResolver;
+use PHPVerify\Analysis\Heap\Data\SourceFactsData;
 
 /**
  * Finds code that may make PHP fill objects of the analysed classes with data, private properties included, without
@@ -18,14 +20,14 @@ final class HydrationScanner
     /** Functions restoring objects of any class from a string. */
     private const array RESTORING = ['unserialize', 'igbinary_unserialize', 'msgpack_unpack', 'msgpack_unserialize', 'session_decode'];
 
-    /** Position of the class among the arguments of functions fetching a row into it. */
-    private const array FETCHING_FUNCTIONS = ['mysqli_fetch_object' => 1, 'pg_fetch_object' => 2];
+    /** Parameters of functions fetching a row into a class, which is that named `class`. */
+    private const array FETCHING_FUNCTIONS = ['mysqli_fetch_object' => ['result', 'class', 'constructor_args'], 'pg_fetch_object' => ['result', 'row', 'class', 'constructor_args']];
 
-    /** Position of the class among the arguments of methods fetching a row into it. */
-    private const array FETCHING_METHODS = ['fetchobject' => 0, 'fetch_object' => 0];
+    /** Parameters of methods fetching a row into a class, which is that named `class`. */
+    private const array FETCHING_METHODS = ['fetchobject' => ['class', 'constructorArgs'], 'fetch_object' => ['class', 'constructor_args']];
 
-    /** Positions of the mode and of the class it needs among the arguments of methods of PDO. */
-    private const array MODE_METHODS = ['fetchall' => [0, 1], 'setfetchmode' => [0, 1], 'query' => [1, 2]];
+    /** Parameters of methods of PDO, of which the last is a mode; the class it needs follows without a name. */
+    private const array MODE_METHODS = ['fetchall' => ['mode'], 'setfetchmode' => ['mode'], 'query' => ['query', 'fetchMode']];
 
     /** Constants of PDO whose modes create objects or return what a callable does. */
     private const array MODES = ['fetch_class', 'fetch_classtype', 'fetch_func'];
@@ -33,18 +35,23 @@ final class HydrationScanner
     /**
      * Finds such code.
      *
-     * @param list<Node> $nodes All name-resolved nodes of the analysed source.
+     * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
+     * @param SourceFactsData $facts What is known about the whole source.
+     * @param MethodResolver $calls Tells which calls run methods of the source, which fill objects only if their own code does.
      * @return list<Node> Nodes in source order.
      */
-    public function findHydrations(array $nodes): array
+    public function findHydrations(array $nodes, SourceFactsData $facts, MethodResolver $calls): array
     {
+        $declared = null;
         $finder = new NodeFinder();
-        $classes = $this->declaredClasses($nodes);
-        $database = $finder->findFirst($nodes, $this->mayProvideDatabase(...)) !== null;
         $found = [];
         $settled = [];
         foreach ($finder->findInstanceOf($nodes, Node::class) as $node) {
-            $harmful = $this->hydrates($node, $classes, $database);
+            $harmful = $this->hydrates($node, $facts->classes, $facts->providesDatabase);
+            if ($harmful !== null && ($node instanceof Expr\MethodCall || $node instanceof Expr\NullsafeMethodCall || $node instanceof Expr\StaticCall)) {
+                $declared ??= $calls->declaredCalls($nodes);
+                $harmful = isset($declared[spl_object_id($node)]) ? null : $harmful;
+            }
             if ($harmful) {
                 $found[] = $node;
             }
@@ -97,17 +104,17 @@ final class HydrationScanner
      */
     private function functionHydrates(string $name, Expr\FuncCall $call, ?array $classes): ?bool
     {
-        $position = self::FETCHING_FUNCTIONS[$name] ?? null;
+        $parameters = self::FETCHING_FUNCTIONS[$name] ?? null;
 
         return match (true) {
             in_array($name, self::RESTORING, true) => $call->isFirstClassCallable() || !($name === 'unserialize' && $this->excludesClasses($call->getArgs(), $classes)),
-            $position !== null => $call->isFirstClassCallable() || $this->mayName($call->getArgs(), $position, $classes, true),
+            $parameters !== null => $call->isFirstClassCallable() || $this->mayName(self::arranged($call->getArgs(), $parameters), (int) array_search('class', $parameters, true), $classes, true),
             default => null,
         };
     }
 
     /**
-     * Decides about a call of a named method, whatever class declares it.
+     * Decides about a call of a named method as if a class of PHP declared it.
      *
      * @param string $name Lower-case name.
      * @param Expr\MethodCall|Expr\NullsafeMethodCall|Expr\StaticCall $call Call.
@@ -126,20 +133,40 @@ final class HydrationScanner
             return isset(self::FETCHING_METHODS[$name]) || (isset(self::MODE_METHODS[$name]) && $database) ? true : null;
         }
         if (isset(self::FETCHING_METHODS[$name])) {
-            return $this->mayName($call->getArgs(), self::FETCHING_METHODS[$name], $classes, $database);
+            return $this->mayName(self::arranged($call->getArgs(), self::FETCHING_METHODS[$name]), 0, $classes, $database);
         }
         if (!isset(self::MODE_METHODS[$name])) {
             return null;
         }
-        [$mode, $class] = self::MODE_METHODS[$name];
-        $arguments = $call->getArgs();
-        $isPositional = array_filter($arguments, static fn (Node\Arg $argument): bool => $argument->unpack || $argument->name !== null) === [];
-        $creates = $isPositional ? (isset($arguments[$mode]) ? $this->modeCreates($arguments[$mode]->value) : false) : null;
+        $arguments = self::arranged($call->getArgs(), self::MODE_METHODS[$name]);
+        $class = count(self::MODE_METHODS[$name]);
+        $creates = $arguments === null ? null : (isset($arguments[$class - 1]) ? $this->modeCreates($arguments[$class - 1]) : false);
         if ($creates === false) {
             return null;
         }
 
         return $this->mayName($arguments, $class, $classes, $creates ?? $database) ?: ($creates === true ? false : null);
+    }
+
+    /**
+     * Arranges the arguments of a call as a function or method of PHP receives them.
+     *
+     * @param array<Node\Arg> $arguments Arguments.
+     * @param list<string> $parameters Names of its parameters; more arguments may follow without a name.
+     * @return array<int, Expr>|null Values by position, without those of parameters it does not have, which PHP rejects; null where one is unpacked.
+     */
+    private static function arranged(array $arguments, array $parameters): ?array
+    {
+        $values = [];
+        foreach ($arguments as $position => $argument) {
+            if ($argument->unpack) {
+                return null;
+            }
+            $position = $argument->name === null ? $position : array_search($argument->name->toString(), $parameters, true);
+            $values += $position === false ? [] : [$position => $argument->value];
+        }
+
+        return $values;
     }
 
     /**
@@ -183,19 +210,19 @@ final class HydrationScanner
     /**
      * Tells whether the argument at a position may be the name of a class of the source or a callable it does not show.
      *
-     * @param array<Node\Arg> $arguments Arguments of a call.
+     * @param array<int, Expr>|null $arguments Arguments by the position of their parameters; null where the source does not show them.
      * @param int $position Position of the class.
      * @param array<string, true>|null $classes Classes of the source.
      * @param bool $uncertain Answer for an expression that is neither a class name nor a callable written in place.
      * @return bool False where the argument is missing or names another class.
      */
-    private function mayName(array $arguments, int $position, ?array $classes, bool $uncertain): bool
+    private function mayName(?array $arguments, int $position, ?array $classes, bool $uncertain): bool
     {
-        if (array_filter($arguments, static fn (Node\Arg $argument): bool => $argument->unpack || $argument->name !== null) !== []) {
+        if ($arguments === null) {
             return $uncertain;
         }
-        $value = $arguments[$position]->value ?? null;
-        $name = $value === null ? null : $this->className($value);
+        $value = $arguments[$position] ?? null;
+        $name = $value === null ? null : LiteralClassName::of($value);
 
         return match (true) {
             $value === null, $value instanceof Expr\Closure, $value instanceof Expr\ArrowFunction, $value instanceof Expr\Array_, $value instanceof Node\Scalar\Int_ => false,
@@ -213,7 +240,7 @@ final class HydrationScanner
      */
     private function passesClassName(array $arguments, ?array $classes): bool
     {
-        return (new NodeFinder())->findFirst($arguments, fn (Node $node): bool => $node instanceof Node\Scalar\String_ && isset($classes[$this->className($node)])) !== null;
+        return (new NodeFinder())->findFirst($arguments, fn (Node $node): bool => $node instanceof Node\Scalar\String_ && isset($classes[LiteralClassName::of($node)])) !== null;
     }
 
     /**
@@ -233,7 +260,7 @@ final class HydrationScanner
         $value = count($allowed) === 1 ? $allowed[0]->value : null;
         if ($value instanceof Expr\Array_) {
             return array_filter($value->items, function (Node\ArrayItem $item) use ($classes): bool {
-                $name = $item->unpack ? null : $this->className($item->value);
+                $name = $item->unpack ? null : LiteralClassName::of($item->value);
 
                 return $name === null || $classes === null || isset($classes[$name]);
             }) === [];
@@ -243,31 +270,15 @@ final class HydrationScanner
     }
 
     /**
-     * Reads a class name.
+     * Lists the classes a file declares.
      *
-     * @param Expr $value Expression.
-     * @return string|null Lower-case name without a leading backslash; null for anything but a literal string and `Name::class`.
-     */
-    private function className(Expr $value): ?string
-    {
-        return match (true) {
-            $value instanceof Node\Scalar\String_ => strtolower(ltrim($value->value, '\\')),
-            $value instanceof Expr\ClassConstFetch && $value->class instanceof Node\Name && !$value->class->isSpecialClassName() && $value->name instanceof Node\Identifier && $value->name->toLowerString() === 'class' => $value->class->toLowerString(),
-            default => null,
-        };
-    }
-
-    /**
-     * Lists the classes of the source.
-     *
-     * @param list<Node> $nodes All nodes of the source.
+     * @param list<Node> $nodes Nodes of the file.
      * @return array<string, true>|null Lower-case names; null when an alias may give one any other name.
      */
-    private function declaredClasses(array $nodes): ?array
+    public function declaredClasses(array $nodes): ?array
     {
         $finder = new NodeFinder();
-        $isAlias = static fn (Node $node): bool => ($node instanceof Expr\FuncCall && InvocationReader::functionName($node) === 'class_alias') || ($node instanceof Node\Scalar\String_ && strtolower(ltrim($node->value, '\\')) === 'class_alias');
-        if ($finder->findFirst($nodes, $isAlias) !== null) {
+        if ((new ClassAliasReader())->in($nodes) !== []) {
             return null;
         }
         $classes = [];
@@ -284,7 +295,7 @@ final class HydrationScanner
      * @param Node $node Any node.
      * @return bool True for names and strings beginning with `PDO` or `mysqli` and for `new $class`.
      */
-    private function mayProvideDatabase(Node $node): bool
+    public function mayProvideDatabase(Node $node): bool
     {
         $name = match (true) {
             $node instanceof Node\Name => $node->toString(),

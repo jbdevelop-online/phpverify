@@ -134,12 +134,12 @@ final class DefaultParameterTest extends TestCase
         yield 'implicitly nullable, other case' => ['int $x = \NULL', 'declare the type nullable'];
         yield 'null by expression' => ['int $x = null ?? null', 'Expected Int'];
         yield 'wrong type' => ["int \$x = '1'", 'Expected Int'];
-        yield 'constant' => ['int $x = PHP_INT_SIZE', 'Expr_ConstFetch'];
+        yield 'constant' => ['int $x = PHP_VERSION_ID', 'Expr_ConstFetch'];
         yield 'constant of an undeclared class' => ['int $x = Foo::BAR', 'not declared in the analysed source'];
-        yield 'float' => ['int $x = 1.0', 'Scalar_Float'];
+        yield 'float' => ['int $x = 1.0', 'Expected Int, got float'];
         yield 'call' => ['int $x = \abs(1)', 'call in a constant expression'];
         yield 'object' => ['int $x = 1, ?Foo $y = new Foo()', ''];
-        yield 'unused by the call, after a given one' => ['int $x, int $y = PHP_INT_SIZE', 'Expr_ConstFetch'];
+        yield 'unused by the call, after a given one' => ['int $x, int $y = PHP_VERSION_ID', 'Expr_ConstFetch'];
         yield 'by reference' => ['int &$x = 1', 'Unsupported parameter declaration.'];
         yield 'variadic' => ['int ...$x', 'Unsupported parameter declaration.'];
     }

@@ -38,6 +38,7 @@ final readonly class ConfigurationLoader
             $configured->tests,
             $configured->acceptsAssumptions,
             $configured->directory,
+            $configured->cache,
         );
         if (in_array('', [...$configuration->paths, ...$configuration->excludes], true)) {
             throw new ConfigurationException('Paths and exclusions must not be empty.');
@@ -75,7 +76,7 @@ final readonly class ConfigurationLoader
         }
 
         $values = get_object_vars($values);
-        $unknown = array_diff(array_keys($values), ['paths', 'exclude', 'tests', 'acceptAssumptions']);
+        $unknown = array_diff(array_keys($values), ['paths', 'exclude', 'tests', 'acceptAssumptions', 'cache']);
         if ($unknown !== []) {
             throw new ConfigurationException("Invalid configuration file {$file}: unknown key \"" . reset($unknown) . '".');
         }
@@ -90,7 +91,12 @@ final readonly class ConfigurationLoader
             throw new ConfigurationException("Invalid configuration file {$file}: \"acceptAssumptions\" must be true or false.");
         }
 
-        return new ConfigurationData($relative('paths'), $relative('exclude'), isset($values['tests']) ? $this->tests($values['tests'], $file, $paths) : null, $accepts, dirname($file));
+        $cache = $values['cache'] ?? null;
+        if ($cache !== null && (!is_string($cache) || $cache === '')) {
+            throw new ConfigurationException("Invalid configuration file {$file}: \"cache\" must be a path.");
+        }
+
+        return new ConfigurationData($relative('paths'), $relative('exclude'), isset($values['tests']) ? $this->tests($values['tests'], $file, $paths) : null, $accepts, dirname($file), $cache === null ? null : $paths->join(dirname($file), $cache));
     }
 
     /**

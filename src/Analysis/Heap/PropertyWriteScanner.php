@@ -98,6 +98,17 @@ class PropertyWriteScanner
     }
 
     /**
+     * Tells whether code may change properties that it does not name, as a loop over an object by reference does.
+     *
+     * @param list<Node> $nodes Statements or expressions to inspect, including their descendants.
+     * @return bool True when the names of the properties it fetches do not tell which ones it may write.
+     */
+    public function writesUnnamed(array $nodes): bool
+    {
+        return (new NodeFinder())->findFirst($nodes, $this->reachesUnnamed(...)) !== null;
+    }
+
+    /**
      * Tells whether a node assigns a value to a property of `$this` or to an element of one.
      *
      * @param Node $node Writing node.
@@ -122,19 +133,34 @@ class PropertyWriteScanner
      * @param Node $node Node of the body.
      * @return bool True for property writes, unsets, references, functions returning one, by-reference iteration, destructuring and array elements, properties passed to calls, code that may walk or convert an object, clones given other values, closures, eval, include and require.
      */
-    protected function isWrite(Node $node): bool
+    public function isWrite(Node $node): bool
     {
         return match (true) {
             $node instanceof Expr\Assign, $node instanceof Expr\AssignOp, $node instanceof Expr\AssignRef => $this->targetsProperty($node->var) || (($node instanceof Expr\AssignRef || $this->bindsReference($node->var)) && $this->targetsProperty($node->expr)),
             $node instanceof Expr\PreInc, $node instanceof Expr\PostInc, $node instanceof Expr\PreDec, $node instanceof Expr\PostDec => $this->targetsProperty($node->var),
             $node instanceof Stmt\Unset_ => array_filter($node->vars, $this->targetsProperty(...)) !== [],
-            $node instanceof Stmt\Foreach_ => $this->targetsProperty($node->valueVar) || ($node->keyVar !== null && $this->targetsProperty($node->keyVar)) || $node->byRef || $this->bindsReference($node->valueVar),
-            $this->walks($node), $this->clonesWithProperties($node) => true,
+            $this->reachesUnnamed($node) => true,
+            $node instanceof Stmt\Foreach_ => $this->targetsProperty($node->valueVar) || ($node->keyVar !== null && $this->targetsProperty($node->keyVar)),
             $node instanceof Expr\CallLike => !$node->isFirstClassCallable() && array_filter($node->getArgs(), fn (Node\Arg $argument): bool => $this->targetsProperty($argument->value)) !== [],
             $node instanceof Node\ArrayItem => $node->byRef && $this->targetsProperty($node->value),
-            $node instanceof Expr\Closure, $node instanceof Expr\ArrowFunction, $node instanceof Expr\Eval_, $node instanceof Expr\Include_ => true,
+            $node instanceof Expr\Closure, $node instanceof Expr\ArrowFunction => true,
             $node instanceof Node\FunctionLike => $node->returnsByRef() && $this->exposesProperty($node),
             default => false,
+        };
+    }
+
+    /**
+     * Tells whether a node may change properties without naming them.
+     *
+     * @param Node $node Any node.
+     * @return bool True for iteration by reference, code from elsewhere, and calls that change whatever properties an object has.
+     */
+    public function reachesUnnamed(Node $node): bool
+    {
+        return match (true) {
+            $node instanceof Stmt\Foreach_ => $node->byRef || $this->bindsReference($node->valueVar),
+            $node instanceof Expr\Eval_, $node instanceof Expr\Include_ => true,
+            default => $this->walks($node) || $this->clonesWithProperties($node),
         };
     }
 

@@ -99,7 +99,7 @@ class PhpDocReader
         $depth = 0;
         $length = strlen($text);
         for ($index = 0; $index < $length; ++$index) {
-            $depth += match ($text[$index]) { '<' => 1, '>' => -1, default => 0 };
+            $depth += match ($text[$index]) { '<', '{', '(' => 1, '>', '}', ')' => -1, default => 0 };
             if ($depth === 0 && ctype_space($text[$index])) {
                 return [substr($text, 0, $index), trim(substr($text, $index))];
             }

@@ -17,6 +17,7 @@ use PHPVerify\Analysis\Heap\FrameResolver;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
 use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
 use PHPVerify\Analysis\Type\VoidType;
 use PHPVerify\Contract\ContractReader;
@@ -50,6 +51,7 @@ class ContractCompatibility
         private readonly \Closure $clauses,
         private readonly FrameResolver $frames,
         private readonly QueryScope $queries = new QueryScope(),
+        private readonly ?DeclarationRegistry $declarations = null,
     ) {}
 
     /**
@@ -192,7 +194,10 @@ class ContractCompatibility
             $scope[$name] = $this->sameType($values[$index], $signature->parameters[$name]->sort, $abstract);
         }
 
-        return [isset($implementation->parameters['this']) ? [...$scope, 'this' => $implementation->parameters['this']] : $scope, $signature];
+        $receiver = $implementation->parameters['this'] ?? null;
+        $inherited = $receiver === null ? null : ObjectType::of($receiver->sort)?->as($this->declarations?->classOf($abstract) ?? '');
+
+        return [$receiver === null ? $scope : [...$scope, 'this' => $inherited === null ? $receiver : $receiver->convertTo($inherited)], $signature];
     }
 
     /**

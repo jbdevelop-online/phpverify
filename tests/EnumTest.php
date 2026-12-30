@@ -74,7 +74,7 @@ final class EnumTest extends ProjectTestCase
         yield 'cases of different enums are distinct' => [$ensures('$result === false'), '(Suit $s, Single $o): bool', 'return $s === $o;', $verified];
         yield 'a nullable case of another enum is distinct' => [$ensures('$result === false'), '(Suit $s, ?Single $o): bool', 'return $o === $s;', $verified];
         yield 'nullable values of different enums may both be null' => [$ensures('$result === false'), '(?Suit $s, ?Single $o): bool', 'return $o === $s;', $unknown];
-        yield 'a case is not its position' => [$ensures('$result'), '(): bool', 'return Suit::Hearts === 0;', $unknown];
+        yield 'a case is not its position' => [$ensures('$result'), '(): bool', 'return Suit::Hearts === 0;', VerificationStatus::Disproved];
         yield 'an integer parameter does not accept a case' => [$ensures('true'), '(): int', 'return Rank::Low;', $unknown, 'Expected Int, got App\Rank'];
         yield 'a parameter of one enum does not accept another' => [$ensures('true'), '(Single $o): Suit', 'return $o;', $unknown, 'Expected App\Suit, got App\Single'];
         yield 'arithmetic is not defined' => [$ensures('true'), '(Rank $r): int', 'return $r + 1;', $unknown];
@@ -256,7 +256,7 @@ final class EnumTest extends ProjectTestCase
 
         yield 'declared in another file' => [['a' => $enum, 'b' => $subject], VerificationStatus::Verified];
         yield 'declared in a later file' => [['b' => $subject, 'a' => $enum], VerificationStatus::Verified];
-        yield 'not analysed' => [['b' => $subject], $unknown, 'only final classes'];
+        yield 'not analysed' => [['b' => $subject], $unknown, 'only classes declared in the analysed source'];
         yield 'declared by two files' => [['a' => $enum, 'b' => $subject, 'c' => $enum], $unknown, 'more than once'];
         yield 'name reused by a class' => [['a' => $enum, 'b' => $subject, 'c' => '<?php namespace Shop; final class SUIT {}'], $unknown, 'more than once'];
         yield 'another file declares it conditionally' => [['a' => $enum, 'b' => $subject, 'c' => '<?php namespace Shop; if (true) { enum Suit { case Hearts; } }'], $unknown, 'more than once'];

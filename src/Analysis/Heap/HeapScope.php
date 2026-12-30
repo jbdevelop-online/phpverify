@@ -167,23 +167,39 @@ final class HeapScope
      * Tells whether the analysed code may read a property, as PHP's visibility rules decide.
      *
      * @param PropertyModelData $property Read property.
+     * @param ClassModelData $class Class of the receiver.
      * @return bool True when its visibility admits the analysed class.
      */
-    public function mayRead(PropertyModelData $property): bool
+    public function mayRead(PropertyModelData $property, ClassModelData $class): bool
     {
-        return $property->visibility->admits($property->owner, $this->classKey);
+        return $property->visibility->admits($property->owner, $this->classKey, $this->isWithin($class));
     }
 
     /**
      * Tells whether the analysed code may write a property, or initialize it if it is readonly, as PHP's visibility
      * rules decide. Whether the object may change at all is decided separately by the frame.
      *
+     * PHP before 8.4 lets only the declaring class initialize a readonly property.
+     *
      * @param PropertyModelData $property Written property.
+     * @param ClassModelData $class Class of the receiver.
      * @return bool True when its set visibility admits the analysed class.
      */
-    public function mayWrite(PropertyModelData $property): bool
+    public function mayWrite(PropertyModelData $property, ClassModelData $class): bool
     {
-        return $property->setVisibility->admits($property->owner, $this->classKey);
+        return $property->setVisibility->admits($property->owner, $this->classKey, !$property->readonly && $this->isWithin($class));
+    }
+
+    /**
+     * Tells whether a class is the analysed one or extends it. Only then can the analysed code certainly use the
+     * protected properties of its objects, whichever subclass declares them again.
+     *
+     * @param ClassModelData $class Class of a receiver.
+     * @return bool True when the analysed class is in its lineage.
+     */
+    private function isWithin(ClassModelData $class): bool
+    {
+        return in_array($this->classKey, array_map(static fn (ClassModelData $ancestor): string => $ancestor->key, $class->lineage()), true);
     }
 
     /**
@@ -250,13 +266,12 @@ final class HeapScope
         $classes = array_column([...$this->classes, ...$this->touched()], null, 'key');
         array_map($this->touch(...), $classes);
         $this->loopAbstracted = true;
-        foreach ($classes as $class) {
-            foreach ($class->properties as $property) {
-                $values = $this->fresh('loop.' . $property->slot(), '(Array Int ' . $property->type->smtSort() . ')');
-                $flags = $this->fresh('loop.i.' . $property->slot(), '(Array Int Bool)');
-                $head = $head->withSlot($property, $values, $flags);
-                $facts[] = $this->iterationFrame($property, $atEntry, $values, $flags);
-            }
+        $slots = array_merge(...array_values(array_map(static fn (ClassModelData $class): array => $class->slots(), $classes)));
+        foreach (array_column(array_map(static fn (PropertyModelData $property): array => [$property->slot(), $property], $slots), 1, 0) as $property) {
+            $values = $this->fresh('loop.' . $property->slot(), '(Array Int ' . $property->type->smtSort() . ')');
+            $flags = $this->fresh('loop.i.' . $property->slot(), '(Array Int Bool)');
+            $head = $head->withSlot($property, $values, $flags);
+            $facts[] = $this->iterationFrame($property, $atEntry, $values, $flags);
         }
 
         return [$head, SmtBuilder::and(...$facts)];
@@ -459,9 +474,8 @@ final class HeapScope
             static fn (PropertyModelData $property): string => SmtBuilder::and($heap->isInitialized($property, $reference), $property->refinement($heap->read($property, $reference))),
             $class->guarded(),
         ));
-        $exempt = $this->constructing !== null && $this->classKey === $class->key;
 
-        return $exempt ? SmtBuilder::implies(SmtBuilder::not(SmtBuilder::apply('=', $reference, $this->constructing)), $state) : $state;
+        return $this->constructing !== null ? SmtBuilder::implies(SmtBuilder::not(SmtBuilder::apply('=', $reference, $this->constructing)), $state) : $state;
     }
 
     /**
@@ -494,7 +508,7 @@ final class HeapScope
     {
         $entry = $this->entry();
         if ($entry === null) {
-            return SmtBuilder::true();
+            return SmtBuilder::and(...array_keys($this->facts));
         }
 
         $stored = array_map(fn (PropertyModelData $property): string => $this->storedReferences($entry, $property), $this->slots());
@@ -535,10 +549,15 @@ final class HeapScope
     /**
      * Lists the property slots of the classes used.
      *
-     * @return list<PropertyModelData> Properties of the touched classes.
+     * @return list<PropertyModelData> Properties of the touched classes, one for each slot.
      */
     private function slots(): array
     {
-        return array_merge(...array_map(static fn (ClassModelData $class): array => array_values($class->properties), $this->touched()));
+        $slots = [];
+        foreach (array_merge(...array_map(static fn (ClassModelData $class): array => $class->slots(), $this->touched())) as $property) {
+            $slots[$property->slot()] ??= $property;
+        }
+
+        return array_values($slots);
     }
 }

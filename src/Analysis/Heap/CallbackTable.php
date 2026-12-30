@@ -21,6 +21,9 @@ final class CallbackTable
         'array_udiff_uassoc' => -2, 'array_uintersect_uassoc' => -2,
     ];
 
+    /** Those of them that return what the callable returns, or an array with it. */
+    private const array RETURNING = ['call_user_func', 'call_user_func_array', 'forward_static_call', 'forward_static_call_array', 'array_map', 'array_reduce'];
+
     private const array CLASSES = ['fiber' => 0, 'callbackfilteriterator' => 1, 'recursivecallbackfilteriterator' => 1];
 
     private const array METHODS = ['uasort' => 0];
@@ -34,6 +37,23 @@ final class CallbackTable
     public static function ofFunction(string $name): ?int
     {
         return self::FUNCTIONS[strtolower(ltrim($name, '\\'))] ?? null;
+    }
+
+    /**
+     * Tells whether a function returns what the callable it is given returns.
+     *
+     * @param string $name Function name in any case, with or without a leading backslash.
+     * @return bool False where PHP uses the result as a number or truth, or drops it.
+     */
+    public static function returnsResult(string $name): bool
+    {
+        return in_array(strtolower(ltrim($name, '\\')), self::RETURNING, true);
+    }
+
+    /** @return list<string> Lower-case names of the functions. */
+    public static function functions(): array
+    {
+        return array_keys(self::FUNCTIONS);
     }
 
     /**

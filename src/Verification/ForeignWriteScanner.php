@@ -7,9 +7,11 @@ namespace PHPVerify\Verification;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\Escape\MethodResolver;
 use PHPVerify\Analysis\Heap\ArrayWrapperScanner;
 use PHPVerify\Analysis\Heap\CallableVariableScanner;
 use PHPVerify\Analysis\Heap\ClosureRebindingScanner;
+use PHPVerify\Analysis\Heap\Data\SourceFactsData;
 use PHPVerify\Analysis\Heap\HydrationScanner;
 use PHPVerify\Analysis\Heap\PropertyWriteScanner;
 use PHPVerify\Analysis\Heap\ReflectionScanner;
@@ -39,31 +41,54 @@ final readonly class ForeignWriteScanner
     ) {}
 
     /**
-     * Locates such code.
+     * Reads what judging any file requires of this one.
      *
-     * @param list<Node> $nodes Name-resolved top-level nodes of the whole analysed source.
-     * @return list<string> Files and lines in source order; empty when no code may change the properties of any object.
+     * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
+     * @return SourceFactsData Facts.
      */
-    public function locate(array $nodes): array
+    public function facts(array $nodes): SourceFactsData
     {
-        $locations = [];
-        $harmless = $this->variables->harmlessCalls($nodes);
-        $mayHarm = static fn (Node $node): bool => !isset($harmless[spl_object_id($node)]);
-        $causes = array_fill_keys(array_map(spl_object_id(...), [
-            ...array_filter($this->reflections->findReflections($nodes), $mayHarm),
-            ...$this->rebindings->findRebindings($nodes),
-            ...$this->hydrations->findHydrations($nodes),
-            ...(new NodeFinder())->findInstanceOf($nodes, Expr\Eval_::class),
-        ]), true);
-        foreach ($nodes as $node) {
-            $walks = array_filter($this->writes->findWalks([$node]), $mayHarm);
-            $others = $causes === [] ? [] : (new NodeFinder())->find([$node], static fn (Node $found): bool => isset($causes[spl_object_id($found)]));
-            $lines = array_map(static fn (Node $cause): int => $cause->getStartLine(), [...$walks, ...$this->wrappers->findWraps([$node]), ...$others]);
-            sort($lines);
-            $path = $node->getAttribute(VerificationScope::PATH_ATTRIBUTE);
-            array_push($locations, ...array_map(static fn (int $line): string => $path === null ? "line {$line}" : "{$path}:{$line}", $lines));
+        $database = $reflection = $writes = $unresolved = $calling = false;
+        foreach ((new NodeFinder())->findInstanceOf($nodes, Node::class) as $node) {
+            $database = $database || $this->hydrations->mayProvideDatabase($node);
+            $reflection = $reflection || $this->reflections->mayProvideReflection($node);
+            $writes = $writes || $this->rebindings->writes($node);
+            $unresolved = $unresolved || $this->variables->makesUnresolvedClosure($node);
+            $calling = $calling || $this->variables->declaresCallingFunction($node);
         }
 
-        return array_values(array_unique($locations));
+        return new SourceFactsData($this->hydrations->declaredClasses($nodes), $database, $reflection, $writes, $unresolved, $calling);
+    }
+
+    /**
+     * Finds code that may write the properties of an object it is given, or call something that does.
+     *
+     * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
+     * @param SourceFactsData $facts What is known about the whole source.
+     * @return list<Node> Calls and other nodes.
+     */
+    public function findWrites(array $nodes, SourceFactsData $facts): array
+    {
+        $harmless = $this->variables->harmlessCalls($nodes, $facts);
+        $mayHarm = static fn (Node $node): bool => !isset($harmless[spl_object_id($node)]);
+
+        return [
+            ...array_values(array_filter([...$this->reflections->findReflections($nodes, $facts->providesReflection), ...$this->writes->findWalks($nodes)], $mayHarm)),
+            ...$this->wrappers->findWraps($nodes),
+            ...($facts->writesInClosures ? $this->rebindings->findRebindings($nodes) : []),
+        ];
+    }
+
+    /**
+     * Finds code that may create an object of any class from data and not by its constructor, or that is not known.
+     *
+     * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
+     * @param SourceFactsData $facts What is known about the whole source.
+     * @param MethodResolver $calls Tells which calls run methods of the source, which are judged by their own code.
+     * @return list<Node> Calls and other nodes.
+     */
+    public function findCreations(array $nodes, SourceFactsData $facts, MethodResolver $calls): array
+    {
+        return [...$this->hydrations->findHydrations($nodes, $facts, $calls), ...$this->reflections->findCreations($nodes), ...(new NodeFinder())->findInstanceOf($nodes, Expr\Eval_::class)];
     }
 }

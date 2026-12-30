@@ -8,6 +8,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
+use PHPVerify\Analysis\Data\ClassAliasData;
 use PHPVerify\Analysis\Data\InvocationData;
 
 /**
@@ -27,8 +28,9 @@ class ArrayWrapperScanner
 
     /**
      * @param InvocationReader $invocations Reader of the callables a node makes PHP call.
+     * @param ClassAliasReader $aliases Reader of the other names a node gives classes.
      */
-    public function __construct(private readonly InvocationReader $invocations = new InvocationReader()) {}
+    public function __construct(private readonly InvocationReader $invocations = new InvocationReader(), private readonly ClassAliasReader $aliases = new ClassAliasReader()) {}
 
     /**
      * Tells whether code may give any code access to all properties of an object.
@@ -70,10 +72,10 @@ class ArrayWrapperScanner
                 && ($node->isFirstClassCallable() || $this->mayPassObjects($node->getArgs())),
             $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall => in_array($node->name->toLowerString(), self::REPLACING_METHODS, true)
                 && ($node->isFirstClassCallable() || $node->name->toLowerString() === '__unserialize' || $this->mayPassObject($node, $arrays)),
-            $node instanceof Expr\FuncCall => InvocationReader::functionName($node) === 'class_alias' && ($node->isFirstClassCallable() || $this->hidesClass($node->getArgs())),
+            $node instanceof Expr\FuncCall => $this->hidesClass($this->aliases->read($node)),
             $node instanceof Stmt\Class_ => $this->isWrapper($node->extends),
             $node instanceof Expr\ClassConstFetch => $this->isWrapper($node->class) && !($node->name instanceof Node\Identifier && $node->name->toLowerString() !== 'class'),
-            $node instanceof Node\Scalar\String_ => in_array(strtolower(ltrim($node->value, '\\')), [...self::WRAPPERS, ...self::REPLACING_METHODS, 'class_alias'], true),
+            $node instanceof Node\Scalar\String_ => in_array(strtolower(ltrim($node->value, '\\')), [...self::WRAPPERS, ...self::REPLACING_METHODS], true) || $this->hidesClass($this->aliases->read($node)),
             default => false,
         };
     }
@@ -131,22 +133,14 @@ class ArrayWrapperScanner
     }
 
     /**
-     * Tells whether class_alias() may give another name to a class that this scan or that of callables looks for by its own.
+     * Tells whether an alias may give another name to a class that this scan or that of callables looks for by its own.
      *
-     * @param array<Node\Arg> $arguments Arguments of class_alias().
-     * @return bool False where the first one names any other class.
+     * @param ClassAliasData|null $alias Alias, if there is one.
+     * @return bool False where it is one of any other class.
      */
-    private function hidesClass(array $arguments): bool
+    private function hidesClass(?ClassAliasData $alias): bool
     {
-        $class = $arguments[0] ?? null;
-        $name = match (true) {
-            $class === null, $class->unpack, $class->name !== null => null,
-            $class->value instanceof Node\Scalar\String_ => strtolower(ltrim($class->value->value, '\\')),
-            $class->value instanceof Expr\ClassConstFetch && $class->value->class instanceof Node\Name && $class->value->name instanceof Node\Identifier && $class->value->name->toLowerString() === 'class' => $class->value->class->toLowerString(),
-            default => null,
-        };
-
-        return $name === null || $name === 'closure' || in_array($name, self::WRAPPERS, true) || CallbackTable::ofClass($name) !== null;
+        return $alias !== null && ($alias->class === null || $alias->class === 'closure' || in_array($alias->class, self::WRAPPERS, true) || CallbackTable::ofClass($alias->class) !== null);
     }
 
     /**

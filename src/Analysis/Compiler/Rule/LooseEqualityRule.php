@@ -13,14 +13,17 @@ use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Semantics\FloatSemantics;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\ByteStringType;
 use PHPVerify\Analysis\Type\EnumType;
+use PHPVerify\Analysis\Type\FloatType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\NullType;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Type\UnionType;
 
 /**
  * Compiles == and != for the operand types whose comparison PHP defines without converting numbers and strings.
@@ -89,6 +92,8 @@ class LooseEqualityRule implements ExpressionRuleInterface, EvaluationOrderInter
         $string = new ByteStringType();
 
         return match (true) {
+            $left->sort instanceof UnionType => $this->union($left->sort, $left, $right, $nonNumeric),
+            $right->sort instanceof UnionType => $this->union($right->sort, $right, $left, $nonNumeric),
             $left->sort instanceof NullableType => $this->nullable($left->sort, $left, $right, $nonNumeric),
             $right->sort instanceof NullableType => $this->nullable($right->sort, $right, $left, $nonNumeric),
             $left->sort instanceof EnumType, $right->sort instanceof EnumType => $this->equalCase($left, $right),
@@ -99,8 +104,36 @@ class LooseEqualityRule implements ExpressionRuleInterface, EvaluationOrderInter
             $right->sort instanceof NullType && $this->equalsNullByTruth($left->sort) => $left->sort->falsy($left->term),
             $left->sort->equals(SortEnum::Int) && $right->sort->equals(SortEnum::Int),
             $nonNumeric && $left->sort->equals($string) && $right->sort->equals($string) => $left->sort->identical($left->term, $right->term),
+            $this->isNumber($left->sort) && $this->isNumber($right->sort) => (new FloatType())->identical(FloatSemantics::of($left)->term, FloatSemantics::of($right)->term),
+            $nonNumeric && ($left->sort === SortEnum::Int || $right->sort === SortEnum::Int) && ($left->sort->equals($string) || $right->sort->equals($string)) => SmtBuilder::false(),
             default => throw new UnsupportedException("Unsupported loose comparison of {$left->sort->name()} and {$right->sort->name()}."),
         };
+    }
+
+    /**
+     * Compares a value that may be of several types, distinguishing them; the comparison is symmetric.
+     *
+     * @param UnionType $type Type of the value.
+     * @param ExpressionData $value Value.
+     * @param ExpressionData $other Value it is compared with.
+     * @param bool $nonNumeric Whether one operand is a string known not to be numeric.
+     * @return string Boolean SMT term.
+     * @throws UnsupportedException When the comparison is not supported for one of the types.
+     */
+    private function union(UnionType $type, ExpressionData $value, ExpressionData $other, bool $nonNumeric): string
+    {
+        return $type->distribute($value, fn (ExpressionData $single): ExpressionData => new ExpressionData(SortEnum::Bool, $this->equal($single, $other, $nonNumeric)))->term;
+    }
+
+    /**
+     * Tells whether values of a type are numbers.
+     *
+     * @param TypeInterface $type Type.
+     * @return bool True for int and float.
+     */
+    private function isNumber(TypeInterface $type): bool
+    {
+        return $type === SortEnum::Int || $type instanceof FloatType;
     }
 
     /**
@@ -131,7 +164,7 @@ class LooseEqualityRule implements ExpressionRuleInterface, EvaluationOrderInter
      */
     protected function equalsNullByTruth(TypeInterface $type): bool
     {
-        return $type->equals(SortEnum::Int) || $type instanceof NullType || $type instanceof ArrayType || $type instanceof ObjectType;
+        return $this->isNumber($type) || $type instanceof NullType || $type instanceof ArrayType || $type instanceof ObjectType;
     }
 
     /**

@@ -7,6 +7,7 @@ namespace PHPVerify\Generation;
 use PhpParser\Node\Arg;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\BinaryOp\Identical;
+use PhpParser\Node\Expr\BinaryOp\NotIdentical;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\PropertyFetch;
 use PhpParser\Node\Expr\Variable;
@@ -39,6 +40,9 @@ final readonly class StateProber
 {
     private const string RESULT = 'result';
 
+    /** Name of a variable that no parameter has, since PHP code cannot write it. */
+    private const string BEFORE = 'before the call';
+
     /** Properties followed from an observed object, the last one read included. */
     private const int DEPTH = 2;
 
@@ -66,21 +70,49 @@ final readonly class StateProber
      */
     public function probes(VerifiedDeclarationData $declaration, VerifiedProjectData $project, ExplorationData $exploration, ?string $exception): array
     {
+        return $this->explore($declaration, $project, $this->observations($declaration, $project, $exploration, $exception === null), fn (Expr $expression): array => $this->body($declaration, $exploration, $expression, $exception));
+    }
+
+    /**
+     * Explores for each observation whether it differs before and after a call that returns.
+     *
+     * @param VerifiedDeclarationData $declaration Declaration of $project to call.
+     * @param VerifiedProjectData $project Verified project.
+     * @param ExplorationData $exploration Its exploration.
+     * @return list<ProbeData> The observations, each with paths returning whether it differs, in a reproducible order.
+     */
+    public function changes(VerifiedDeclarationData $declaration, VerifiedProjectData $project, ExplorationData $exploration): array
+    {
+        return $this->explore($declaration, $project, $this->observations($declaration, $project, $exploration, false), fn (Expr $expression): array => [
+            new Stmt\Expression(new Expr\Assign(new Variable(self::BEFORE), $expression)),
+            ...$this->body($declaration, $exploration, new NotIdentical(new Variable(self::BEFORE), $expression), null),
+        ], SortEnum::Bool)[0];
+    }
+
+    /**
+     * Explores observations as code around the call.
+     *
+     * @param VerifiedDeclarationData $declaration Declaration of $project to call.
+     * @param VerifiedProjectData $project Verified project.
+     * @param iterable<array{Expr, TypeInterface}> $observations Expressions and their types.
+     * @param \Closure(Expr): list<Stmt> $code Writes the code that makes the call and returns something about an observation.
+     * @param TypeInterface|null $returned Type of what the code returns, or null when that is the observation itself.
+     * @return array{list<ProbeData>, bool} Probes in the same order, and whether the limit left some out.
+     */
+    private function explore(VerifiedDeclarationData $declaration, VerifiedProjectData $project, iterable $observations, \Closure $code, ?TypeInterface $returned = null): array
+    {
         $probes = [];
-        foreach ($this->observations($declaration, $project, $exploration, $exception === null) as [$expression, $type]) {
-            $probe = new Stmt\Function_('probe', [
-                'params' => $declaration->function->params,
-                'stmts' => $this->body($declaration, $exploration, $expression, $exception),
-            ]);
+        foreach ($observations as [$expression, $type]) {
+            $probe = new Stmt\Function_('probe', ['params' => $declaration->function->params, 'stmts' => $code($expression)]);
             try {
-                $explored = $this->verifier->probe($declaration, $project, $probe, $type);
+                $explored = $this->verifier->probe($declaration, $project, $probe, $returned ?? $type);
             } catch (UnsupportedException) {
                 continue;
             }
             if (count($probes) >= $this->limits->maxObservations()) {
                 return [$probes, true];
             }
-            $probes[] = new ProbeData($expression, $type, $explored);
+            $probes[] = new ProbeData($expression, $returned ?? $type, $explored);
         }
 
         return [$probes, false];
@@ -183,7 +215,7 @@ final readonly class StateProber
                 yield [$read, $property->type];
             }
         }
-        foreach ($type->model()->methods as $method) {
+        foreach ($type->model()->allMethods() as $method) {
             $returned = $method === $declaration->function ? null : $this->query($method, $project);
             if ($returned !== null) {
                 yield [new MethodCall($object, $method->name), $returned];

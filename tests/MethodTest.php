@@ -343,7 +343,7 @@ final class MethodTest extends TestCase
         yield 'undeclared method' => [<<<'PHP'
             #[\PHPVerify\Ensures('true')]
             function missing(Account $a): int { return $a->withdraw(1); }
-            PHP, 'missing', $unknown, 'must declare an accessible instance method'];
+            PHP, 'missing', $unknown, 'must have an accessible instance method'];
     }
 
     #[DataProvider('argumentForms')]

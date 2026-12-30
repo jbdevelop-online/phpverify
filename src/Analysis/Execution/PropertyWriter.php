@@ -53,7 +53,7 @@ final readonly class PropertyWriter
         $property = PropertyFetchRule::writableProperty($receiver, $target->name->toString(), $this->compiler);
         $this->assertInvariantWritable($receiver, $property, $target);
         $reference = PropertyFetchRule::reference($receiver);
-        $stored = $value->convertTo($property->type);
+        $stored = $value->assignedTo($property->type);
         $obligations->add(ObligationEnum::FrameCondition, SmtBuilder::and($state->path, $reference->safe, SmtBuilder::not($this->compiler->heaps()->allows($reference->term, $property))));
         if (!$property->externallyMutable) {
             $obligations->add(ObligationEnum::PropertyRefinement, SmtBuilder::and($state->path, SmtBuilder::not($property->refinement($stored->term))));

@@ -9,6 +9,7 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\NodeFinder;
 use PHPVerify\Analysis\Data\InvocationData;
+use PHPVerify\Analysis\Heap\Data\SourceFactsData;
 
 /**
  * Finds the calls of variables that certainly neither walk nor wrap an object they are given, as `$next($request)` in
@@ -31,22 +32,32 @@ final class CallableVariableScanner
     /**
      * Finds the harmless calls.
      *
-     * @param list<Node> $nodes All name-resolved nodes of the analysed source.
+     * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
+     * @param SourceFactsData $facts What is known about the whole source.
      * @return array<int, true> Nodes calling only such variables, or making PHP call them, by object id.
      */
-    public function harmlessCalls(array $nodes): array
+    public function harmlessCalls(array $nodes, SourceFactsData $facts): array
     {
-        $finder = new NodeFinder();
-        if ($finder->findFirst($nodes, static fn (Node $node): bool => $node instanceof Stmt\Function_ && CallbackTable::ofFunction($node->name->toString()) !== null) !== null) {
+        if ($facts->declaresCallingFunction) {
             return [];
         }
-        $trustsClosures = $finder->findFirst($nodes, $this->makesUnresolvedClosure(...)) === null;
         $harmless = [];
-        foreach ($finder->findInstanceOf($nodes, Node\FunctionLike::class) as $function) {
-            $harmless += $function instanceof Expr\ArrowFunction && $function->params === [] ? [] : $this->callsIn($function, $trustsClosures);
+        foreach ((new NodeFinder())->findInstanceOf($nodes, Node\FunctionLike::class) as $function) {
+            $harmless += $function instanceof Expr\ArrowFunction && $function->params === [] ? [] : $this->callsIn($function, !$facts->makesUnresolvedClosures);
         }
 
         return $harmless;
+    }
+
+    /**
+     * Tells whether a node declares a function named like one of PHP that calls a callable.
+     *
+     * @param Node $node Any node.
+     * @return bool True for such a function in any namespace.
+     */
+    public function declaresCallingFunction(Node $node): bool
+    {
+        return $node instanceof Stmt\Function_ && CallbackTable::ofFunction($node->name->toString()) !== null;
     }
 
     /**
@@ -155,7 +166,7 @@ final class CallableVariableScanner
      * @param Node $node Any node.
      * @return bool True for `$callable(...)`, `$object->$method(...)`, `\Closure::fromCallable($callable)`, a string naming that method and `getClosure()` of a reflection; closures of named callables are found by the scanners of what they denote.
      */
-    private function makesUnresolvedClosure(Node $node): bool
+    public function makesUnresolvedClosure(Node $node): bool
     {
         return match (true) {
             $node instanceof Node\Scalar\String_, $node instanceof Node\InterpolatedStringPart => stripos($node->value, 'fromcallable') !== false,

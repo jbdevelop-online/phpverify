@@ -10,9 +10,11 @@ use PHPVerify\Analysis\Compiler\Rule\NextKeyRule;
 use PHPVerify\Analysis\Compiler\Rule\OldRule;
 use PHPVerify\Analysis\Compiler\Rule\PositionRule;
 use PHPVerify\Analysis\Compiler\Rule\QueryCallRule;
+use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Exception\UnsupportedException;
+use PHPVerify\Analysis\Type\ObjectType;
 
 /**
  * Compiler for contracts and loop annotations: the expression rules plus the reserved contract functions `\PHPVerify\position()`, `\PHPVerify\nextKey()` and `\PHPVerify\old()`, and calls of query methods.
@@ -49,9 +51,24 @@ class ContractExpressionCompiler extends ExpressionCompiler
      *
      * @inheritDoc
      */
-    public function allowsRead(PropertyModelData $property): bool
+    public function allowsRead(PropertyModelData $property, ClassModelData $class): bool
     {
         return true;
+    }
+
+    /**
+     * Finds the property a name denotes in a contract: the one of the receiver's class, whichever code relies on it.
+     *
+     * @param ObjectType $type Type of the receiver.
+     * @param string $name Property name.
+     * @return PropertyModelData Property.
+     * @throws UnsupportedException When the class has none or it cannot be modelled.
+     */
+    public function property(ObjectType $type, string $name): PropertyModelData
+    {
+        $class = $type->model();
+
+        return $class->property($name) ?? throw new UnsupportedException($class->unavailable[$name] ?? "Unsupported access to undeclared property {$class->name}::\${$name}.");
     }
 
     /**

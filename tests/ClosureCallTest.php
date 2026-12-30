@@ -16,10 +16,12 @@ final class ClosureCallTest extends ProjectTestCase
 {
     private const string PURSE = "final class Purse { #[\\PHPVerify\\Ensures('\$this->n === \$n')] public function __construct(private int \$n) {} #[\\PHPVerify\\Ensures('\$result === \$this->n')] public function n(): int { return \$this->n; } }";
 
+    private const string ESCAPE = '<?php function hold(Purse $p): array { return [$p]; }';
+
     #[DataProvider('harmless')]
     public function testCallingAClosureWithOneArgumentKeepsTrust(string $code): void
     {
-        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => "<?php {$code}"])['Purse::n'];
+        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => "<?php {$code}", 'c' => self::ESCAPE])['Purse::n'];
 
         self::assertSame(VerificationStatus::Verified, $result->status, $result->message);
     }
@@ -34,9 +36,9 @@ final class ClosureCallTest extends ProjectTestCase
     }
 
     #[DataProvider('dangerous')]
-    public function testOtherUnresolvedCallsLoseTrust(string $code): void
+    public function testOtherUnresolvedCallsLoseTrustWhereAnObjectEscapes(string $code): void
     {
-        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => "<?php {$code}"])['Purse::n'];
+        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => "<?php {$code}", 'c' => self::ESCAPE])['Purse::n'];
 
         self::assertSame(VerificationStatus::Unknown, $result->status);
         self::assertStringContainsString('not assumed well-formed', $result->message);

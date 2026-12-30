@@ -121,4 +121,21 @@ abstract class ProjectTestCase extends TestCase
             default => throw new \LogicException('No different value.'),
         };
     }
+
+    /**
+     * Runs code and returns what PHP prints.
+     *
+     * @param string $code Code without an opening tag.
+     * @return string Output without warnings.
+     */
+    protected function outputOf(string $code): string
+    {
+        $script = tempnam(sys_get_temp_dir(), 'phpverify');
+        file_put_contents($script, "<?php error_reporting(0); {$code}");
+        try {
+            return (string) shell_exec(PHP_BINARY . ' ' . escapeshellarg($script));
+        } finally {
+            unlink($script);
+        }
+    }
 }

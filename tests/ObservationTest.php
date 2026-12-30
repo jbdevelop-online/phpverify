@@ -56,7 +56,7 @@ final class ObservationTest extends GeneratedTestsTestCase
             . '#[Ensures(\'$result === $this->sum\')] private function hidden(): int { return $this->sum; } #[Requires(\'$n > 0\')] #[Ensures(\'$result === ($this->sum() >= $n)\')] public function covers(int $n): bool { return $this->sum >= $n; } '
             . '#[Requires(\'$n > 0 && $this->covers($n) && $this->hidden() >= 0\')] #[Modifies(\'$this\')] #[Ensures(\'$result === \PHPVerify\old($this->hidden()) && $this->sum() === \PHPVerify\old($this->sum()) - $n\')] public function take(int $n): int { $sum = $this->sum; $this->sum = $sum - $n; return $sum; } }',
             ['$this->sum = $sum - $n;' => '$this->sum = $sum;', 'return $sum; }' => 'return $this->sum; }', 'return $this->sum >= $n;' => 'return $this->sum > $n;'],
-            ['Till::take' => ['$n = 3, $this = new \Till(3)' => 'returns 3, then $this->sum() is 0']],
+            ['Till::take' => ['$n = 1, $this = new \Till(3)' => 'returns 3, then $this->sum() is 2']],
         ];
         yield 'classes naming themselves' => [
             'final class Link { #[Ensures(\'$this->value === $value && $this->next === $next\')] public function __construct(private int $value, private ?self $next = null) {} #[Ensures(\'$result === $this->value\')] public function value(): int { return $this->value; } '
@@ -92,7 +92,7 @@ final class ObservationTest extends GeneratedTestsTestCase
                 'if ($n <= 0 || $n >= 5) {' => 'if ($n < 0 || $n >= 5) {',
                 '$this->taken = $n; }' => '}',
             ],
-            ['Seat::take' => ['$n = 3, $this = new \Seat()' => 'returns, then $this->taken() is 3', '$n = 0, $this = new \Seat()->take(3)' => 'throws \DomainException, then $this->taken() is 3']],
+            ['Seat::take' => ['$n = 1, $this = new \Seat()->take(3)' => 'returns, then $this->taken() is 1', '$n = 0, $this = new \Seat()->take(3)' => 'throws \DomainException, then $this->taken() is 3']],
         ];
         yield 'state after an exception where the contract also permits a return' => [
             'final class Seat { private int $taken; #[Ensures(\'$this->taken === 7\')] public function __construct() { $this->taken = 7; } #[Modifies(\'$this\')] #[Ensures(\'$this->taken === $n\')] #[Throws(\DomainException::class, ensures: \'$this->taken === \PHPVerify\old($this->taken)\')] '

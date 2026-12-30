@@ -109,7 +109,7 @@ abstract class PhpComparisonTestCase extends TestCase
         }
 
         return implode("\n", array_map(static fn (string $attribute): string => "#[\\PHPVerify\\{$attribute}]", $attributes))
-            . "\nfunction {$name}({$type} \$x, Log \$o): {$returns} { {$body} }";
+            . "\nfunction {$name}({$type} \$x, Log \$o)" . self::returning($returns) . " { {$body} }";
     }
 
     /**
@@ -124,7 +124,7 @@ abstract class PhpComparisonTestCase extends TestCase
             eval("namespace {$namespace}; " . self::LIBRARY);
         }
 
-        $function = @eval("declare(strict_types=1); namespace {$namespace}; return static function ({$type} \$x, Log \$o): {$returns} { {$body} };");
+        $function = @eval("declare(strict_types=1); namespace {$namespace}; return static function ({$type} \$x, Log \$o)" . self::returning($returns) . " { {$body} };");
         $log = new ("{$namespace}\\Log")(0);
         try {
             return [null, $function($input, $log), $log->value()];
@@ -160,6 +160,14 @@ abstract class PhpComparisonTestCase extends TestCase
 
         self::assertSame($expected, $result->status, $result->message);
         self::assertStringContainsString($message, $result->message);
+    }
+
+    /**
+     * Writes a return type; the empty string stands for none.
+     */
+    private static function returning(string $type): string
+    {
+        return $type === '' ? '' : ": {$type}";
     }
 
     private static function quoted(string $contract): string

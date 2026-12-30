@@ -12,8 +12,9 @@ final readonly class LiteralsData
     /**
      * @param list<int> $integers Distinct integers in order of appearance.
      * @param list<string> $strings Distinct strings in order of appearance.
+     * @param list<float> $floats Distinct floats in order of appearance.
      */
-    public function __construct(public array $integers = [], public array $strings = []) {}
+    public function __construct(public array $integers = [], public array $strings = [], public array $floats = []) {}
 
     /**
      * Adds further literals after these.
@@ -26,6 +27,7 @@ final readonly class LiteralsData
         return new self(
             array_values(array_unique([...$this->integers, ...$others->integers])),
             array_values(array_unique([...$this->strings, ...$others->strings])),
+            array_values(array_unique([...$this->floats, ...$others->floats])),
         );
     }
 }

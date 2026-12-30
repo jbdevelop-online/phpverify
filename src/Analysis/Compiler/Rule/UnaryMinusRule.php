@@ -9,11 +9,10 @@ use PHPVerify\Analysis\Compiler\EvaluationOrderInterface;
 use PHPVerify\Analysis\Compiler\ExpressionCompiler;
 use PHPVerify\Analysis\Compiler\ExpressionRuleInterface;
 use PHPVerify\Analysis\Data\ExpressionData;
-use PHPVerify\Analysis\Enum\SortEnum;
-use PHPVerify\Analysis\Smt\SmtBuilder;
+use PHPVerify\Analysis\Semantics\Numbers;
 
 /**
- * Compiles integer negation.
+ * Compiles the negation of numbers.
  */
 class UnaryMinusRule implements ExpressionRuleInterface, EvaluationOrderInterface
 {
@@ -49,8 +48,6 @@ class UnaryMinusRule implements ExpressionRuleInterface, EvaluationOrderInterfac
      */
     public function compile(Expr $node, array $variables, ExpressionCompiler $compiler): ExpressionData
     {
-        $operand = $compiler->compile($node->expr, $variables)->requireSort(SortEnum::Int);
-
-        return $compiler->integers()->arithmetic(SmtBuilder::apply('-', $operand->term), $operand->safe);
+        return Numbers::negated($compiler->compile($node->expr, $variables), $compiler->integers());
     }
 }

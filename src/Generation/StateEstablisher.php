@@ -13,6 +13,8 @@ use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ArrayType;
 use PHPVerify\Analysis\Type\NullableType;
 use PHPVerify\Analysis\Type\ObjectType;
+use PHPVerify\Analysis\Value\ScalarValue;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Generation\Data\InputData;
 use PHPVerify\Generation\Data\ObjectStateData;
 use PHPVerify\Generation\Data\SetupCallData;
@@ -20,8 +22,6 @@ use PHPVerify\Generation\Exception\GenerationLimitException;
 use PHPVerify\Generation\Exception\UnestablishedException;
 use PHPVerify\Generation\Value\ArrayValue;
 use PHPVerify\Generation\Value\ObjectValue;
-use PHPVerify\Generation\Value\ScalarValue;
-use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Verification\Data\ExplorationData;
 use PHPVerify\Verification\Data\ReturnPathData;
 use PHPVerify\Verification\Data\ThrowPathData;
@@ -94,8 +94,10 @@ final readonly class StateEstablisher
         $called = SmtBuilder::and($exploration->precondition, $input->matches($exploration));
         $this->requireReturn($exploration, $called, $kind);
         [$known, $positions] = $this->existing($exploration, $input);
-        $pending = [[$root->term, ObjectType::of($root->sort) ?? throw new \LogicException('Not an object.'), $parameter === null ? null : $positions[$parameter]]];
-        $numbers = $parameter === null ? [] : [$positions[$parameter] => 0];
+        $given = $parameter === null ? null : $positions[$parameter];
+        $type = $given === null ? ObjectType::of($root->sort) : $known[$given][1]->type;
+        $pending = [[$root->term, $type ?? throw new \LogicException('Not an object.'), $given]];
+        $numbers = $given === null ? [] : [$given => 0];
         $states = [];
         for ($index = 0; $index < count($pending); ++$index) {
             [$reference, $type, $position] = $pending[$index];
@@ -178,7 +180,7 @@ final readonly class StateEstablisher
      */
     private function after(ExplorationData $exploration, string $called, string $reference, ObjectType $type, ?ObjectStateData $before, array $known): array
     {
-        $properties = $type->model()->properties;
+        $properties = $type->model()->state();
         $entry = $exploration->entry ?? throw new \LogicException('No heap.');
         $open = array_filter($properties, static fn (PropertyModelData $property): bool => $before === null || array_filter($exploration->returns, static fn (ReturnPathData $path): bool => !self::keeps($property, $entry, $path->point->heap)) !== []);
         $symbols = $exploration->symbols;

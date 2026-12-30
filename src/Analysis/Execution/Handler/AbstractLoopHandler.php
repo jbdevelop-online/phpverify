@@ -10,7 +10,6 @@ use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\ConditionBranchData;
 use PHPVerify\Analysis\Data\LoopBodyData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
-use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\Loop\LoopIteration;
@@ -38,8 +37,7 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface, Variabl
     {
         $exits = [];
         foreach ($this->enter($statement, $state, $context) as $entry) {
-            $iteration = LoopIteration::begin($statement, $entry, $this->modified($statement, $context), $context);
-            $exits = [...$exits, ...($iteration === null ? [] : $this->iterate($statement, $iteration, $context))];
+            $exits = [...$exits, ...LoopIteration::explore($statement, $entry, $this->modified($statement, $context), $context, fn (LoopIteration $iteration): array => $this->iterate($statement, $iteration, $context))];
         }
 
         return $exits;
@@ -131,10 +129,9 @@ abstract class AbstractLoopHandler implements StatementHandlerInterface, Variabl
 
         $branches = [];
         foreach ($states as $before) {
-            foreach ($context->evaluations($deciding, $before) as $evaluation) {
-                $condition = $evaluation->value->requireSort(SortEnum::Bool);
-                $evaluated = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
-                $branches[] = new ConditionBranchData($evaluated->assuming($condition->term), $evaluated->assuming(SmtBuilder::not($condition->term)));
+            foreach ($context->conditions($deciding, $before) as $evaluation) {
+                $condition = $evaluation->value->term;
+                $branches[] = new ConditionBranchData($evaluation->state->assuming($condition), $evaluation->state->assuming(SmtBuilder::not($condition)));
             }
         }
 

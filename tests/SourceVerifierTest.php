@@ -960,8 +960,13 @@ final class SourceVerifierTest extends TestCase
         yield 'unreadable answer' => ['echo maybe', SolverStatus::Unknown, true];
         yield 'answer before a crash' => ['echo unsat; exit 139', SolverStatus::Unknown, true];
         yield 'answer with a warning' => ['echo unsat; echo broken >&2', SolverStatus::Unknown, true];
-        yield 'model out of time' => ['if grep -q get-value; then echo unknown; echo "(error \"model is not available\")"; exit 1; fi; echo sat', SolverStatus::Satisfiable, false];
-        yield 'crash while writing the model' => ['if grep -q get-value; then exit 139; fi; echo sat', SolverStatus::Unknown, true];
-        yield 'unreadable model' => ['if grep -q get-value; then echo sat; echo "(("; exit 0; fi; echo sat', SolverStatus::Satisfiable, true];
+        yield 'refuted without a model' => ['echo unsat; echo "(error \"line 9 column 11: model is not available\")"; exit 1', SolverStatus::Unsatisfiable, false];
+        yield 'undecided without a model' => ['echo unknown; echo "(error \"line 9 column 11: model is not available\")"; exit 1', SolverStatus::Unknown, false];
+        yield 'refuted after an error' => ['echo "(error \"line 7 column 9: unknown constant v_z\")"; echo unsat; echo "(error \"line 9 column 11: model is not available\")"; exit 1', SolverStatus::Unknown, true];
+        yield 'refuted with another error' => ['echo unsat; echo "(error \"line 9 column 11: unknown constant v_z\")"; exit 1', SolverStatus::Unknown, true];
+        yield 'model out of time' => ['echo sat; echo timeout', SolverStatus::Satisfiable, false];
+        yield 'model canceled' => ['echo sat; echo "(error \"line 9 column 11: canceled\")"; exit 1', SolverStatus::Satisfiable, false];
+        yield 'crash while writing the model' => ['echo sat; exit 139', SolverStatus::Unknown, true];
+        yield 'unreadable model' => ['echo sat; echo "(("', SolverStatus::Satisfiable, true];
     }
 }

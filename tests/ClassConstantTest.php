@@ -31,6 +31,12 @@ final class ClassConstantTest extends ProjectTestCase
             public static function parent(): int { return parent::LIMIT; }
         }
         final class Last extends Child { const LIMIT = 11; }
+        final class Large
+        {
+            const BY_NAME = ['k0' => 0, /* more */];
+            const MIXED = [7 => 1, 'n' => [4, 5], '7' => 2, 'eight' => 3, 9, -5 => 6];
+            const NEGATIVE = [-5 => 6, 7];
+        }
         enum Mode: string { case A = 'a'; case B = 'b'; const DEFAULT = self::B; const self FIRST = self::A; const SIZE = 2; }
         PHP;
 
@@ -42,8 +48,10 @@ final class ClassConstantTest extends ProjectTestCase
     public function testConstantsHaveTheValuesPhpGivesThem(string $type, string $expression): void
     {
         $namespace = 'PHPVerify\Tests\Constant' . bin2hex(random_bytes(6));
-        eval("namespace {$namespace}; " . self::CLASSES);
-        $this->assertBehavesLikePhp($namespace, self::CLASSES, 'int', $type, "return {$expression};", [0, 1]);
+        $entries = implode(', ', array_map(static fn (int $index): string => "'k{$index}' => " . $index * 3, range(1, 199)));
+        $classes = str_replace('/* more */', $entries, self::CLASSES);
+        eval("namespace {$namespace}; {$classes}");
+        $this->assertBehavesLikePhp($namespace, $classes, 'int', $type, "return {$expression};", [0, 1]);
     }
 
     /** @return iterable<string, array{string, string}> */
@@ -57,6 +65,12 @@ final class ClassConstantTest extends ProjectTestCase
         yield 'arithmetic' => ['int', 'Child::WIDE + $x'];
         yield 'null' => ['bool', '$x === 0 ? Child::NOTHING === null : false'];
         yield 'element of an array' => ['int', 'Child::LIST[\'k\'] + Child::LIST[1] + $x'];
+        yield 'element of a large array' => ['int', 'Large::BY_NAME[\'k3\'] + Large::BY_NAME[\'k149\'] + $x'];
+        yield 'missing element of a large array' => ['int', 'Large::BY_NAME[$x === 0 ? \'k7\' : \'none\'] ?? -1'];
+        yield 'element of an array in an array' => ['int', 'Large::MIXED[\'n\'][1] + $x'];
+        yield 'element under a key given again' => ['int', 'Large::MIXED[7] + $x'];
+        yield 'element after a key' => ['int', 'Large::MIXED[8] + $x'];
+        yield 'element after a negative key' => ['int', 'Large::NEGATIVE[-4] + $x'];
         yield 'Boolean' => ['bool', '$x === 0 ? Child::FLAG : false'];
         yield 'enum constant that is no case' => ['int', 'Mode::SIZE + $x'];
         yield 'enum case held by a class' => ['string', '$x === 0 ? Child::MODE->value : \'\''];
@@ -120,8 +134,8 @@ final class ClassConstantTest extends ProjectTestCase
         yield 'protected' => ['class A { protected const MAX = 1; }', 'A::MAX', 'not visible'];
         yield 'private one of the parent' => ['class B { private const MAX = 1; } final class A extends B {}', 'A::MAX', 'does not declare it'];
         yield 'cycle' => ['final class A { const MAX = self::MIN; const MIN = self::MAX; }', 'A::MAX', 'refers to itself'];
-        yield 'overflow' => ['final class A { const MAX = 9223372036854775807 + 1; }', 'A::MAX', 'float or overflows'];
-        yield 'division giving a float' => ['final class A { const MAX = 7 / 2; }', 'A::MAX', 'float or overflows'];
+        yield 'overflow gives a float' => ['final class A { const MAX = 9223372036854775807 + 1; }', 'A::MAX', 'Expected Int, got float'];
+        yield 'division giving a float' => ['final class A { const MAX = 7 / 2; }', 'A::MAX', 'Expected Int, got float'];
         yield 'division by zero' => ['final class A { const MAX = 7 % 0; }', 'A::MAX', 'not a supported constant expression'];
         yield 'global constant' => ['final class A { const MAX = \PHP_INT_SIZE; }', 'A::MAX', 'not a supported constant expression'];
         yield 'type converting the value' => ['final class A { const float MAX = 1; }', 'A::MAX', 'does not certainly have the declared type'];

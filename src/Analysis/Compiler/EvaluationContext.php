@@ -9,7 +9,6 @@ use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\OperationData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Smt\SmtBuilder;
-use PHPVerify\Analysis\Smt\SmtTerm;
 
 /**
  * The conditions under which the code being compiled is evaluated: the precondition, the path of the state and the
@@ -27,6 +26,10 @@ final class EvaluationContext
     /** @var list<OperationData> */
     private array $operations = [];
 
+    private bool $approximates = false;
+
+    private int $openValues = 0;
+
     /**
      * Starts an analysis.
      *
@@ -36,6 +39,8 @@ final class EvaluationContext
     {
         $this->precondition = $precondition;
         $this->operations = [];
+        $this->approximates = false;
+        $this->openValues = 0;
     }
 
     /**
@@ -86,20 +91,41 @@ final class EvaluationContext
     }
 
     /**
-     * Tells whether the code is evaluated only where a condition does not hold, judging by what the conditions say literally.
+     * Lists what holds wherever the code being compiled is evaluated.
      *
-     * @param string $condition Boolean SMT term.
-     * @return bool False when this is not known.
+     * @return list<string> Boolean SMT terms.
      */
-    public function excludes(string $condition): bool
+    public function facts(): array
     {
-        foreach ([$this->precondition, $this->state->path ?? SmtBuilder::true(), ...$this->tests] as $fact) {
-            if (SmtTerm::excludes($fact, $condition)) {
-                return true;
-            }
-        }
+        return [$this->precondition, $this->state->path ?? SmtBuilder::true(), ...$this->tests];
+    }
 
-        return false;
+    /**
+     * Records that a value is only partly modelled, so that a violation may not happen in PHP.
+     */
+    public function approximate(): void
+    {
+        $this->approximates = true;
+    }
+
+    /**
+     * Numbers a value that may differ each time PHP evaluates the code, such as the current time.
+     *
+     * @return int|null Number of no other value of the analysis, or null outside inState(), as for contracts, which state facts that hold at any time.
+     */
+    public function nextOpenValue(): ?int
+    {
+        return $this->state === null ? null : ++$this->openValues;
+    }
+
+    /**
+     * Tells whether approximate() has been called since the analysis began.
+     *
+     * @return bool True when it has.
+     */
+    public function approximates(): bool
+    {
+        return $this->approximates;
     }
 
     /**

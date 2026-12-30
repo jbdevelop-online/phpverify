@@ -112,7 +112,7 @@ final class ConditionalExpressionTest extends PhpComparisonTestCase
         yield 'undeclared exception' => [$unknown, 'Cannot establish exception coverage.', 'return $x > 0 ? $x : throw new Low();'];
         yield 'unreachable throw' => [VerificationStatus::Verified, '', 'return $x * 0 === 0 ? 1 : throw new Low();', '$result === 1', 'int $x'];
         yield 'throwing another value' => [$unknown, 'Unsupported throw of Int', 'return $x > 0 ? 1 : throw $x;'];
-        yield 'unrelated outcome types' => [$unknown, 'Int and Bool have no common type', 'return $x > 0 ? 1 : false;'];
+        yield 'unrelated outcome types' => [$unknown, 'Expected Int, got Bool', 'return $x > 0 ? 1 : false;'];
         yield 'operand PHP may read before or after an update' => [$unknown, 'Unsupported evaluation order', 'return $x + ($x > 0 ? ($x = 1) : 2);'];
         yield 'offset updating the array it reads' => [$unknown, 'Unsupported evaluation order', '$a = [1]; return $a[($a = [2])[0]] ?? 3;'];
         yield 'property write inside a condition' => [$unknown, 'Unsupported property write', '$x > 0 && ($o->n = 1); return 1;', 'true', 'int $x, Log $o'];

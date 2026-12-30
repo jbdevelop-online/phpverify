@@ -27,7 +27,7 @@ final readonly class FrameEntryData
      */
     public function properties(): array
     {
-        return $this->property === null ? array_values($this->type->model()->properties) : [$this->property];
+        return $this->property === null ? $this->type->slots() : [$this->property];
     }
 
     /**

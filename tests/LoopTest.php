@@ -203,12 +203,12 @@ final class LoopTest extends TestCase
             while ($i < $n) { if ($i < 0) { $i++; } else { $x = 0; $i++; } }
             return $x;
             PHP, $unknown, 'Postconditions do not follow from the loop invariants.'];
-        yield 'type change of a modified variable' => ['$n >= 0', '$result === $n', <<<'PHP'
+        yield 'type of a modified variable that a wider type admits' => ['$n >= 0', '$result === $n', <<<'PHP'
             $i = 0; $flag = 0;
             /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
             while ($i < $n) { $i++; $flag = $i > 1; }
             return $i;
-            PHP, $unknown, 'changes from Int to Bool'];
+            PHP, $verified];
         yield 'modified values stay within the integer domain' => ['$n >= 0', '$result <= 9223372036854775807 && $result >= -9223372036854775807 - 1', <<<'PHP'
             $i = 0; $x = $n;
             /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
@@ -495,11 +495,11 @@ final class LoopTest extends TestCase
             for ($i = 0; ; ) { }
             return $i;
             PHP, $unknown, 'Cannot establish termination.'];
-        yield 'for condition that is not Boolean' => ['$n >= 0', '$result === $n', <<<'PHP'
+        yield 'for condition PHP converts to a Boolean' => ['$n >= 0', '$result === $n', <<<'PHP'
             /** @invariant 0 <= $i && $i <= $n @variant $n - $i */
             for ($i = 0; $n - $i; $i++) { }
             return $i;
-            PHP, $unknown, 'Expected Bool, got Int.'];
+            PHP, $verified];
 
         yield 'initializers of a nested for loop are changes of the outer loop' => ['$n >= 0 && $n <= 100', '$result === 7 || ($n === 0 && $result === 0)', <<<'PHP'
             $k = 0;

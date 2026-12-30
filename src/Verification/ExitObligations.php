@@ -98,7 +98,7 @@ final readonly class ExitObligations
     public function transitions(ExecutionResultData $execution, SignatureData $signature): void
     {
         $receiver = $signature->parameters['this'] ?? null;
-        if ($receiver === null || (ObjectType::of($receiver->sort)?->model()->transitions ?? []) === []) {
+        if ($receiver === null || !$this->checker->restricts($receiver)) {
             return;
         }
 

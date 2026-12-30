@@ -21,7 +21,7 @@ final readonly class PropertyModelData
 
     /**
      * @param string $name Property name without the dollar sign.
-     * @param string $owner Lower-case fully qualified name of the declaring class.
+     * @param string $owner Lower-case fully qualified name of the declaring class, the topmost one if subclasses declare it again.
      * @param int $ownerId Class tag of the declaring class.
      * @param TypeInterface $type Declared type, which PHP enforces on every write.
      * @param list<\Closure(string): string> $refinements PHPDoc refinements, such as `list<int>`, which PHP does not enforce.
@@ -44,6 +44,17 @@ final readonly class PropertyModelData
         public bool $promoted,
     ) {
         $this->externallyMutable = $setVisibility === VisibilityEnum::Public && !$readonly;
+    }
+
+    /**
+     * Returns the model of this declaration of a property that a parent class declares too, which PHP stores once.
+     *
+     * @param self $inherited Model in the parent class.
+     * @return self Property in the parent's slot, satisfying the refinements of both.
+     */
+    public function redeclaring(self $inherited): self
+    {
+        return new self($this->name, $inherited->owner, $inherited->ownerId, $this->type, [...$inherited->refinements, ...$this->refinements], $this->visibility, $this->setVisibility, $this->readonly, $this->default, $this->promoted);
     }
 
     /**

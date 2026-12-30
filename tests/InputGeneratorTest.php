@@ -22,6 +22,7 @@ use PHPVerify\Generation\InputGenerator;
 use PHPVerify\Generation\LiteralReader;
 use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
+use PHPVerify\Generation\SmallestValueProposer;
 use PHPVerify\Generation\WitnessFinder;
 use PHPVerify\Solver\Solver;
 use PHPVerify\Solver\SolverResult;
@@ -82,7 +83,7 @@ final class InputGeneratorTest extends TestCase
         ];
         yield 'enum cases' => [
             'enum Suit { case Hearts; case Spades; case Clubs; } #[\PHPVerify\Ensures(\'true\')] function f(?Suit $s, bool $b): int { if ($b && $s === Suit::Clubs) { return 1; } return 2; }',
-            ['$s = \Suit::Clubs, $b = true', '$s = \Suit::Hearts, $b = false', '$s = null, $b = true', '$s = \Suit::Hearts, $b = true', '$s = \Suit::Spades, $b = true', '$s = \Suit::Clubs, $b = false'],
+            ['$s = \Suit::Clubs, $b = true', '$s = \Suit::Hearts, $b = false', '$s = \Suit::Clubs, $b = false', '$s = \Suit::Hearts, $b = true', '$s = null, $b = true', '$s = \Suit::Spades, $b = true'],
         ];
         yield 'strings of the source and strings of the lengths it names' => [
             '#[\PHPVerify\Ensures(\'true\')] function f(string $s): int { if ($s === "vip") { return 1; } if (\strlen($s) > 3) { return 2; } return 3; }',
@@ -114,12 +115,13 @@ final class InputGeneratorTest extends TestCase
         self::assertSame('return path 2', $selection->inputs[0]->purpose);
     }
 
-    public function testPathsWithoutACandidateAreReported(): void
+    public function testValuesNoCandidateHasAreFound(): void
     {
         $selection = $this->select('#[\PHPVerify\Ensures(\'true\')] function f(string $s): int { if ($s . "!" === "zebra!") { return 1; } return 2; }');
 
-        self::assertSame(['No input found for the return path 1.'], $selection->notes);
-        self::assertSame("\$s = 'abc'", $selection->inputs[0]->describe());
+        self::assertSame("\$s = 'zebra'", $selection->inputs[0]->describe());
+        self::assertSame("\$s = 'abc'", $selection->inputs[1]->describe());
+        self::assertSame([], $selection->notes);
     }
 
     public function testModelsOfTheSolverDoNotMatter(): void
@@ -204,7 +206,7 @@ final class InputGeneratorTest extends TestCase
         $bounded = new GenerationSolver($solver ?? $this->solver(), $limits);
         $candidates = new CandidateValuePolicy();
 
-        return (new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates)))
+        return (new InputGenerator($bounded, $limits, $candidates, new WitnessFinder($bounded, $candidates, new SmallestValueProposer($bounded, $limits))))
             ->generate($exploration, new MaterialData((new LiteralReader($contracts, $limits))->read($function)));
     }
 

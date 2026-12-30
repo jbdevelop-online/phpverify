@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PHPVerify\Tests;
 
 use PHPUnit\Framework\TestCase;
+use PHPVerify\Contract\Data\ProjectEvidenceData;
 use PHPVerify\Generation\Data\SkippedInputData;
 use PHPVerify\Generation\Data\TestCaseData;
 use PHPVerify\Generation\Data\TestPlanData;
@@ -33,7 +34,7 @@ abstract class GeneratedTestsTestCase extends TestCase
     protected function plansOf(string $source, GenerationLimitsPolicy $limits = new GenerationLimitsPolicy(), ?Solver $solver = null): array
     {
         $verifier = new SourceVerifier($this->solver());
-        $project = $verifier->verifiedProject([new SourceFileData('src/code.php', self::file($source))]);
+        $project = $verifier->verifiedProject([new SourceFileData('src/code.php', self::file($source))], new ProjectEvidenceData());
         self::assertNull($project->files[0]->error);
         $planner = TestPlanner::create($verifier, $solver ?? $this->solver(), $limits);
         $plans = [];

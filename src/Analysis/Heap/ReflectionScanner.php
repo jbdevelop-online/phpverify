@@ -24,6 +24,9 @@ final class ReflectionScanner
         'newlazyghost', 'newlazyproxy', 'resetaslazyghost', 'resetaslazyproxy',
     ];
 
+    /** Those of them that create an object, or initialize one again. */
+    private const array CREATING_METHODS = ['newinstancewithoutconstructor', 'newlazyghost', 'newlazyproxy', 'resetaslazyghost', 'resetaslazyproxy'];
+
     /** Methods writing a property of their first argument, or calling something with their arguments. */
     private const array COMMON_METHODS = ['setvalue', 'invoke', 'invokeargs', 'newinstance', 'newinstanceargs'];
 
@@ -33,17 +36,30 @@ final class ReflectionScanner
     public function __construct(private readonly InvocationReader $invocations = new InvocationReader()) {}
 
     /**
-     * Finds such code in a whole source.
+     * Finds such code.
      *
-     * @param list<Node> $nodes All name-resolved nodes of the analysed source.
+     * @param list<Node> $nodes Name-resolved nodes of a file of the analysed source.
+     * @param bool $mentioned Whether the whole source may use reflection.
      * @return list<Node> Nodes in source order.
      */
-    public function findReflections(array $nodes): array
+    public function findReflections(array $nodes, bool $mentioned): array
     {
-        $finder = new NodeFinder();
-        $mentioned = $finder->findFirst($nodes, $this->mayProvideReflection(...)) !== null;
+        return array_values((new NodeFinder())->find($nodes, fn (Node $node): bool => $this->reflects($node, $mentioned) || ($mentioned && $this->callsComputed($node))));
+    }
 
-        return array_values($finder->find($nodes, fn (Node $node): bool => $this->reflects($node, $mentioned) || ($mentioned && $this->callsComputed($node))));
+    /**
+     * Finds code that creates objects of any class without running their constructor.
+     *
+     * @param list<Node> $nodes All name-resolved nodes of the analysed source.
+     * @return list<Node> Calls and strings naming a method that does.
+     */
+    public function findCreations(array $nodes): array
+    {
+        return array_values((new NodeFinder())->find($nodes, static fn (Node $node): bool => in_array(strtolower(match (true) {
+            $node instanceof Node\Scalar\String_ => $node->value,
+            ($node instanceof Expr\MethodCall || $node instanceof Expr\NullsafeMethodCall) && $node->name instanceof Node\Identifier => $node->name->toString(),
+            default => '',
+        }), self::CREATING_METHODS, true)));
     }
 
     /**
@@ -63,7 +79,7 @@ final class ReflectionScanner
      * @param Node $node Any node.
      * @return bool True for a class, method or string whose name contains `reflect` and for `new $class`.
      */
-    private function mayProvideReflection(Node $node): bool
+    public function mayProvideReflection(Node $node): bool
     {
         $name = match (true) {
             $node instanceof Node\Name, $node instanceof Node\Identifier => $node->toString(),

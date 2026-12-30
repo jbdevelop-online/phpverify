@@ -56,15 +56,14 @@ enum VisibilityEnum
     /**
      * Tells whether code may use a member of this visibility.
      *
-     * Protected admits only the declaring class, since supported classes are final and inherit nothing.
-     *
      * @param string $owner Lower-case fully qualified name of the class declaring the member.
      * @param string|null $scope Class whose code uses it; null outside classes.
+     * @param bool $related Whether inheritance relates that class to the one the member is used on, as a protected member requires.
      * @return bool True when PHP allows the use.
      */
-    public function admits(string $owner, ?string $scope): bool
+    public function admits(string $owner, ?string $scope, bool $related = false): bool
     {
-        return $this === self::Public || $scope === $owner;
+        return $this === self::Public || $scope === $owner || ($this === self::Protected && $related);
     }
 
     /**

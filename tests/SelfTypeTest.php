@@ -88,8 +88,8 @@ final class SelfTypeTest extends ProjectTestCase
         $relative = 'relative class name';
         $method = "#[\\PHPVerify\\Ensures('true')] public function m(self \$o): int { return 1; }";
 
-        yield 'class that is not final' => ["class A { {$method} }", 'A::m', $unknown, 'only final classes are supported'];
-        yield 'class extending another' => ["class B {} final class A extends B { {$method} }", 'A::m', $unknown, 'class inheritance is not supported'];
+        yield 'class that is not final' => ["class A { {$method} }", 'A::m', $unknown, 'it is not final, and it is not established that no other code extends it'];
+        yield 'class extending one that is not declared' => ["final class A extends B { {$method} }", 'A::m', $unknown, 'it extends B, which the analysed source does not declare exactly once'];
         yield 'class using a trait' => ["trait T {} final class A { use T; {$method} }", 'A::m', $unknown, 'traits are not supported'];
         yield 'class declared twice' => ["namespace N { final class A { {$method} } } namespace N { final class A {} }", 'N\A::m', $unknown];
         yield 'interface' => ["interface A { {$method} }", 'A::m', $unknown];
@@ -99,7 +99,7 @@ final class SelfTypeTest extends ProjectTestCase
         yield 'late static construction' => ["final class A { #[\\PHPVerify\\Ensures('true')] public static function m(): self { return new static(); } }", 'A::m', $unknown, "{$relative} static"];
         yield 'parent' => ["final class A { #[\\PHPVerify\\Ensures('true')] public static function m(): self { return new parent(); } }", 'A::m', $unknown, "{$relative} parent"];
         yield 'self in a contract' => ["final class A { #[\\PHPVerify\\Ensures('\$result === self::one()')] public static function m(): int { return 1; } }", 'A::m', $unknown];
-        yield 'self in PHPDoc' => ["final class A { /** @param list<self> \$l */ #[\\PHPVerify\\Ensures('true')] public static function m(array \$l): int { return 1; } }", 'A::m', $unknown];
+        yield 'self in PHPDoc' => ["final class A { /** @param list<self> \$l */ #[\\PHPVerify\\Ensures('true')] public static function m(array \$l): int { return \$l[0]->n ?? 1; } }", 'A::m', $unknown];
         yield 'self outside a class' => ["#[\\PHPVerify\\Ensures('true')] function m(self \$o): int { return 1; }", 'm', $unknown, "{$relative} self"];
         yield 'self outside a class after one' => ["final class A {} #[\\PHPVerify\\Ensures('true')] function m(self \$o): int { return 1; }", 'm', $unknown, "{$relative} self"];
     }

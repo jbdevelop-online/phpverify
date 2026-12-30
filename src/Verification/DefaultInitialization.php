@@ -22,26 +22,39 @@ final readonly class DefaultInitialization
     public function __construct(private \Closure $constant) {}
 
     /**
-     * Initializes the promoted properties and those with a default; the others are uninitialized.
+     * Initializes the properties the class's own constructor promotes and those with a default; the others are uninitialized.
      *
      * @param ClassModelData $class Class of the object.
      * @param HeapData $heap Heap in which the object is allocated.
      * @param string $reference SMT term of the object.
      * @param array<string, ExpressionData> $parameters Constructor parameters by name; empty without a constructor.
+     * @param bool $promotes Whether to initialize promoted properties; otherwise they stay uninitialized, as before the constructor runs.
      * @return HeapData Heap with these properties.
      * @throws UnsupportedException When a default is not a supported, safe constant of the property's type.
      */
-    public function initialize(ClassModelData $class, HeapData $heap, string $reference, array $parameters = []): HeapData
+    public function initialize(ClassModelData $class, HeapData $heap, string $reference, array $parameters = [], bool $promotes = true): HeapData
     {
-        foreach ($class->properties as $property) {
+        foreach ($class->slots() as $property) {
             $heap = match (true) {
-                $property->promoted => $heap->withStored($property, $reference, $parameters[$property->name]->convertTo($property->type)->term),
+                $promotes && $this->isOwnPromotion($class, $property) => $heap->withStored($property, $reference, $parameters[$property->name]->assignedTo($property->type)->term),
                 $property->default !== null => $heap->withStored($property, $reference, $this->value($property, $property->default)),
                 default => $heap->withInitialized($property, $reference, false),
             };
         }
 
         return $heap;
+    }
+
+    /**
+     * Tells whether the constructor a class declares itself promotes a parameter to a property.
+     *
+     * @param ClassModelData $class Class.
+     * @param PropertyModelData $property Property of the class or one it extends.
+     * @return bool True when creating an object of the class initializes the property before the constructor body.
+     */
+    private function isOwnPromotion(ClassModelData $class, PropertyModelData $property): bool
+    {
+        return $property->promoted && $class->property($property->name) === $property && $class->parent?->property($property->name) !== $property;
     }
 
     /**
@@ -54,7 +67,7 @@ final readonly class DefaultInitialization
      */
     private function value(PropertyModelData $property, Expr $default): string
     {
-        $value = ($this->constant)($default)->convertTo($property->type);
+        $value = ($this->constant)($default)->assignedTo($property->type);
 
         return $value->isSafe() ? $value->term : throw new UnsupportedException("Unsupported default of {$property->slot()}.");
     }

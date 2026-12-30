@@ -99,7 +99,7 @@ final class StringTest extends TestCase
             PHP, '\\strlen($result) === $n', '$n >= 0 && $n <= 100'), $verified];
         yield 'string comparison is unknown' => [self::fn('string $a, string $b', 'bool', 'return $a < $b;', 'true'), $unknown];
         yield 'loose string equality is unknown' => [self::fn('string $a, string $b', 'bool', 'return $a == $b;', 'true'), $unknown];
-        yield 'interpolation is unknown' => [self::fn('string $a', 'string', 'return "x{$a}";', 'true'), $unknown];
+        yield 'interpolation' => [self::fn('string $a', 'string', 'return "x{$a}";', '$result === "x" . $a'), $verified];
         yield 'multibyte functions are unknown' => [self::fn('string $a', 'int', 'return mb_strlen($a);', 'true'), $unknown];
         yield 'offset writes are unknown' => [self::fn('string $a', 'string', '$a[0] = "x"; return $a;', 'true'), $unknown];
         yield 'offset of an int is unknown' => [self::fn('int $x', 'int', 'return $x[0];', 'true'), $unknown, 'Unsupported offset read of Int.'];

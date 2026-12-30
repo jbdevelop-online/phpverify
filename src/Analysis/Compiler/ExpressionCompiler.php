@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Compiler;
 
-use PhpParser\Node;
-use PhpParser\Node\Expr;
 use PHPVerify\Analysis\Compiler\Builtin\BuiltinFunctionRegistry;
 use PHPVerify\Analysis\Compiler\Rule\ArithmeticRule;
 use PHPVerify\Analysis\Compiler\Rule\ArrayLiteralRule;
@@ -13,12 +11,14 @@ use PHPVerify\Analysis\Compiler\Rule\BooleanConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\BooleanNotRule;
 use PHPVerify\Analysis\Compiler\Rule\BuiltinFunctionRule;
 use PHPVerify\Analysis\Compiler\Rule\CallResultRule;
+use PHPVerify\Analysis\Compiler\Rule\CastRule;
+use PHPVerify\Analysis\Compiler\Rule\ClassConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\CoalesceRule;
 use PHPVerify\Analysis\Compiler\Rule\ComparisonRule;
 use PHPVerify\Analysis\Compiler\Rule\ConcatRule;
 use PHPVerify\Analysis\Compiler\Rule\EmptyRule;
-use PHPVerify\Analysis\Compiler\Rule\ClassConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\EnumStaticCallRule;
+use PHPVerify\Analysis\Compiler\Rule\FloatLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerDivisionRule;
 use PHPVerify\Analysis\Compiler\Rule\IntegerLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\IssetRule;
@@ -26,8 +26,10 @@ use PHPVerify\Analysis\Compiler\Rule\LooseEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\MatchRule;
 use PHPVerify\Analysis\Compiler\Rule\NullConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\OffsetReadRule;
+use PHPVerify\Analysis\Compiler\Rule\PhpConstantRule;
 use PHPVerify\Analysis\Compiler\Rule\PropertyFetchRule;
 use PHPVerify\Analysis\Compiler\Rule\ShortCircuitRule;
+use PHPVerify\Analysis\Compiler\Rule\SpaceshipRule;
 use PHPVerify\Analysis\Compiler\Rule\StrictEqualityRule;
 use PHPVerify\Analysis\Compiler\Rule\StringLiteralRule;
 use PHPVerify\Analysis\Compiler\Rule\SwitchDispatchRule;
@@ -35,12 +37,14 @@ use PHPVerify\Analysis\Compiler\Rule\TernaryRule;
 use PHPVerify\Analysis\Compiler\Rule\UnaryMinusRule;
 use PHPVerify\Analysis\Compiler\Rule\UpdateValueRule;
 use PHPVerify\Analysis\Compiler\Rule\VariableReadRule;
+use PHPVerify\Analysis\Data\ClassModelData;
 use PHPVerify\Analysis\Data\DecisionData;
 use PHPVerify\Analysis\Data\ExpressionData;
 use PHPVerify\Analysis\Data\PropertyModelData;
 use PHPVerify\Analysis\Data\SymbolicStateData;
 use PHPVerify\Analysis\Data\UpdateScanData;
 use PHPVerify\Analysis\Enum\InitializationEnum;
+use PHPVerify\Analysis\Enum\VisibilityEnum;
 use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Heap\HeapScope;
 use PHPVerify\Analysis\Policy\AnalysisLimitsPolicy;
@@ -48,8 +52,11 @@ use PHPVerify\Analysis\Policy\FunctionCallPolicy;
 use PHPVerify\Analysis\Policy\VariablePolicy;
 use PHPVerify\Analysis\Semantics\BoundedIntegerSemantics;
 use PHPVerify\Analysis\Semantics\IntegerSemanticsInterface;
-use PHPVerify\Analysis\Type\NullableType;
+use PHPVerify\Analysis\Type\NarrowableInterface;
+use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Contract\FunctionNameResolver;
+use PhpParser\Node;
+use PhpParser\Node\Expr;
 
 /**
  * Compiles PHP expressions by dispatching each node to the first rule that supports it.
@@ -126,9 +133,7 @@ class ExpressionCompiler
     {
         $expression = $variables[self::evaluatedName($node)] ?? $this->ruleFor($node)->compile($node, $variables, $this);
         $this->evaluation->record($node, $expression);
-        $narrows = $expression->sort instanceof NullableType && !$expression->present && $this->evaluation->excludes($expression->sort->nullness($expression->term));
-
-        return $this->bounded($narrows ? $expression->present() : $expression);
+        return $this->bounded($expression->sort instanceof NarrowableInterface ? $expression->sort->narrow($expression, $this->evaluation->facts()) : $expression);
     }
 
     /**
@@ -319,11 +324,12 @@ class ExpressionCompiler
      * Tells whether compiled code may read a property, as PHP's visibility rules decide for the analysed class.
      *
      * @param PropertyModelData $property Read property.
+     * @param ClassModelData $class Class of the receiver.
      * @return bool True when the read is allowed.
      */
-    public function allowsRead(PropertyModelData $property): bool
+    public function allowsRead(PropertyModelData $property, ClassModelData $class): bool
     {
-        return $this->heaps->mayRead($property);
+        return $this->heaps->mayRead($property, $class);
     }
 
     /**
@@ -332,9 +338,27 @@ class ExpressionCompiler
      * @param PropertyModelData $property Written property.
      * @return bool True when the write is allowed.
      */
-    public function allowsWrite(PropertyModelData $property): bool
+    public function allowsWrite(PropertyModelData $property, ClassModelData $class): bool
     {
-        return $this->heaps->mayWrite($property);
+        return $this->heaps->mayWrite($property, $class);
+    }
+
+    /**
+     * Finds the property a name denotes on an object. In the code of a class, its own private property comes before
+     * one a subclass of the same name declares.
+     *
+     * @param ObjectType $type Type of the receiver.
+     * @param string $name Property name.
+     * @return PropertyModelData Property.
+     * @throws UnsupportedException When the class has none or it cannot be modelled.
+     */
+    public function property(ObjectType $type, string $name): PropertyModelData
+    {
+        $scope = $this->heaps->scopeClass();
+        $own = $scope === null ? null : $type->as($scope)?->model();
+        $class = $own !== null && (($own->properties[$name] ?? null)?->visibility === VisibilityEnum::Private || isset($own->unavailable[$name])) ? $own : $type->model();
+
+        return $class->property($name) ?? throw new UnsupportedException($class->unavailable[$name] ?? "Unsupported access to undeclared property {$class->name}::\${$name}.");
     }
 
     /**
@@ -415,10 +439,12 @@ class ExpressionCompiler
     {
         return [
             new IntegerLiteralRule(),
+            new FloatLiteralRule(),
             new StringLiteralRule(),
             new ArrayLiteralRule(),
             new BooleanConstantRule(),
             new NullConstantRule(),
+            new PhpConstantRule(),
             new ClassConstantRule(),
             new IssetRule($this->variables),
             new EmptyRule($this->variables),
@@ -434,12 +460,14 @@ class ExpressionCompiler
             new LooseEqualityRule(),
             new ArithmeticRule(),
             new ConcatRule(),
+            new CastRule(),
             new IntegerDivisionRule(),
             new BuiltinFunctionRule($this->functions, $this->builtins),
             new EnumStaticCallRule($this->names, $this->functions),
             new OffsetReadRule(),
             new PropertyFetchRule(),
             new ComparisonRule(),
+            new SpaceshipRule(),
             new UpdateValueRule(),
             new CallResultRule(),
         ];
@@ -466,8 +494,8 @@ class ExpressionCompiler
             throw new UnsupportedException('Symbolic expression node limit exceeded.');
         }
 
-        if ($node instanceof Expr && $this->isUnsupportedEffect($node)) {
-            throw new UnsupportedException('Unsupported side-effecting expression: ' . $node->getType());
+        if ($node instanceof Expr) {
+            $this->assertEffectSupported($node);
         }
 
         if ($node instanceof Expr\Variable && is_string($node->name)) {
@@ -544,6 +572,33 @@ class ExpressionCompiler
     public function ruleFor(Expr $node): ExpressionRuleInterface
     {
         return $this->findRule($node) ?? throw new UnsupportedException('Unsupported expression: ' . $node->getType());
+    }
+
+    /**
+     * Requires an expression of this kind to be supported, which says nothing about its operands and types.
+     *
+     * @param Expr $node PHP expression node.
+     * @throws UnsupportedException When neither a rule nor the side-effect evaluator handles it.
+     */
+    public function assertSupported(Expr $node): void
+    {
+        $this->assertEffectSupported($node);
+        if (!UpdateValueRule::isUpdate($node) && !$node instanceof Expr\Throw_ && !CallResultRule::isCall($node)) {
+            $this->ruleFor($node);
+        }
+    }
+
+    /**
+     * Requires an expression to have no effect that would be discarded.
+     *
+     * @param Expr $node PHP expression node.
+     * @throws UnsupportedException When it has one.
+     */
+    private function assertEffectSupported(Expr $node): void
+    {
+        if ($this->isUnsupportedEffect($node)) {
+            throw new UnsupportedException('Unsupported side-effecting expression: ' . $node->getType());
+        }
     }
 
     /**

@@ -1140,7 +1140,7 @@ final class ExtensionPointTest extends TestCase
         yield 'declared change of an existing variable' => [[new DeclaredZeroingHandler()], $loop('unset($x);', '$x === 0 || $x === 1') . ' return $x;', '$result === 0', $unknown, 'Postconditions do not follow from the loop invariants.'];
         yield 'declared change established by the invariant' => [[new DeclaredZeroingHandler()], $loop('unset($x);', '$x === 0 || ($x === 1 && $i === 0)') . ' return $x;', '$result === 0', $verified];
         yield 'declared change of a different variable keeps the others' => [[new DeclaredZeroingHandler()], '$y = 0; ' . $loop('unset($y);') . ' return $x;', '$result === 1', $verified];
-        yield 'declared change of the wrong type' => [[new DeclaredFlaggingHandler()], $loop('unset($x);') . ' return $i;', '$result === $n', $unknown, 'Unsupported loop: $x changes from Int to Bool in an iteration.'];
+        yield 'declared change of the type' => [[new DeclaredFlaggingHandler()], $loop('unset($x);') . ' return $i;', '$result === $n', $verified];
         yield 'declared introduction used within the iteration' => [[new DeclaredZeroingHandler()], $loop('unset($t); $x = $t + 1;', '$x === 1') . ' return $x;', '$result === 1', $verified];
         yield 'declared introduction has no value after the loop' => [[new DeclaredZeroingHandler()], $loop('unset($t);') . ' return $t;', '$result === 0', $unknown, 'Cannot establish variable initialization.'];
         yield 'declared introduction kept at a break' => [[new DeclaredZeroingHandler()], $loop('unset($t); break;') . ' return 0;', '$result === 0', $verified];

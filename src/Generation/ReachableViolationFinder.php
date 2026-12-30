@@ -12,6 +12,7 @@ use PHPVerify\Analysis\Exception\UnsupportedException;
 use PHPVerify\Analysis\Smt\SmtBuilder;
 use PHPVerify\Analysis\Type\ObjectType;
 use PHPVerify\Analysis\Type\TypeInterface;
+use PHPVerify\Analysis\Value\ValueInterface;
 use PHPVerify\Contract\ContractReader;
 use PHPVerify\Contract\FunctionNameResolver;
 use PHPVerify\CounterexampleKind;
@@ -23,7 +24,6 @@ use PHPVerify\Generation\Policy\CandidateValuePolicy;
 use PHPVerify\Generation\Policy\GenerationLimitsPolicy;
 use PHPVerify\Generation\Value\ArrayValue;
 use PHPVerify\Generation\Value\ObjectValue;
-use PHPVerify\Generation\Value\ValueInterface;
 use PHPVerify\Project\Data\VerifiedDeclarationData;
 use PHPVerify\Project\Data\VerifiedFileData;
 use PHPVerify\Project\Data\VerifiedProjectData;
@@ -72,13 +72,13 @@ final readonly class ReachableViolationFinder
     public static function create(
         SourceVerifier $verifier,
         Solver $solver,
-        GenerationLimitsPolicy $limits = new GenerationLimitsPolicy(solverCalls: 150, calls: 2, states: 8, setups: 2, setupSolverCalls: 200, seconds: 10),
+        GenerationLimitsPolicy $limits = new GenerationLimitsPolicy(solverCalls: 150, calls: 2, states: 8, setups: 2, setupSolverCalls: 200, seconds: 10, steps: 4),
     ): self {
         $bounded = new GenerationSolver($solver, $limits);
         $candidates = new CandidateValuePolicy();
         $contracts = new ContractReader((new ParserFactory())->createForHostVersion());
         $literals = new LiteralReader($contracts, $limits);
-        $witnesses = new WitnessFinder($bounded, $candidates);
+        $witnesses = new WitnessFinder($bounded, $candidates, new SmallestValueProposer($bounded, $limits));
         $inputs = new InputGenerator($bounded, $limits, $candidates, $witnesses);
 
         return new self($verifier, $bounded, $literals, ObjectBuilder::create($verifier, $bounded, $limits, $contracts, $literals, $inputs), $witnesses);
@@ -124,10 +124,14 @@ final readonly class ReachableViolationFinder
             $violations = $undefined === SmtBuilder::false() || $this->solver->check($exploration->symbols, $undefined)->status === SolverStatus::Unsatisfiable
                 ? $exploration->contractViolations()
                 : [];
+            if (!$this->isPossible($exploration, $violations)) {
+                return $result;
+            }
             $material = $this->objects->build(
                 array_values(array_map(static fn (ExpressionData $parameter): TypeInterface => $parameter->sort, $exploration->signature->parameters)),
                 $this->literals->read($declaration->function, $project->scope->classes()),
                 $project,
+                $declaration->function,
                 $declaration,
             );
             $this->solver->proceed();
@@ -136,7 +140,7 @@ final readonly class ReachableViolationFinder
                 return $found;
             }
             $result = $found ?? $result;
-            $extended = $this->objects->extend($material, $exploration->modelled(), array_values($violations), $project);
+            $extended = $this->objects->extend($material, $exploration->modelled(), $violations, $project, $declaration->function);
             if ($extended !== $material) {
                 $this->solver->proceed();
                 $found = $this->reachable($result, $exploration, $violations, $extended, $project->scope);
@@ -146,6 +150,23 @@ final readonly class ReachableViolationFinder
         }
 
         return $found ?? $result;
+    }
+
+    /**
+     * Tells whether a violation is possible for well-formed objects, without which building objects is in vain.
+     *
+     * The verifier may have reported one that only an object it does not assume well-formed can lead to.
+     *
+     * @param ExplorationData $exploration Explored declaration, whose supplied objects are well-formed.
+     * @param array<string, string> $violations Boolean SMT condition of each violation to search.
+     * @return bool False when no such object leads to one.
+     */
+    private function isPossible(ExplorationData $exploration, array $violations): bool
+    {
+        $condition = SmtBuilder::or(...array_values($violations), ...$exploration->obligations->conditions(ObligationEnum::IntegerSafety));
+
+        return $condition !== SmtBuilder::false()
+            && $this->solver->check($exploration->symbols, SmtBuilder::and($exploration->precondition, $condition))->status !== SolverStatus::Unsatisfiable;
     }
 
     /**
@@ -194,7 +215,7 @@ final readonly class ReachableViolationFinder
         if ($receiver === null) {
             return $this->witnesses->find($exploration, $violation, $material);
         }
-        foreach ($material->objects[ObjectType::of($receiver->sort)?->key] ?? [] as $object) {
+        foreach ($material->objects[ObjectType::of($receiver->sort)->key ?? ''] ?? [] as $object) {
             $inputs = $this->witnesses->find($exploration, $violation, $material, ['this' => $object]);
             if ($inputs !== null) {
                 return $inputs;

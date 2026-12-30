@@ -54,6 +54,23 @@ class BuiltinFunctionRegistry
             new ArrayKeyExistsFunction(),
             new ArrayKeyExistsFunction('key_exists'),
             new ArrayIsListFunction(),
+            new InArrayFunction(),
+            new ImplodeFunction(),
+            new ImplodeFunction('join'),
+            new SubstrFunction(),
+            new StrposFunction(),
+            ...TrimFunction::defaults(),
+            ...TypeTestFunction::defaults(),
+            ...ConversionFunction::defaults(),
+            ...RoundingFunction::defaults(),
+            ...FloatPredicateFunction::defaults(),
+            new RoundFunction(),
+            new NumberFormatFunction(),
+            new IsNumericFunction(),
+            ...LetterCaseFunction::defaults(),
+            ...ArrayColumnFunction::defaults(),
+            new PregMatchFunction(),
+            ...ClockFunction::defaults(),
         ];
     }
 }

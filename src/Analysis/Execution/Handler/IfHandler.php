@@ -6,7 +6,6 @@ namespace PHPVerify\Analysis\Execution\Handler;
 
 use PhpParser\Node\Stmt;
 use PHPVerify\Analysis\Data\SymbolicStateData;
-use PHPVerify\Analysis\Enum\SortEnum;
 use PHPVerify\Analysis\Execution\ExecutionContextInterface;
 use PHPVerify\Analysis\Execution\StatementHandlerInterface;
 use PHPVerify\Analysis\Execution\VariableEffectsInterface;
@@ -43,12 +42,11 @@ class IfHandler implements StatementHandlerInterface, VariableEffectsInterface
         foreach ([$statement, ...$statement->elseifs] as $branch) {
             $failed = [];
             foreach ($remaining as $before) {
-                foreach ($context->evaluations($branch->cond, $before) as $evaluation) {
-                    $condition = $evaluation->value->requireSort(SortEnum::Bool);
-                    $evaluated = $evaluation->state->withPath($context->obligations()->assumeSafe($evaluation->state->path, $condition));
-                    $context->size()->reserve(...($states === [] ? [] : [$evaluated->path, $condition->term]));
-                    $states = [...$states, ...$context->walk($branch->stmts, [$evaluated->assuming($condition->term)])];
-                    $failed[] = $evaluated->assuming(SmtBuilder::not($condition->term));
+                foreach ($context->conditions($branch->cond, $before) as $evaluation) {
+                    $condition = $evaluation->value->term;
+                    $context->size()->reserve(...($states === [] ? [] : [$evaluation->state->path, $condition]));
+                    $states = [...$states, ...$context->walk($branch->stmts, [$evaluation->state->assuming($condition)])];
+                    $failed[] = $evaluation->state->assuming(SmtBuilder::not($condition));
                 }
             }
             $remaining = $failed;
