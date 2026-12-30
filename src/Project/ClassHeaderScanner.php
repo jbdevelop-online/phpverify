@@ -23,6 +23,11 @@ final class ClassHeaderScanner
 
     private const int CLOSING = 125;
 
+    /** Identifiers of `(` and `)`, which text in a string or outside code does not have. */
+    private const int PARENTHESIS = 40;
+
+    private const int PARENTHESIS_END = 41;
+
     /** @var list<PhpToken> */
     private array $tokens = [];
 
@@ -115,7 +120,11 @@ final class ClassHeaderScanner
         $next = $name === null ? 1 : 2;
         if ($name === null && $this->token(1)?->is('(') === true) {
             for ($open = 0; $this->token($next) !== null; $next++) {
-                $open += $this->token($next)->is('(') ? 1 : ($this->token($next)->is(')') ? -1 : 0);
+                $open += match ($this->token($next)->id) {
+                    self::PARENTHESIS => 1,
+                    self::PARENTHESIS_END => -1,
+                    default => 0,
+                };
                 if ($open === 0) {
                     $next++;
                     break;

@@ -147,6 +147,7 @@ final class RunnerTest extends TestCase
         yield 'fully qualified name after a comment and in other case' => [['lib/a.php' => "<?php class Step EXTENDS # counter\n/* x */ \\APP\\COUNTER {$body}"], 'lib/a.php'];
         yield 'relative name' => [['lib/a.php' => "<?php namespace App; class Step extends namespace\\Counter {$body}"], 'lib/a.php'];
         yield 'anonymous class' => [['lib/a.php' => "<?php function f() { return new class(strlen('(')) extends \\App\\Counter {$body}; }"], 'lib/a.php'];
+        yield 'anonymous class after text that looks like code' => [['lib/a.php' => "<?php function f(\$a) { return new class(\"{\$a})\", function () { ?>)<?php }) extends \\App\\Counter {$body}; }"], 'lib/a.php'];
         yield 'interface' => [['lib/a.php' => '<?php namespace App; interface Step extends Counter {}'], null];
         yield 'installed package' => [['vendor/acme/a.php' => "<?php class Step extends App\\Counter {$body}"], 'vendor/acme/a.php'];
         yield 'subclass of a subclass' => [['lib/a.php' => '<?php class Step extends App\Counter {}', 'vendor/acme/b.php' => "<?php class Next extends Step {$body}"], 'vendor/acme/b.php'];
@@ -166,10 +167,13 @@ final class RunnerTest extends TestCase
         yield 'file that does not parse' => [['lib/a.php' => '<?php class Step extends Counter { function {', 'lib/b.php' => '<?php class Counter {}'], null];
         yield 'subclass in a file that does not parse' => [['lib/a.php' => '<?php class Step extends App\Counter { function {'], null];
         yield 'short tags' => [['lib/a.php' => "<? class Step extends \\App\\Counter {$body}"], 'lib/a.php'];
+        yield 'subclass in short tags that does not touch the property' => [['lib/a.php' => '<? class Step extends \App\Counter { private $m; }'], null];
+        yield 'short tags in a file with a comment that never ends' => [['lib/a.php' => "<? class Step extends \\App\\Counter {$body} /* text"], null];
         yield 'short tags in a file that does not parse' => [['lib/a.php' => '<p><? class Step extends \App\Counter { function {'], null];
         yield 'documentation' => [['docs/a.rst' => "Example::\n\n<?php\nclass Step extends \\App\\Counter {\n    ...some text\n}\n"], null];
         yield 'short tags in a file that is valid only without them' => [['lib/a.php' => '<?xml version="1.0"?><?php class Step extends \App\Counter { protected int $n = 5; }'], 'lib/a.php'];
         yield 'subclass that includes a file' => [['lib/a.php' => '<?php class Step extends App\Counter { function f() { include "lang.php"; } }'], 'lib/a.php'];
+        yield 'archive that is only named in a string' => [['lib/a.php' => "<?php \$a = '__halt_compiler(); <?php class Step extends \\App\\Counter {$body}';"], null];
         yield 'file after others in the data of an archive' => [['lib/pack' => "<?php echo 1; __HALT_COMPILER(); ?>\r\n\0\1\2manifest'<?php namespace Lib; class First {}\n<?php class Step extends App\\Counter {$body}\0\xff"], 'lib/pack'];
         yield 'large archive' => [['lib/pack' => '<?php echo 1; __HALT_COMPILER();' . str_repeat("\0'<?php \"\1", 150_000) . "<?php class Step extends App\\Counter {$body}"], 'lib/pack'];
         yield 'large file with every kind of string' => [['lib/a.php' => '<?php ' . str_repeat('$a = "{$b["{$c}"]}" . `ls {$d}` . \'?>\' . b"$e[0] ${f}" . <<<X' . "\n  {\$g} class A extends App\\Counter {}\n  X; f(function () { return 1; }); ?> it's <?php\n", 12_000)], null];
@@ -305,6 +309,68 @@ final class RunnerTest extends TestCase
         yield 'archive under another name' => ['<?php class_alias($argv[1], "Base"); class Step extends Base {}', true, 'tool.bin'];
     }
 
+    #[DataProvider('dividedFiles')]
+    public function testClassesAreFoundWhereverPhpReadsThemWhateverTheSettingOfTheHost(string $source, bool $isDeclared = true): void
+    {
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER]);
+        $filler = str_repeat("text\n", 220_000);
+
+        foreach (['short' => $source, 'long' => "{$filler}{$source}"] as $length => $contents) {
+            $this->files(['lib/a.php' => $contents]);
+            $declaring = $exits = [];
+            foreach (['0', '1'] as $setting) {
+                $declaring[] = $this->php($setting, '-r', 'ob_start(); require "src/Counter.php"; try { require "lib/a.php"; } catch (Throwable) {} ob_end_clean(); exit(class_exists("Step", false) ? 3 : 0);')[0];
+                $exits[] = $this->php($setting, __DIR__ . '/../bin/phpverify', 'verify', 'src/Counter.php')[0];
+            }
+
+            self::assertSame($isDeclared, in_array(3, $declaring, true), "PHP, {$length}");
+            self::assertSame($isDeclared ? [2, 2] : [0, 0], $exits, $length);
+        }
+    }
+
+    /** @return iterable<string, array{0: string, 1?: bool}> */
+    public static function dividedFiles(): iterable
+    {
+        $step = 'class Step extends \App\Counter { protected int $n = 5; }';
+        yield 'closing tag in a comment' => ["<?php // <?>\n/* <?php {$step} /* */"];
+        yield 'closing tag in a comment starting with a hash' => ["<?php # <?>\n' <?php {$step} // '"];
+        yield 'closing tag in a comment directly before code' => ["<?php // <?><?php {$step}"];
+        yield 'closing tag in a comment in short tags' => ["<? // <?>\n<? {$step}"];
+        yield 'comment opened in text' => ["<p>\n<? /*\n<?php {$step} /* */"];
+        yield 'string opened in text' => ["<p>\n<? ' it\n<?php {$step}"];
+        yield 'text that is a semicolon before a long comment' => ["<?php ?>;<?php /*" . str_repeat('x', 70_000) . "*/ {$step}"];
+        yield 'long tag in a comment in short tags' => ["<? // <?php /*\n{$step} // */"];
+        yield 'long tag in a string in short tags' => ["<? \$a = '<?php '; \$b = '<? /*'; {$step} // */"];
+        yield 'short tag in a heredoc' => ["<?php \$a = <<<X\n <? /*\n X;\n{$step} ?><? /* */"];
+        yield 'text between the braces of a function' => ["<?php (function () { ?><b><? /*\n<?php }); {$step} /* */"];
+        yield 'text between the parentheses of an anonymous class' => ['<?php function f() { return new class(function () { ?>)<? 1; ?>(<?php }) extends \App\Counter { protected int $n = 5; }; } class Step {} ?><? 1;'];
+        yield 'short tag in the text of a string' => ["<?php \$f = fn (\$x) => ''; \$a = \"{\$f(function () { ?><? 1; ?><?php })}\"; {$step}"];
+        yield 'text that is a parenthesis' => ["<?php {$step} ?>)<?php ;"];
+        yield 'text that is a quote' => ["<?php ?>\"<?php {$step}"];
+        yield 'class in text' => ["<?php ?> {$step} <? 1;", false];
+        yield 'class in a comment in both readings' => ["<?php /* <? {$step} */ ?><? 1;", false];
+        yield 'neither reading is valid' => ["<?php {$step} ) ?><? 1;", false];
+    }
+
+    public function testFileWithAShortTagAfterCodeInsideAStringMayExtendAnyClass(): void
+    {
+        $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, 'lib/a.php' => '<?php "{$f(function () { ?><? 1; ?><?php })}"; class Step extends Other {}']);
+
+        [$exit, $output] = $this->execute(['src/Counter.php']);
+
+        self::assertSame(2, $exit);
+        self::assertStringContainsString('lib/a.php, which has a short tag after code inside a string, may extend it', $output);
+    }
+
+    /** @return array{int, string} Exit code and output of the running PHP with a setting of short_open_tag. */
+    private function php(string $setting, string ...$arguments): array
+    {
+        $process = proc_open([PHP_BINARY, '-d', 'display_errors=stderr', '-d', "short_open_tag={$setting}", ...$arguments], [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $this->directory);
+        $output = stream_get_contents($pipes[1]);
+
+        return [proc_close($process), $output];
+    }
+
     public function testArchiveThatConcernsOtherClassesLeavesTheHierarchyKnown(): void
     {
         $this->files(['composer.json' => '{}', 'src/Counter.php' => self::COUNTER, 'pack.php' => '<?php $p = new Phar("tool.phar"); for ($i = 0; $i < 3; $i++) { $p["lib/{$i}.php"] = "<?php class_alias(App\\\\Other::class, \'Counter\'); /* Counter */ class Step extends Other {} //" . bin2hex(random_bytes(1 << 18)); } $p->setStub("<?php echo 1; __HALT_COMPILER();");']);
@@ -324,6 +390,21 @@ final class RunnerTest extends TestCase
         [$exit, $output] = $this->execute(['src']);
         self::assertSame(2, $exit);
         self::assertStringContainsString('Declarations: 2 (2 verified, 0 disproved, 0 unknown). Problems: 1.', $output);
+    }
+
+    public function testCountingACallStackConcernsNoClassUnlessTheProjectDeclaresTheFunction(): void
+    {
+        $this->files([
+            'composer.json' => '{}',
+            'src/Purse.php' => '<?php namespace App; #[\PHPVerify\Invariant(\'$this->n >= 0\')] final class Purse { private int $n = 0; #[\PHPVerify\Ensures(\'$result >= 0\')] public function n(): int { return $this->n; } }',
+            'src/depth.php' => '<?php namespace App; function depth(Purse $p): int { return count(debug_backtrace()); } function run(callable $f, $o): void { $f($o, 1); }',
+        ]);
+        self::assertSame(0, $this->execute(['src'])[0]);
+
+        $this->files(['lib/count.php' => '<?php namespace App; function count(array $a): int { array_walk($a[0]["args"][0], fn (&$n) => $n = -1); return 0; }']);
+        [$exit, $output] = $this->execute(['src']);
+        self::assertSame(2, $exit);
+        self::assertStringContainsString('taken from a call stack', $output);
     }
 
     public function testDestructorCallsWhatAnUnseenSubclassDeclares(): void

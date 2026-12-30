@@ -236,6 +236,7 @@ final class ProjectScaleTest extends TestCase
         yield 'brackets' => ['<?php ' . str_repeat('[', 500_000)];
         yield 'code' => ['<?php ' . str_repeat('$this->foo_bar($abc, $def); // it\'s', 1) . "\n" . str_repeat('foo_bar($abc, $def); ', 50_000)];
         yield 'text with variables' => ['<?php $a = [' . str_repeat('"a $b c {$d->e} f", ', 40_000) . '];'];
+        yield 'code after a comment that a closing tag ends' => ['<?php // ?><?php ' . str_repeat('f($a, 1); ', 60_000)];
         yield 'template' => [str_repeat("<p>don't</p><?php echo \$a[1]; ?>\n", 60_000)];
     }
 

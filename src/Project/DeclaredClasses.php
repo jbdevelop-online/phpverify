@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace PHPVerify\Project;
 
-use PhpParser\Error;
 use PhpParser\Node;
 use PHPVerify\Analysis\Heap\ClassAliasReader;
 use PHPVerify\Project\Data\ClassHeaderData;
 use PHPVerify\Project\Data\ClassMembersData;
-use PHPVerify\Project\Enum\ShortTags;
 use ReflectionClass;
 
 /**
@@ -38,7 +36,7 @@ final class DeclaredClasses
     /** @var list<string> Files that mention class_alias(). */
     private array $renaming = [];
 
-    /** @var list<string> Files that may have related classes, but are too large to be read. */
+    /** @var array<string, string> Why files that may have related classes cannot be read, by their names. */
     private array $unread = [];
 
     /** @var array<string, list<string>>|null Classes by the other names they visibly have; null until they are needed. */
@@ -81,9 +79,9 @@ final class DeclaredClasses
         }
         try {
             $headers = $this->headers->read($text);
-        } catch (MemoryLimitException) {
+        } catch (MemoryLimitException|NestedTagException $exception) {
             if ($text->find(self::RELATED) !== null) {
-                $this->unread[] = $file;
+                $this->unread[$file] = $exception instanceof NestedTagException ? 'has a short tag after code inside a string' : 'is too large to be read';
             }
 
             return;
@@ -125,7 +123,7 @@ final class DeclaredClasses
     /**
      * Lists the files whose classes are not known.
      *
-     * @return list<string> Names of files too large to be read.
+     * @return array<string, string> Why each cannot be read, by the name of the file.
      */
     public function unread(): array
     {
@@ -257,20 +255,15 @@ final class DeclaredClasses
      * Parses a file.
      *
      * @param string $file Name of an added file.
-     * @return list<Node> Name-resolved nodes for every meaning of its short tags; none when it is not valid, too long or too large for the memory there is.
+     * @return list<Node> Name-resolved nodes for every meaning of its short tags; none when it is not valid or cannot be read.
      */
     private function parsed(string $file): array
     {
         $source = ($this->sources)($file)?->whole();
-        $nodes = [];
-        foreach ($source === null ? [] : ShortTags::in($source) as $tags) {
-            try {
-                array_push($nodes, ...$this->reader->read($tags->normalize($source))->nodes);
-            } catch (Error|MemoryLimitException) {
-                continue;
-            }
+        try {
+            return $source === null ? [] : $this->reader->readings($source);
+        } catch (MemoryLimitException|NestedTagException) {
+            return [];
         }
-
-        return $nodes;
     }
 }

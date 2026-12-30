@@ -12,14 +12,17 @@ use PhpToken;
 use PHPVerify\Project\Enum\ShortTags;
 
 /**
- * Decides whether PHP can load a source at all.
+ * Decides whether PHP can load a source at all, and splits it into tokens.
  *
  * PHP parses a file before it runs any of it, so that a file with a syntax error declares nothing. An application may use another
- * version of PHP, so an error counts only when the parser for the newest version finds one too.
+ * version of PHP, so an error counts only when the parser for the newest version finds one too. Where a short tag stands
+ * outside code, only that parser can read the source both ways.
  */
 final readonly class SourceSyntax
 {
     private Parser $newest;
+
+    private ShortTagParser $ambiguous;
 
     /**
      * @param MemoryBudget $memory Refuses sources that take more memory than there is.
@@ -27,13 +30,14 @@ final readonly class SourceSyntax
     public function __construct(private MemoryBudget $memory = new MemoryBudget())
     {
         $this->newest = (new ParserFactory())->createForNewestSupportedVersion();
+        $this->ambiguous = new ShortTagParser();
     }
 
     /**
      * Tells whether a file may declare anything.
      *
      * @param string $source PHP source.
-     * @return bool False when it is no valid PHP, whether short tags start code or not. True when it is too large to tell.
+     * @return bool False when it is no valid PHP, whether short tags start code or not. True when that cannot be told.
      */
     public function mayLoad(string $source): bool
     {
@@ -41,38 +45,52 @@ final readonly class SourceSyntax
             return true;
         }
         try {
-            foreach (ShortTags::in($source) as $tags) {
-                if ($this->tokens($tags->normalize($source)) !== null) {
-                    return true;
-                }
-            }
-        } catch (MemoryLimitException) {
+            return array_filter($this->readings($source), is_array(...)) !== [];
+        } catch (MemoryLimitException|NestedTagException) {
             return true;
         }
-
-        return false;
     }
 
     /**
-     * Splits a source into tokens.
+     * Splits a source into tokens in every way in which PHP may read it.
      *
-     * @param string $source PHP source without short tags.
-     * @return list<PhpToken>|null Tokens, or null when it is no valid PHP.
+     * @param string $source PHP source.
+     * @return non-empty-list<list<PhpToken>|null> Tokens, or null for a reading that is no valid PHP. Several only where a short tag stands outside code.
      * @throws MemoryLimitException When the tokens do not fit.
+     * @throws NestedTagException When it cannot be told how PHP reads it.
      */
-    public function tokens(string $source): ?array
+    public function readings(string $source): array
     {
         $this->memory->admit($source);
         try {
-            return @PhpToken::tokenize($source, TOKEN_PARSE);
+            $tokens = @PhpToken::tokenize($source, TOKEN_PARSE);
+            $isValid = true;
         } catch (CompileError) {
-            try {
-                $this->newest->parse($source);
-            } catch (Error) {
-                return null;
-            }
-
-            return @PhpToken::tokenize($source);
+            $tokens = @PhpToken::tokenize($source);
+            $isValid = false;
         }
+        if (!ShortTags::divide($source, $tokens)) {
+            return [$isValid || $this->isAccepted($source) ? $tokens : null];
+        }
+        unset($tokens);
+
+        return array_map(fn (ShortTags $tags): ?array => $this->ambiguous->tokens($source, $tags), ShortTags::cases());
+    }
+
+    /**
+     * Tells whether a source is valid for the newest version of PHP.
+     *
+     * @param string $source PHP source.
+     * @return bool True when it is.
+     */
+    private function isAccepted(string $source): bool
+    {
+        try {
+            $this->newest->parse($source);
+        } catch (Error) {
+            return false;
+        }
+
+        return true;
     }
 }

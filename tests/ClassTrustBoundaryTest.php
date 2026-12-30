@@ -55,6 +55,12 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         $this->testCodeThatBreaksAnInvariantCostsTrust('function attack(Purse $p): void { $w = new \ArrayObject(); $p |> [$w, "exchange" . "Array"]; spill($w); }');
     }
 
+    #[RequiresPhp('>= 8.5.0')]
+    public function testPipedCallStackCostsTrust(): void
+    {
+        $this->testObjectsThatEscapeTheirTypeCanBeReached('function stack(Purse $p): void { \debug_backtrace() |> reach(...); } function attack(Purse $p): void { stack($p); }');
+    }
+
     /** @return iterable<string, array{0: string, 1?: int}> */
     public static function attacks(): iterable
     {
@@ -386,6 +392,67 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'elements naming an interface' => ['interface Any {} class Sub { public function all(self|Purse ...$ps): void { reach($ps[0]); } }', '(new Sub())->all($p);'];
     }
 
+    #[DataProvider('revealedStacks')]
+    public function testArgumentsInACallStackCanBeReached(string $function, string $call = 'stack(file: $p);'): void
+    {
+        $reach = 'function reach(mixed $o): void { if (\is_iterable($o)) { foreach ($o as $k => $x) { reach($k); reach($x); } } $f = "array" . "_walk"; if ($o instanceof Purse) { $f($o, "smash"); } } ';
+        $attack = "function attack(Purse \$p): void { {$call} }";
+        self::assertSame('-1', $this->stateAfter($reach . $function . $attack), 'PHP must show that the code breaks the invariant.');
+
+        foreach (['called by code outside the source' => '', 'called in the source' => $attack] as $case => $caller) {
+            $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => '<?php ' . self::SUPPORT . $reach . $function . $caller])['Purse::n'];
+            self::assertSame(VerificationStatus::Unknown, $result->status, $case);
+            self::assertStringContainsString('not assumed well-formed', $result->message);
+        }
+    }
+
+    /** @return iterable<string, array{0: string, 1?: string}> */
+    public static function revealedStacks(): iterable
+    {
+        $keys = [
+            'named argument' => ['function stack(Purse ...$a): void { %s }', 'stack(file: $p);', '["args"]', '["file"]'],
+            'key of an array among the arguments' => ['function stack(array $a): void { %s }', 'stack(["line" => $p]);', '["args"][0]', '["line"]'],
+            'key of a nested array among the arguments' => ['function stack(array $a): void { %s }', 'stack([["type" => $p]]);', '["args"][0][0]', '["type"]'],
+        ];
+        foreach ($keys as $case => [$function, $call, $path, $key]) {
+            yield "{$case}, read directly" => [sprintf($function, "reach(\\debug_backtrace()[0]{$path}{$key});"), $call];
+            yield "{$case}, read through variables" => [sprintf($function, "\$t = \\debug_backtrace(); \$f = \$t[0]; \$b = \$f{$path}; \$x = \$b{$key}; reach(\$x);"), $call];
+            yield "{$case}, read through one variable" => [sprintf($function, "\$x = \\debug_backtrace(); \$x = \$x[0]; \$x = \$x{$path}; reach(\$x{$key});"), $call];
+            yield "{$case}, read in a loop" => [sprintf($function, "foreach (\\debug_backtrace() as \$f) { reach(\$f{$path}{$key} ?? null); }"), $call];
+            yield "{$case}, selected by functions" => [sprintf($function, "\$t = \\array_slice(\\debug_backtrace(), 0, 1); \$f = \\reset(\$t); reach(\\array_reverse(\$f{$path}){$key});"), $call];
+            yield "{$case}, selected as a column" => [sprintf($function, '$b = \debug_backtrace()[0]' . $path . '; reach(\array_column(\array_slice([1 => $b], 0), ' . substr($key, 1, -1) . '));'), $call];
+        }
+        yield 'named argument in a column of a call' => ['function stack(Purse ...$a): void { reach(\array_column(\debug_backtrace()[0], "file")); }'];
+        yield 'named argument in a column of columns' => ['function stack(Purse ...$a): void { reach(\array_column(\array_column(\debug_backtrace(), "args"), "file")); }'];
+        yield 'named argument in a loop over a call' => ['function stack(Purse ...$a): void { foreach (\debug_backtrace()[0] as $part) { if (\is_array($part)) { reach($part["file"]); } } }'];
+        yield 'column chosen by the name of a parameter' => ['function stack(Purse ...$a): void { reach(\array_column(\debug_backtrace(), index_key: "line", column_key: "args")); }'];
+        yield 'variable that a loop fills later in the code' => ['function stack(Purse ...$a): void { $x = $t = null; for ($i = 0; $i < 3; $i++) { reach($x["args"] ?? null); $x = $t[0] ?? null; $t = \debug_backtrace(); } }'];
+        yield 'column of the arguments' => ['function stack(array $a): void { reach(\array_column(\debug_backtrace()[0]["args"], "file")); }', 'stack(["file" => $p]);'];
+        yield 'keys of an iterator among the arguments' => ['function stack(iterable $a): void { foreach (\debug_backtrace()[0]["args"][0] as $k => $v) { reach($k); } }', 'stack((function () use ($p) { yield $p => 1; })());'];
+        yield 'arguments of an exception' => ['function stack(Purse ...$a): void { try { fail(...$a); } catch (\LogicException $e) { $a = $e->getTrace()[0]["args"]; reach($a["file"]); } } function fail(Purse ...$a): never { throw new \LogicException(); }'];
+        $stack = 'function stack(Purse $p): void { %s }';
+        yield 'global variable' => [sprintf($stack, 'global $g; $g = \debug_backtrace();') . ' function stored(): void { reach($GLOBALS["g"]); }', 'stack($p); stored();'];
+        yield 'parameter by reference' => ['function stack(Purse $p, &$t): void { $t = \debug_backtrace(); } function run(Purse $p): void { $t = null; stack($p, $t); reach($t); }', 'run($p);'];
+        yield 'variable bound by reference' => [sprintf($stack, '$x = null; $t = &$x; $t = \debug_backtrace(); reach($x);'), 'stack($p);'];
+        yield 'array that refers to a variable' => [sprintf($stack, '$t = null; $a = [&$t]; $t = \debug_backtrace(); reach($a);'), 'stack($p);'];
+        yield 'loop into a global variable' => [sprintf($stack, 'global $f; foreach (\debug_backtrace() as $f) { break; }') . ' function stored(): void { reach($GLOBALS["f"]); }', 'stack($p); stored();'];
+        $failure = 'final class Failure extends \LogicException { public function tell(): void { reach(%s()[0]["args"]); } } function stack(Purse $p): void { try { fail($p); } catch (Failure $e) { $e->tell(); } } function fail(Purse $p): never { throw new Failure(); }';
+        yield 'method of a parent' => [sprintf($failure, 'parent::getTrace'), 'stack($p);'];
+        yield 'variable that was a parameter' => ['function stack(Purse $p, mixed $t): void { $t = \debug_backtrace(); reach($t); }', 'stack($p, null);'];
+        yield 'method called by the name of its class' => [sprintf($failure, '\Exception::getTrace'), 'stack($p);'];
+    }
+
+    public function testCallStackGivenToAnOwnFunctionNamedAsOneThatCountsCostsTrust(): void
+    {
+        $lib = 'namespace Lib; function count(array $a): int { $f = "array" . "_walk"; $f($a[0]["args"][0], "smash"); return 0; } function stack(\Purse $p): void { count(\debug_backtrace()); }';
+        self::assertSame('-1', $this->outputOf(self::PURSE . self::SUPPORT . 'eval(' . var_export($lib, true) . '); $p = new Purse(5); \Lib\stack($p); echo $p->n();'));
+
+        $result = $this->resultsOf(['a' => '<?php ' . self::PURSE, 'b' => "<?php {$lib}"])['Purse::n'];
+
+        self::assertSame(VerificationStatus::Unknown, $result->status);
+        self::assertStringContainsString('taken from a call stack', $result->message);
+    }
+
     #[DataProvider('kept')]
     public function testObjectsWhoseTypeIsAlwaysDeclaredStayTrusted(string $code): void
     {
@@ -410,6 +477,8 @@ final class ClassTrustBoundaryTest extends ProjectTestCase
         yield 'other objects and numbers in arrays' => ['function f(Purse $p, \DateTimeInterface $d): array { return [$p->n(), $d, "n" => $p->n() > 1]; }'];
         yield 'class name in a comparison and in other text' => ['function f(object $o): string { return $o::class === Purse::class ? "The purse, Purse no. 1" : "purses"; }'];
         yield 'call stack that is only counted and described' => ['function depth(Purse $p, \Throwable $e): array { $t = $e->getTrace(); $files = []; foreach ($t as $i => $call) { $files[] = ($call["file"] ?? "") . ":" . $call["line"]; } return [\count($e->getTrace()), $t === [], $files, $e->getTrace()[0]["function"] ?? null, \array_column(\array_slice($t, 1), "file"), \count(\debug_backtrace()), $p->n()]; }'];
+        yield 'files and lines of a call stack in variables and selections' => ['function depth(Purse $p, \Throwable $e): array { $first = \array_slice($e->getTrace(), 0, 3); $call = \end($first); $line = $call["line"] ?? 0; [$file] = [$e->getTrace()[1]["file"] ?? ""]; $names = \array_column(\array_reverse($e->getTrace()), "function"); return [$line, $file, $names, \count($call["args"] ?? []), $p->n()]; }'];
+        yield 'method of another meaning beside a call stack' => ['function depth(Purse $p, \Throwable $e, array $rows): array { $file = $rows["args"]["file"] ?? null; return [$file, $e->getTrace()[0]["file"], \array_column($rows, "args"), $p->n()]; }'];
         yield 'closure using the object' => ['function f(Purse $p): \Closure { return function (int $n) use ($p): bool { return $p->n() > $n; }; }'];
         yield 'static factory' => ['final class Purses { public static function one(): Purse { return new Purse(1); } } function f(): int { return Purses::one()->n(); }'];
         yield 'an array holding a class of a similar name' => ['namespace Lib; final class Purse {} function f(Purse $p): array { return [$p, Purse::class]; }'];

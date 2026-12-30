@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace PHPVerify\Project\Enum;
 
+use PhpToken;
+
 /**
  * What the opening tag `<?` means, which the setting `short_open_tag` of an application decides.
+ *
+ * It is a tag only outside code. Where that is depends on everything before it, so only tokens show it.
  */
 enum ShortTags
 {
@@ -15,63 +19,72 @@ enum ShortTags
     /** It starts code. */
     case Code;
 
-    /** An opening tag that is neither `<?php` nor `<?=`. */
-    private const string SHORT = '~<\?(?!=|php(?:[ \t\r\n]|\z))~i';
+    /** An opening tag that starts code under every setting. */
+    private const string LONG = '<\?(?:=|php(?:[ \t\r\n]|\z))';
 
     /**
-     * Lists the meanings that make a difference for a source.
+     * Lists the meanings that may make a difference for a source.
      *
      * @param string $source PHP source.
-     * @return non-empty-list<self> Both only where a short tag occurs.
+     * @return non-empty-list<self> Both where `<?` occurs, even if only in a string or comment.
      */
     public static function in(string $source): array
     {
-        return preg_match(self::SHORT, $source) === 0 ? [self::Text] : self::cases();
+        return preg_match('~(?!' . self::LONG . ')<\?~i', $source) === 0 ? [self::Text] : self::cases();
     }
 
     /**
-     * Rewrites a source so that PHP reads it with this meaning, whatever the setting is.
+     * Tells whether a source has a short tag outside its code, so that its meaning matters.
+     *
+     * The first such tag shows whatever the setting of the running PHP is: as a tag or in the text.
      *
      * @param string $source PHP source.
-     * @return string Source without short tags.
+     * @param array<PhpToken> $tokens Its tokens as the running PHP splits it.
+     * @return bool True when it has one.
      */
-    public function normalize(string $source): string
+    public static function divide(string $source, array $tokens): bool
     {
-        return (string) preg_replace(self::SHORT, $this === self::Text ? '<!' : '<?php ', $source);
-    }
-
-    /**
-     * Converts a position in a rewritten source to the one in the source.
-     *
-     * @param string $source PHP source.
-     * @param int $position Position after normalize(), between two tokens.
-     * @return int Position before it.
-     */
-    public function original(string $source, int $position): int
-    {
-        if ($this === self::Text) {
-            return $position;
+        if (count(self::in($source)) === 1) {
+            return false;
         }
-        $added = strlen('<?php ') - strlen('<?');
-        preg_match_all(self::SHORT, $source, $tags, PREG_OFFSET_CAPTURE);
-        $before = 0;
-        foreach ($tags[0] as [, $offset]) {
-            if ($offset + $before * $added >= $position) {
-                break;
+        foreach ($tokens as $token) {
+            if (self::isIn($token)) {
+                return true;
             }
-            $before++;
         }
 
-        return $position - $before * $added;
+        return false;
     }
 
     /**
-     * Returns a regular expression for what starts code.
+     * Tells whether a token is a short tag or text with one.
+     *
+     * @param PhpToken|null $token Token.
+     * @return bool True when it is.
+     */
+    public static function isIn(?PhpToken $token): bool
+    {
+        return $token !== null && (($token->id === T_OPEN_TAG && $token->text === '<?') || ($token->id === T_INLINE_HTML && str_contains($token->text, '<?')));
+    }
+
+    /**
+     * Tells whether a source starts with a short tag.
+     *
+     * @param string $source Source starting with an opening tag.
+     * @return bool False for a tag that starts code under every setting.
+     */
+    public static function start(string $source): bool
+    {
+        return preg_match('~\A' . self::LONG . '~i', $source) === 0;
+    }
+
+    /**
+     * Returns a regular expression for what starts code in text.
      *
      * @return string Expression that looks ahead by the length of `<?php ` at most.
      */
     public function pattern(): string
     {
-        return $this === self::Text ? '~<\?(?:=|php(?:[ \t\r\n]|\z))~i' : '~<\?~';
+        return $this === self::Text ? '~' . self::LONG . '~i' : '~<\?~';
     }
 }

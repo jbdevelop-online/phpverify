@@ -17,7 +17,7 @@ final readonly class MemoryBudget
 
     /** What becomes one token, or a part of one in a text with variables. */
     private const string PIECE = <<<'REGEX'
-        ~\?>.*?(?:<\?|\z)|/\*.*?(?:\*/|\z)|(?://|\#(?!\[))[^\r\n]*+|'[^'\\]*+(?:\\.[^'\\]*+)*+'|"[^"\\$]*+(?:\\.[^"\\$]*+)*+"|[\w\\\x80-\xff]++|\s++|.~s
+        ~\?>.*?(?:<\?|\z)|/\*.*?(?:\*/|\z)|(?://|\#(?!\[))(?:(?!\?>)[^\r\n])*+|'[^'\\]*+(?:\\.[^'\\]*+)*+'|"[^"\\$]*+(?:\\.[^"\\$]*+)*+"|[\w\\\x80-\xff]++|\s++|.~s
         REGEX;
 
     /**

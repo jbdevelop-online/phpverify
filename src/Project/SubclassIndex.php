@@ -45,7 +45,7 @@ final class SubclassIndex
             $renamed = array_map($this->classes->childrenOf(...), $this->classes->otherNames($class));
             $subclasses[$class] = $this->below(array_merge($unknown, ...$renamed), static fn (string $file): string => $file . (isset($analysed[$file]) ? ' may extend it through a class or name that is not analysed' : ', which is not analysed, may extend it'));
         }
-        $unread = array_map(static fn (string $file): ClassOutlineData => new ClassOutlineData(null, "{$file}, which is too large to be read, may extend it", file: $file), $this->classes->unread());
+        $unread = array_map(static fn (int|string $file, string $reason): ClassOutlineData => new ClassOutlineData(null, "{$file}, which {$reason}, may extend it", file: (string) $file), array_keys($this->classes->unread()), $this->classes->unread());
         $subclasses[''] = array_merge($unread, ...array_map(
             fn (string $parent): array => $this->classes->isKnown($parent)
                 ? []

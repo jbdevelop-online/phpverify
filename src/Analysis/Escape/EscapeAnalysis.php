@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace PHPVerify\Analysis\Escape;
 
-use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
 use PhpParser\Node;
 use PhpParser\NodeFinder;
@@ -112,11 +111,7 @@ final class EscapeAnalysis
             }
         }
         $direct = array_values(array_diff(self::REVEALING, TraceFlow::SOURCES));
-        $reveals = static fn (Node $node): bool => match (true) {
-            $node instanceof Expr\FuncCall && $node->name instanceof Node\Name => in_array(strtolower($node->name->getLast()), $direct, true),
-            $node instanceof Expr\MethodCall, $node instanceof Expr\NullsafeMethodCall => $node->name instanceof Node\Identifier && in_array($node->name->toLowerString(), $direct, true),
-            default => false,
-        };
+        $reveals = static fn (Node $node): bool => TraceFlow::calls($node, $direct);
         foreach ($this->source->units() as $unit) {
             $found = array_intersect_key($unit->members, array_fill_keys(self::REVEALING, true)) === [] ? null : (new NodeFinder())->findFirst($unit->nodes(), $reveals) ?? $this->traces->reveals($unit);
             if ($found !== null) {

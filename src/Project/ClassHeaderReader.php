@@ -37,15 +37,15 @@ final readonly class ClassHeaderReader
      * @param SourceText $text Contents of the file.
      * @return list<ClassHeaderData> Heads, each once.
      * @throws MemoryLimitException When the tokens do not fit.
+     * @throws NestedTagException When it cannot be told how PHP reads it.
      */
     public function read(SourceText $text): array
     {
         $source = $text->whole();
+        $found = $source === null ? array_merge(...array_map(fn (ShortTags $tags): array => $this->inParts($text, $tags), ShortTags::cases())) : $this->atOnce($text, $source);
         $headers = [];
-        foreach ($source === null ? ShortTags::cases() : ShortTags::in($source) as $tags) {
-            foreach ($source === null ? $this->inParts($text, $tags) : $this->atOnce($text, $source, $tags) as $header) {
-                $headers["{$header->name} {$header->parent} {$header->isTrait}"] = $header;
-            }
+        foreach ($found as $header) {
+            $headers["{$header->name} {$header->parent} {$header->isTrait}"] = $header;
         }
 
         return array_values($headers);
@@ -56,19 +56,23 @@ final readonly class ClassHeaderReader
      *
      * @param SourceText $text Contents of the file.
      * @param string $source The same.
-     * @param ShortTags $tags What short tags mean.
      * @return list<ClassHeaderData> Heads.
      */
-    private function atOnce(SourceText $text, string $source, ShortTags $tags): array
+    private function atOnce(SourceText $text, string $source): array
     {
-        $tokens = $this->syntax->tokens($tags->normalize($source));
-        $archive = $text->find(self::HALT);
-        if ($archive !== null && $tokens !== null) {
-            $halts = array_values(array_filter($tokens, static fn (PhpToken $token): bool => $token->is(T_HALT_COMPILER)));
-            $archive = $halts === [] ? null : $tags->original($source, $halts[0]->pos);
+        $headers = [];
+        foreach ($this->syntax->readings($source) as $tokens) {
+            array_push($headers, ...ClassHeaderScanner::read($tokens === null ? [] : [$tokens]));
+            $halt = $text->find(self::HALT);
+            if ($halt !== null && $tokens !== null) {
+                $halt = (array_values(array_filter($tokens, static fn (PhpToken $token): bool => $token->is(T_HALT_COMPILER)))[0] ?? null)?->pos;
+            }
+            foreach ($halt === null ? [] : ShortTags::in($source) as $tags) {
+                array_push($headers, ...$this->archived($text, $tags, $halt));
+            }
         }
 
-        return [...ClassHeaderScanner::read($tokens === null ? [] : [$tokens]), ...($archive === null ? [] : $this->archived($text, $tags, $archive))];
+        return $headers;
     }
 
     /**
